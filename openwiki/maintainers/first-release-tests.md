@@ -4,7 +4,7 @@ title: "First-release outside live checks"
 ---
 # First-release outside live checks
 
-This maintainer procedure requires access to the private release repository. For a public checkout, use the [OpenSEO example](../../README.md#try-a-task).
+This maintainer procedure requires a configured release environment. For a public checkout, use the [OpenSEO example](../../README.md#try-a-task).
 
 Run this procedure from the frozen candidate with its installed CLI, on the outside operator host. The tested agent must not have access to this host's evidence directory, AWS operator credentials, reusable GitHub credentials, or cost records. This is a small manual qualification procedure for native Claude subscription and native Codex ChatGPT login on AWS Lambda MicroVMs. It does not qualify API keys, proxy model access, OpenCode or another provider.
 

@@ -27,8 +27,8 @@ Run this in Bash from a fresh directory. It downloads Pylot and OpenSEO
 and runs the tests locally. No cloud account or model login needed.
 
 ```bash
-git clone https://github.com/fellowship-dev/pylot-devboxes-public.git &&
-cd pylot-devboxes-public &&
+git clone https://github.com/fellowship-dev/pylot-devboxes.git &&
+cd pylot-devboxes &&
 git clone https://github.com/every-app/open-seo.git open-seo-demo &&
 (
   cd open-seo-demo &&

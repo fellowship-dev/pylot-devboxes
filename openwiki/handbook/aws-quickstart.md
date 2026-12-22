@@ -120,7 +120,7 @@ If the console refuses any value at or below 1,024 GB, your account has a reduce
 **From source, or another namespace.** The bundled stack uses the namespace `pylot-devboxes`. For another namespace, or to deploy your own changes, deploy from a clone and then run init without `--deploy`:
 
 ```sh
-git clone https://github.com/fellowship-dev/pylot-devboxes-public pylot-devboxes && cd pylot-devboxes
+git clone https://github.com/fellowship-dev/pylot-devboxes && cd pylot-devboxes
 npm install && npm run build
 cd packages/infra && npx cdk bootstrap && npx cdk deploy -c namespace=<ns>
 pylot devbox init --region us-east-1 --namespace <ns>

@@ -1,6 +1,6 @@
 # @pylot-devboxes/cli
 
-[Read this page in the Pylot wiki](https://github.com/fellowship-dev/pylot-devboxes-public/blob/main/openwiki/reference/packages/cli.md).
+[Read this page in the Pylot wiki](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/reference/packages/cli.md).
 
 Run `pylot --help` or `pylot devbox --help` for the installed version.
 

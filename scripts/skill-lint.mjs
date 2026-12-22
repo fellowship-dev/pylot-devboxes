@@ -9,8 +9,8 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 
 /** Where repo files are published; a link under it must name a file that exists in the repo. */
-export const PUBLIC_BLOB = 'https://github.com/fellowship-dev/pylot-devboxes-public/blob/main/';
-export const PUBLIC_TREE = 'https://github.com/fellowship-dev/pylot-devboxes-public/tree/main/';
+export const PUBLIC_BLOB = 'https://github.com/fellowship-dev/pylot-devboxes/blob/main/';
+export const PUBLIC_TREE = 'https://github.com/fellowship-dev/pylot-devboxes/tree/main/';
 
 export function frontmatter(text) {
   const front = text.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? '';

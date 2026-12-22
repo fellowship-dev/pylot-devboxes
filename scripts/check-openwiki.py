@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO_URL = "https://github.com/fellowship-dev/pylot-devboxes-public/"
+REPO_URL = "https://github.com/fellowship-dev/pylot-devboxes/"
 LINK = re.compile(r"\]\((<[^>]+>|[^\s)]+)")
 HEADING = re.compile(r"^ {0,3}#{1,6} (.+?)(?: +#+)?$", re.M)
 ANCHOR = re.compile(r'<a\s+(?:name|id)="([^"]+)"')
