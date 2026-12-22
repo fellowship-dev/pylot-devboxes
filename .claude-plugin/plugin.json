@@ -1,0 +1,14 @@
+{
+  "name": "pylot",
+  "displayName": "pylot devboxes",
+  "version": "2.9.0",
+  "description": "Agent skills for pylot-cli: operate self-hosted devboxes (pylot-cli) and write devbox recipes (devbox-recipe).",
+  "author": {
+    "name": "Fellowship",
+    "url": "https://github.com/fellowship-dev"
+  },
+  "homepage": "https://github.com/fellowship-dev/pylot-devboxes-public#agent-skills",
+  "repository": "https://github.com/fellowship-dev/pylot-devboxes-public",
+  "license": "Apache-2.0",
+  "keywords": ["devbox", "aws", "lambda", "microvm", "coding-agent", "pylot"]
+}

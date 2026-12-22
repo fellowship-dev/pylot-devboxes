@@ -1,0 +1,40 @@
+{
+  "maxConcurrent": 2,
+  "leaseSeconds": 720,
+  "recipes": {
+    "claude-pony": {
+      "kind": "runtime",
+      "profile": "claude",
+      "repo": "fellowship-dev/prancing-pony",
+      "ref": "3c64291c840a23b3e6f05877d71bebfd2b46b7a0",
+      "leaseSeconds": 720
+    },
+    "openseo-maintenance": {
+      "kind": "runtime",
+      "profile": "fixture",
+      "repo": "every-app/open-seo",
+      "ref": "90ec204eea64ac7ee6347f01ddd50f3c8edbd246",
+      "leaseSeconds": 2100
+    },
+    "claude-openseo": {
+      "kind": "runtime",
+      "profile": "claude",
+      "repo": "every-app/open-seo",
+      "ref": "90ec204eea64ac7ee6347f01ddd50f3c8edbd246",
+      "leaseSeconds": 720,
+      "turnBudget": {
+        "maxTurns": 3,
+        "stopAtCents": 100
+      }
+    },
+    "pony-browser": {
+      "kind": "runtime",
+      "profile": "fixture",
+      "repo": "fellowship-dev/prancing-pony",
+      "ref": "3c64291c840a23b3e6f05877d71bebfd2b46b7a0",
+      "leaseSeconds": 1200,
+      "browser": "chromium",
+      "previewPort": 3000
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "name": "pylot-devboxes",
+  "description": "pylot-devboxes agent skills for Claude Code",
+  "owner": {
+    "name": "Fellowship",
+    "url": "https://github.com/fellowship-dev"
+  },
+  "plugins": [
+    {
+      "name": "pylot",
+      "source": "./",
+      "description": "Agent skills for pylot-cli: operate self-hosted devboxes (pylot-cli) and write devbox recipes (devbox-recipe).",
+      "category": "development"
+    }
+  ]
+}

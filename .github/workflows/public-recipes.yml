@@ -1,0 +1,56 @@
+name: Public recipe check
+on:
+  pull_request:
+    paths:
+      - "README.md"
+      - "openwiki/guides/public-demos.md"
+      - "recipes/cloudflare-public.json"
+      - "recipes/demos/**"
+      - "scripts/check-public-recipe.mjs"
+      - "packages/providers/cloudflare/check-recipe.mjs"
+      - ".github/workflows/public-recipes.yml"
+permissions:
+  contents: read
+jobs:
+  recipe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [claude-pony, openseo-maintenance, claude-openseo, pony-browser]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run the pinned public checkout with no provider access
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          checker="$PWD/scripts/check-public-recipe.mjs"
+          plan=$(node "$checker" "$NAME")
+          repo=$(jq -r .repo <<<"$plan")
+          ref=$(jq -r .ref <<<"$plan")
+          if [[ "$NAME" == claude-* ]]; then
+            grep -Fq "$ref" "recipes/demos/$NAME.txt"
+          fi
+          if [[ "$NAME" == pony-browser ]]; then
+            jq -e '.previewPort == 3000 and .browser == "chromium"' <<<"$plan"
+          fi
+          cd "$RUNNER_TEMP"
+          git init -q trial
+          cd trial
+          git remote add origin "https://github.com/$repo.git"
+          git fetch --depth=1 origin "$ref"
+          git checkout --detach FETCH_HEAD
+          node "$checker" "$NAME" --checkout
+          touch .pylot-demo-dirty
+          if node "$checker" "$NAME" --checkout 2> "$RUNNER_TEMP/dirty.log"; then
+            echo "Checker accepted a dirty checkout"
+            exit 1
+          fi
+          grep -Fq "Expected a clean checkout" "$RUNNER_TEMP/dirty.log"

@@ -1,0 +1,31 @@
+# Copy outside the candidate checkout; replace ref with the frozen full candidate SHA.
+# Never qualify the literal template ref or a moving branch.
+name: pylot-devboxes-selftest
+repos:
+  - repo: fellowship-dev/pylot-devboxes
+    ref: REPLACE_WITH_FROZEN_CANDIDATE_SHA
+    path: pylot-devboxes
+image:
+  dockerfile: pylot-devboxes-selftest.Dockerfile
+source: clone
+github: proxy
+secrets: []
+hooks:
+  setup: .selftest-no-setup
+  start: .selftest-no-start
+harness:
+  default: claude
+  codexBackend: chatgpt
+  versions:
+    claude: 2.1.296
+    codex: 0.162.1
+git:
+  author:
+    name: Fellowship Contributors
+    email: contributors@fellowship.dev
+resources:
+  vcpu: 2
+  memoryMiB: 4096
+  diskGiB: 16   # explicit; the 4096 MiB baseline already provides 16 GB
+maxLifetimeSeconds: 1800
+idleSuspendSeconds: 900

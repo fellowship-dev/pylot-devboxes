@@ -1,0 +1,68 @@
+{
+  "name": "@pylot-devboxes/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fellowship-dev/pylot-devboxes-public.git",
+    "directory": "packages/cli"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "pylot": "dist/bin.js"
+  },
+  "files": [
+    "dist",
+    "assembly",
+    "!dist/**/*.test.*",
+    "!dist/**/*.tsbuildinfo",
+    "!dist/**/*.map",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@aws-crypto/sha256-js": "^5.2.0",
+    "@aws-sdk/credential-providers": "^3.1149.0",
+    "@modelcontextprotocol/sdk": "1.32.1",
+    "@pylot-devboxes/core": "*",
+    "@pylot-devboxes/provider-lambda-microvm": "*",
+    "@pylot-devboxes/provider-microsandbox": "*",
+    "@pylot-devboxes/runtime": "*",
+    "@smithy/signature-v4": "^5.0.0",
+    "commander": "^14.0.0",
+    "smol-toml": "^1.9.1",
+    "yaml": "^2.8.0"
+  },
+  "pylotPublish": {
+    "name": "pylot-cli",
+    "version": "2.9.0",
+    "description": "pylot devbox: self-hosted devboxes for coding agents (AWS Lambda MicroVMs)",
+    "bundle": [
+      "@pylot-devboxes/core",
+      "@pylot-devboxes/harness-kit",
+      "@pylot-devboxes/harness-claude",
+      "@pylot-devboxes/harness-codex",
+      "@pylot-devboxes/runtime",
+      "@pylot-devboxes/provider-lambda-microvm",
+      "@pylot-devboxes/provider-microsandbox"
+    ],
+    "optional": [
+      "microsandbox"
+    ],
+    "publishConfig": {
+      "access": "public",
+      "tag": "latest"
+    }
+  }
+}

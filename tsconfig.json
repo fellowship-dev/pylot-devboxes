@@ -1,0 +1,20 @@
+// Solution file: `tsc -b` (npm run build) builds every workspace package.
+// A new package needs one reference here.
+{
+  "files": [],
+  "references": [
+    { "path": "packages/core" },
+    { "path": "packages/harnesses/kit" },
+    { "path": "packages/harnesses/claude" },
+    { "path": "packages/harnesses/codex" },
+    { "path": "packages/harnesses/opencode" },
+    { "path": "packages/providers/lambda-microvm" },
+    { "path": "packages/providers/microsandbox" },
+    { "path": "packages/telemetry/log" },
+    { "path": "packages/telemetry/otlp" },
+    { "path": "packages/runtime" },
+    { "path": "packages/broker" },
+    { "path": "packages/cli" },
+    { "path": "packages/infra" }
+  ]
+}

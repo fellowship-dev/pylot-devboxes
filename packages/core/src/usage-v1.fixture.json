@@ -1,0 +1,11 @@
+{
+  "schema":"pylot.usage.v1", "provider":"aws", "account":"example", "region":"us-east-1", "namespace":"sample",
+  "since":"2026-01-01T00:00:00.000Z", "until":"2026-01-02T00:00:00.000Z",
+  "observedAt":"2026-01-02T01:00:00.000Z", "retainedFrom":null, "complete":true, "gaps":[],
+  "turns":[{
+    "devboxId":"box-a", "turnId":"t1", "recipe":"web", "harness":"codex", "model":null,
+    "startedAt":"2026-01-01T00:00:00.000Z", "finishedAt":"2026-01-01T00:00:01.000Z", "durationMs":1000,
+    "status":"failed", "inputTokens":100, "cacheReadTokens":900, "cacheWriteTokens":null, "outputTokens":0,
+    "costUsd":null, "currency":null, "costSource":null, "sessionRef":null, "parentRef":null, "workRef":null
+  }]
+}

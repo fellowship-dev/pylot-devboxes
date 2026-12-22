@@ -1,0 +1,278 @@
+#!/usr/bin/env node
+import { parseArgs } from "node:util";
+import { randomUUID } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import { execRequest, failedBuild, parseBuildCommand, runBuildCommand, verifyReleases } from "./build-cli.mjs";
+import { operatorAccess } from "./operators.mjs";
+import { CloudflareProvider, protectForward } from "./provider.mjs";
+import { skillExport } from "./skills.mjs";
+
+const usage = `pylot-cloudflare devbox <command>
+  build RECIPE [--check | --refresh] [--wait]  Inspect freshness or prepare a candidate
+  lifecycle RECIPE           Export recent baked consumer attempts as JSON Lines
+  verify RECIPE              Start and stop active and previous fixtures (billable)
+  builds RECIPE              List the recipe's builds
+  promote RECIPE BUILD       Select a verified candidate
+  rollback RECIPE BUILD      Restore a previous verified release
+  up RECIPE [--build BUILD] [--wait]  Launch the default or a verified build
+  up pony [--wait]           Start the pinned Pony app on Cloudflare
+  up runtime-probe [--wait] Exercise a Pylot runtime with a test broker
+  up claude-pony [--wait]   Start a private Claude devbox for public Pony
+  ls [--all]                 List active devboxes or include recent stops
+  usage --turns --account ALIAS --since ISO --until ISO --json
+  export --all --format json --limit N --from ISO --to ISO [--allow-partial]
+  recipes                    List recipes and credential profiles
+  recipes --secrets NAME     Check declared recipe bindings by name without launching
+  status <id>                Check Cloudflare state and service readiness
+  forward <id> <port>        Forward Pony (8787), status (8080) or declared previewPort
+  prompt <id> <text>         Run a guest model turn and wait for completion
+  submit <id> <text>         Queue one guest turn and print its ID
+  submit-once <id> UUIDv4 <text>  Return the same turn ID on retry
+  cancel <id> <turn-id>      Ask the runtime to abort a turn
+  turns <id>                 List runtime turn summaries as JSON
+  submit-exec <id> <seconds> -- <argv...>  Start a tracked command and print its turn ID
+  exec <id> -- <argv...>     Run a command in a Pylot runtime and wait
+  wait <id> <turn-id>        Reattach to a runtime turn
+  inference-receipt <full-id>  Read grant state and reserved requests and output tokens
+  revoke-inference <id>      Revoke a scoped model grant without stopping the box
+  down <id>                  Stop this exact devbox and verify shutdown
+IDs may be full UUIDs or unique prefixes. Use --json with ls or status.`;
+
+async function openProvider(operator = false) {
+  const configPath = process.env.PYLOT_CLOUDFLARE_CONFIG ??
+    join(homedir(), ".config", "pylot-cloudflare", "profile.json");
+  const config = JSON.parse(await readFile(configPath, "utf8"));
+  const metadata = await stat(config.bindingsFile);
+  if (!metadata.isFile() || (metadata.mode & 0o077)) {
+    throw new Error("The fixture bindings file must have owner-only permissions");
+  }
+  const access = operatorAccess(JSON.parse(await readFile(config.bindingsFile, "utf8")));
+  const bakeAccess = operator ? process.env.PYLOT_CLOUDFLARE_BAKE_ACCESS : undefined;
+  return { config, provider: new CloudflareProvider({ origin: config.origin, access, bakeAccess }) };
+}
+
+async function resolve(provider, input) {
+  if (!/^[0-9a-f-]{6,36}$/.test(input ?? "")) throw new Error("Enter a devbox ID or prefix");
+  if (input.length === 36) {
+    const box = await provider.get(input);
+    if (box) return box;
+    throw new Error("No Cloudflare devbox matches that ID");
+  }
+  const matches = (await provider.list({ all: true })).filter(({ id }) => id.startsWith(input));
+  if (matches.length !== 1) throw new Error(matches.length ? "Devbox ID prefix is ambiguous" : "No Cloudflare devbox matches that ID");
+  return matches[0];
+}
+
+async function forward(config, provider, box, port) {
+  const entry = pathToFileURL(join(config.pylotCliDir, "dist", "forward.js")).href;
+  const { startForward } = await import(entry);
+  const endpoint = await provider.endpointForPort(box.id, port);
+  const handle = await startForward({
+    endpoint: async () => endpoint, host: "127.0.0.1", localPort: 0,
+  });
+  protectForward(handle, box.previewPort === port);
+  console.log(handle.url);
+  await new Promise((done) => {
+    process.once("SIGINT", done);
+    process.once("SIGTERM", done);
+  });
+  await handle.close();
+}
+
+async function runTurn(config, provider, box, command, args) {
+  const prompt = ["prompt", "submit", "submit-once"].includes(command);
+  if (prompt && !["claude", "codex"].includes(box.profile)) {
+    throw new Error("Model turns require a Claude or Codex runtime with configured model access");
+  }
+  if (command === "submit-once") {
+    return console.log(await provider.submit(box.id, args[0], args.slice(1).join(" ")));
+  }
+  const entry = pathToFileURL(join(config.pylotCliDir, "dist", "runtime-client.js")).href;
+  const { httpRuntimeClient } = await import(entry);
+  const client = httpRuntimeClient(await provider.runtimeEndpoint(box.id));
+  if (command === "submit-exec") {
+    const timeoutSeconds = Number(args[0]);
+    const remaining = box.remainingSeconds ?? Math.floor((Date.parse(box.expiresAt) - Date.now()) / 1000);
+    if (!/^[1-9][0-9]{0,3}$/.test(args[0]) || !(timeoutSeconds <= Math.min(3600, remaining))) {
+      throw new Error("Choose a whole number of seconds within the remaining lease (maximum 3600)");
+    }
+    return console.log((await client.exec({ argv: args.slice(2), timeoutSeconds })).turnId);
+  }
+  if (command === "cancel") return console.log(JSON.stringify(await client.abort(args[0])));
+  if (command === "turns") return console.log(JSON.stringify(await client.turns()));
+  let turnId;
+  if (prompt) {
+    ({ turnId } = await client.prompt({ prompt: args.join(" ") }));
+    if (command === "submit") return console.log(turnId);
+  } else if (command === "exec") {
+    ({ turnId } = await client.exec(execRequest(args.slice(1), box)));
+  } else {
+    [turnId] = args;
+  }
+  console.error("Turn " + turnId);
+  const timeout = Math.max(1, Date.parse(box.expiresAt) - Date.now());
+  const signal = AbortSignal.timeout(timeout);
+  let wroteText = false;
+  for await (const frame of client.events(turnId, { signal })) {
+    if (frame.kind === "event" && frame.event.type === "text") {
+      process.stdout.write(frame.event.text);
+      wroteText = true;
+    }
+    if (frame.kind === "event" && frame.event.type === "tool_result" && frame.event.output) {
+      console.log(frame.event.output.trimEnd());
+    }
+    if (frame.kind === "end") {
+      const outcome = await client.turn(turnId);
+      if (outcome.kind !== "exec" && !wroteText && frame.end.result) console.log(frame.end.result);
+      else if (wroteText) process.stdout.write("\n");
+      if (frame.end.error) console.error(frame.end.error);
+      process.exitCode = outcome.exec?.exitCode ?? (frame.end.status === "done" ? 0 : 1);
+      return;
+    }
+  }
+  throw new Error("Turn stream closed. Reattach using wait " + box.id + " " + turnId);
+}
+
+async function main([group, command, ...args]) {
+  if (!group || group === "--help" || (group === "devbox" && (!command || command === "--help"))) {
+    console.log(usage);
+    return;
+  }
+  if (group !== "devbox") throw new Error("Run pylot-cloudflare devbox --help");
+  if (command === "export") {
+    const { values } = parseArgs({ args, options: {
+      all: { type: "boolean" }, format: { type: "string" }, limit: { type: "string", default: "1000" },
+      from: { type: "string" }, to: { type: "string" }, "allow-partial": { type: "boolean" },
+    } });
+    if (!values.all || values.format !== "json" || !/^[1-9][0-9]{0,3}$|^10000$/.test(values.limit)) {
+      throw new Error("Use --all --format json with a limit from 1 to 10000");
+    }
+    const { provider } = await openProvider();
+    const envelope = await skillExport(query => provider.skillPage(query), {
+      from: values.from, to: values.to, limit: Number(values.limit), allowPartial: values["allow-partial"],
+    });
+    console.log(JSON.stringify(envelope));
+    return;
+  }
+  if (command === "usage") {
+    const { values } = parseArgs({ args, options: {
+      turns: { type: "boolean" }, json: { type: "boolean" }, account: { type: "string" },
+      since: { type: "string" }, until: { type: "string" },
+    } });
+    const timestamp = value => {
+      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(value) ||
+          !Number.isFinite(Date.parse(value))) throw new Error("Expected an ISO timestamp with timezone");
+      return new Date(value).toISOString();
+    };
+    if (!values.turns || !values.json || !values.account) throw new Error("usage requires --turns --account ALIAS --since ISO --until ISO --json");
+    const query = { account: values.account, since: timestamp(values.since), until: timestamp(values.until) };
+    const { provider } = await openProvider();
+    console.log(JSON.stringify(await provider.usage(query)));
+    return;
+  }
+  if (command === "lifecycle") {
+    const { recipe } = parseBuildCommand("builds", args);
+    const { provider } = await openProvider();
+    for (const row of await provider.lifecycle(recipe)) console.log(JSON.stringify(row));
+    return;
+  }
+  if (command === "verify") {
+    const { recipe } = parseBuildCommand("builds", args);
+    const { provider } = await openProvider(true);
+    const receipt = await verifyReleases(provider, recipe);
+    console.log(JSON.stringify(receipt));
+    if (!receipt.verified) process.exitCode = 1;
+    return;
+  }
+  const buildArgs = parseBuildCommand(command, args);
+  if (buildArgs && command !== "up") {
+    const { provider } = await openProvider(true);
+    const result = await runBuildCommand(provider, buildArgs);
+    console.log(JSON.stringify(result));
+    if (!buildArgs.check && failedBuild(result)) process.exitCode = 1;
+    return;
+  }
+  if (command === "recipes" && args.length === 2 && args[0] === "--secrets") {
+    const { provider } = await openProvider();
+    const report = await provider.recipeSecrets(args[1]);
+    console.log(JSON.stringify(report));
+    if (!report.ready) process.exitCode = 1;
+    return;
+  }
+  const read = command === "ls" || command === "status";
+  const json = read && args.at(-1) === "--json";
+  if (json) args.pop();
+  const all = command === "ls" && ["--all", "-a"].includes(args.at(-1));
+  if (all) args.pop();
+  const lengths = { ls: 0, recipes: 0, status: 1, forward: 2, down: 1, "revoke-inference": 1, "inference-receipt": 1, wait: 2, cancel: 2, turns: 1 };
+  const valid = ["prompt", "submit"].includes(command) ? args.length >= 2
+    : command === "submit-once" ? args.length >= 3
+    : command === "submit-exec" ? args.length >= 4 && args[2] === "--"
+    : command === "exec" ? args.length >= 3 && args[1] === "--"
+      : Object.hasOwn(lengths, command) && args.length === lengths[command];
+  if (!valid && !buildArgs) {
+    throw new Error("Unsupported command or arguments. Run pylot-cloudflare devbox --help");
+  }
+  const { config, provider } = await openProvider();
+  if (command === "inference-receipt") {
+    console.log(JSON.stringify(await provider.inferenceReceipt(args[0])));
+    return;
+  }
+  if (command === "recipes") {
+    console.log(JSON.stringify(await provider.recipes(), null, 2));
+    return;
+  }
+  if (command === "up") {
+    const { recipe, buildId, wait } = buildArgs;
+
+    const id = randomUUID();
+    console.error("Starting " + id);
+    await provider.create({ devboxId: id, recipe, buildId });
+    if (wait) {
+      const deadline = Date.now() + 180_000;
+      while (Date.now() < deadline) {
+        const box = await provider.get(id);
+        if (box?.state === "ready") break;
+        if (box?.state !== "booting") throw new Error("The devbox stopped before its service responded" + (box?.failure ? " (" + box.failure + ")" : ""));
+        await sleep(1500);
+      }
+      if ((await provider.get(id))?.state !== "ready") throw new Error("The service is still starting. Check status for " + id);
+    }
+    console.log(id);
+    return;
+  }
+  const boxes = command === "ls" ? await provider.list({ all }) : [await resolve(provider, args[0])];
+  if (read) {
+    if (json) console.log(JSON.stringify(command === "ls" ? boxes : boxes[0], null, 2));
+    else for (const box of boxes) {
+      const remaining = box.remainingSeconds == null ? "" : " (" + box.remainingSeconds + "s remaining)";
+      console.log(box.id, box.recipe, box.state, "lease ends " + box.expiresAt + remaining);
+    }
+    return;
+  }
+  if (command === "revoke-inference") {
+    console.log(JSON.stringify(await provider.revokeInference(boxes[0].id)));
+    return;
+  }
+  if (command === "down") {
+    await provider.terminate(boxes[0].id);
+    console.log(boxes[0].id + " terminated");
+    return;
+  }
+  if (["prompt", "submit", "submit-once", "submit-exec", "turns", "exec", "wait", "cancel"].includes(command)) {
+    await runTurn(config, provider, boxes[0], command, args.slice(1));
+    return;
+  }
+  const port = [boxes[0].port, boxes[0].previewPort].find(p => p && args[1] === String(p));
+  if (!port) throw new Error(boxes[0].recipe + " does not expose that port");
+  await forward(config, provider, boxes[0], port);
+}
+
+main(process.argv.slice(2)).catch((error) => {
+  console.error("error: " + error.message);
+  process.exitCode = 1;
+});

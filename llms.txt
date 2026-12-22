@@ -1,0 +1,10 @@
+# Pylot devboxes
+
+> Self-hosted coding-agent environments. AWS Lambda MicroVMs support the full recipe and MCP workflow. The Cloudflare companion supports multiple isolated Containers in a single Worker.
+
+- [OpenWiki index](https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes-public/main/openwiki/index.md)
+- [Agent installation](https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes-public/main/openwiki/handbook/agent-install.md)
+- [AWS setup](https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes-public/main/openwiki/handbook/aws-quickstart.md)
+- [Cloudflare setup](https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes-public/main/openwiki/handbook/cloudflare.md)
+- [Provider and release compatibility](https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes-public/main/openwiki/reference/providers.md)
+- [CLI reference](https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes-public/main/openwiki/reference/packages/cli.md)

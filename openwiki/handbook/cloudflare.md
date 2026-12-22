@@ -1,0 +1,546 @@
+---
+type: guide
+title: "Pylot Cloudflare provider"
+description: Install the Cloudflare preview, share one Claude setup token, and operate isolated devboxes.
+sources:
+  - resource: repo://recipes/cloudflare-public.json
+  - resource: repo://scripts/check-public-recipe.mjs
+  - resource: repo://packages/providers/cloudflare/provider.mjs
+  - resource: repo://packages/providers/cloudflare/preview.test.mjs
+  - resource: repo://packages/providers/cloudflare/wrangler.json
+  - resource: repo://packages/providers/cloudflare/recipes.mjs
+  - resource: repo://packages/providers/cloudflare/worker.mjs
+  - resource: repo://packages/providers/cloudflare/inference.mjs
+  - resource: repo://packages/providers/cloudflare/install.mjs
+  - resource: repo://packages/providers/cloudflare/usage.mjs
+  - resource: repo://packages/providers/cloudflare/skills.mjs
+  - resource: repo://packages/providers/cloudflare/bakes.mjs
+  - resource: repo://packages/providers/cloudflare/guest.mjs
+  - resource: repo://packages/providers/cloudflare/fixture/hook.sh
+  - resource: repo://packages/providers/cloudflare/build-cli.mjs
+  - resource: repo://packages/providers/cloudflare/cli.mjs
+  - resource: repo://packages/providers/cloudflare/github-app.mjs
+  - resource: repo://packages/core/src/usage-export.ts
+---
+# Pylot Cloudflare provider
+
+Run several private Pylot devboxes through one `pylot-cloudflare` Worker on
+Cloudflare Workers Paid. Every devbox has its own Durable Object, Linux AMD64
+Container, filesystem, and expiring runtime session. The default limit is four
+concurrent standard-1 Containers with 12-minute leases. Stopping a devbox
+releases its slot and its runtime and broker tokens.
+
+See [detached guest turns, safe submission retries, cancellation and experimental Codex custody](cloudflare-codex.md) for the source companion.
+
+## Setup
+
+Use a fresh checkout, Node.js 24, npm, Docker and Wrangler 4.172.1 or newer.
+The npm release of `pylot-cli@2.9.0` lacks the Cloudflare companion.
+
+1. Build and install the CLI from the repository root in Bash. Keep this shell open.
+
+   ```bash
+   npm ci &&
+   npm run build &&
+   npm run pack:cli &&
+   prefix="$HOME/.local/share/pylot-preview" &&
+   npm install --global --prefix "$prefix" ./dist/pylot-cli-*.tgz &&
+   export PATH="$HOME/.local/bin:$prefix/bin:$PATH" &&
+   export PYLOT_UPSTREAM="$prefix/bin/pylot" &&
+   cd "$prefix/lib/node_modules/pylot-cli/cloudflare" &&
+   node check-public-recipe.mjs claude-openseo
+   ```
+
+   Expect `"evidence":"plan"`. This step creates no cloud resources.
+
+2. For a **new Worker**, sign in with `wrangler login`. Deployment uses paid
+   Containers. Set `CLOUDFLARE_ACCOUNT_ID` to the intended account for every Wrangler
+   command. Replace the example URL with the Worker URL printed by deploy.
+   If you already have a Worker, skip this step and use the second-machine instructions below.
+
+   ```sh
+   wrangler deploy
+   node install.mjs --origin https://pylot-cloudflare.YOUR-SUBDOMAIN.workers.dev
+   wrangler secret bulk ~/.config/pylot-cloudflare/operator.json
+   ```
+
+   The installer generates one operator token and writes it to an owner-only
+   file. The public Worker URL answers only requests with that token or an
+   expiring devbox session token. The installer uses an opt-in selector and
+   delegates ordinary commands to your existing Pylot executable. Use
+   `PYLOT_UPSTREAM` if your original Pylot isn't discoverable on PATH. If
+   your shell cached the previous executable, open a fresh shell or run
+   `rehash`.
+
+   **A second operator machine** gets its own token instead of a copy. The
+   `--operator` option is newer than the 0.4.0 archive: install from
+   `packages/providers/cloudflare` in a checkout of `main` until the next
+   preview release. On that machine, sign Wrangler in to the Worker's account,
+   install with a host name, then import that one binding from the same
+   machine so the token never leaves it:
+
+   ```sh
+   node install.mjs --origin https://pylot-cloudflare.YOUR-SUBDOMAIN.workers.dev --operator WORKSTATION
+   wrangler secret bulk ~/.config/pylot-cloudflare/operator.json
+   ```
+
+   The Worker accepts `DEVBOX_ACCESS` and every `DEVBOX_ACCESS_<NAME>` secret
+   holding a 64-character hex token. Revoke one machine with
+   `wrangler secret delete DEVBOX_ACCESS_<NAME>`; the others keep working.
+   A machine already installed with `DEVBOX_ACCESS` keeps it. To give it a
+   named token too, move its `~/.config/pylot-cloudflare` aside, reinstall with
+   `--operator`, import the new binding, and delete `DEVBOX_ACCESS` once no
+   machine reads it.
+3. For Claude Code, authorize `claude setup-token` through Anthropic and
+   put the resulting token in Worker Settings as a **Secret** named
+   `CLAUDE_DEVBOX_OAUTH`. Every direct `claude` recipe uses
+   this single binding. The Worker removes pasted line wraps and checks
+   the token format before it starts a Claude devbox.
+
+## Private skill telemetry
+
+For a deployment with a digest-pinned compatible runtime, set
+`PYLOT_SKILL_TELEMETRY_SINCE` to the UTC activation instant with milliseconds.
+New Claude and Codex boxes report skill observations and trace summaries to
+the existing private registry. Export with the existing operator access:
+
+```sh
+pylot-cloudflare devbox export --all --format json --limit 1000 \
+  --from 2026-12-21T00:00:00.000Z --to 2026-12-22T00:00:00.000Z --allow-partial
+```
+
+The export reports the pre-activation gap and missing finished-turn summaries.
+It excludes prompts, responses, tool arguments, results, and private context.
+A failed load contributes no use. The registry retains observations after the
+box terminates, and retrying a report keeps the same records. To roll back
+capture, restore the prior Worker version. Carry forward the activation instant
+on later deployments so the existing coverage boundary stays visible.
+
+## Use it
+
+```sh
+pylot devbox --provider cloudflare recipes
+id=$(pylot devbox --provider cloudflare up claude-pony --wait)
+pylot devbox --provider cloudflare prompt "$id" 'Summarize this repository.'
+pylot devbox --provider cloudflare down "$id"
+```
+
+Run `ls` to find active boxes or `ls --all` for recent stops. Full IDs and
+unambiguous prefixes work with `status`, `exec <id> -- <argv...>`, and
+`wait <id> <turn-id>`. The `pylot-cloudflare devbox` command accepts the same
+verbs. Use `up pony --wait` and `forward <id> 8787` for the standalone app.
+Port 8080 forwarding exposes read-only runtime status.
+
+**Background work.** Set `leaseSeconds` on the recipe (120–3600 seconds).
+The lease starts at allocation and includes startup and idle time. The source
+Worker restores the remaining inactivity timeout when Cloudflare recreates
+the Durable Object around a running container. No request extends the lease.
+Check `remainingSeconds` with `status --json` or `ls --json` on a matching
+Worker. Older versions may show only `expiresAt`.
+
+**Long commands.** The runtime cleans up the process group when an exec
+turn finishes. A shell that backgrounds a build and exits will lose that
+build even if the box is healthy. With the source companion, submit the
+foreground command as a tracked turn instead. Give it a timeout in whole
+seconds within the remaining lease. The CLI exits with a turn ID.
+Use a fresh runtime fixture with a 1200-second lease in this example.
+Check that at least 650 seconds remain after setup.
+
+```sh
+id=$(pylot devbox --provider cloudflare up runtime-probe --wait) || exit 1
+pylot devbox --provider cloudflare status "$id"
+turn=$(pylot devbox --provider cloudflare submit-exec "$id" 650 -- sh -c 'for i in $(seq 1 60); do sleep 10; date +%s; done')
+# Reconnect later from the same operator profile.
+pylot devbox --provider cloudflare wait "$id" "$turn"
+pylot devbox --provider cloudflare down "$id"
+```
+
+An interrupted client can list `turns` before submitting more work. Use
+`cancel` to stop a tracked command. The ordinary `exec` default stays at
+60 seconds. Neither mode extends the box lifetime.
+
+**Preview limitation.** Operators reported early stops without client traffic.
+Verify a ten-minute unattended job on your deployed version before relying on
+background work. See the
+[observations](../evidence/2026-12-21-cloudflare-idle-stop.md).
+
+## Private app previews (source build)
+
+Use a matching Worker and companion from source. Add `"previewPort": 3000`
+to a runtime recipe in `PYLOT_CONFIG` before deployment. Choose one
+application port between 1024 and 65535, excluding 8080. Keep 8080 for
+read-only status. Add `"browser": "chromium"` to an unbaked runtime recipe
+to install Debian Chromium, fontconfig, Liberation, Noto Core and Noto CJK fonts
+at startup. This takes time out of the lease. The two options work independently.
+
+For example, after starting your project's HTTP server inside the guest on
+`0.0.0.0:3000`, run the following on the operator machine.
+
+```sh
+pylot devbox --provider cloudflare status "$id" --json
+pylot devbox --provider cloudflare forward "$id" 3000
+```
+
+Confirm `previewPort` in the status response. Open the printed loopback URL
+in a separate browser profile per box. The CLI authenticates to the Worker.
+Your application still owns its login. Cookies can span localhost ports, and
+other processes on the operator machine can reach the local listener.
+Keep it private and stop it with Ctrl-C. The Worker reserves `/__devbox/`
+and `/__broker/`. Use relative redirects. Custom domains and WebSocket
+development servers have not been qualified.
+
+For guest screenshots, point the project's browser driver at
+`/usr/bin/chromium` and check fonts with `fc-match "Liberation Sans"`.
+The [browser test](../../packages/providers/cloudflare/preview.test.mjs)
+uses two real Chromium contexts with synthetic login cookies and checks
+actual Latin and CJK glyphs. It simulates Cloudflare routing locally in CI.
+Run the same login and font checks on a deployed recipe before adopting it.
+
+## Recipes and credentials
+
+The Worker uses the defaults in [recipes.mjs](../../packages/providers/cloudflare/recipes.mjs). Set a JSON variable
+named `PYLOT_CONFIG` on the Worker to override them. Declare the whole recipe
+map. Pin public GitHub repositories to a full commit SHA. The demo builds a
+Pony checkout using its self-host script. A runtime recipe uses the pinned
+Pylot and Claude Code releases. The client reads the recipe list from the
+Worker so a configuration change needs no client reinstall.
+For a longer build, set `leaseSeconds` on that recipe. The supported range
+is 120 through 3,600 seconds. Other recipes continue to use the Worker default.
+For memory-heavy builds, `instanceType` selects a named type from
+`standard-1` through `standard-4`. Recipes without an override use
+`standard-1`. Larger instances draw more from the account's shared allowances.
+
+| Profile | Supported workload | Credential |
+| --- | --- | --- |
+| `none` | `kind: "pony"` | Starts the isolated app with generated fixture keys |
+| `claude` | `kind: "runtime"` | Direct OAuth by default, or the experimental scoped grant below |
+| `fixture` | `kind: "runtime"` | Synthetic credential for operator exec tests. Model turns are denied. |
+
+Each operator token controls all devboxes on this Worker. The Worker only
+hands the Claude credential to the runtime session of a recipe explicitly
+selecting direct `claude`. Each session is tied to its devbox ID and lease. Use
+a separate deployment for separate owner or client trust boundaries.
+
+Workspaces are ephemeral. The AWS provider guide covers image builds and
+checkpoint recovery.
+
+### Scoped Claude inference (source experiment)
+
+For an isolated API-billed deployment, add an `inference` field to a
+`claude` runtime recipe. Supply an exact supported model identifier in place
+of the placeholder. The example reserves at most 16 calls and 131072
+requested output tokens over the whole devbox lifetime.
+
+```json
+{"inference":{"model":"claude-example","maxRequests":16,"maxOutputTokens":131072}}
+```
+
+Set the Worker secret `PYLOT_ANTHROPIC_API_KEY`, configure durable usage
+and pin a matching proxy-capable runtime with `PYLOT_RUNTIME_SHA256`.
+An older runtime may reject the boot. The guest gets a box-specific bearer
+for Messages and token counts. The Worker holds the API key and refuses
+native OAuth delivery even if another recipe uses it. Run `pylot devbox --provider cloudflare revoke-inference ID` to block
+new calls without stopping the box. Already admitted requests may finish. A count or failed
+upstream attempt still costs a request. Limits cover requested output, not
+input charges or a dollar cap. Requests above 4 MiB, provider-hosted tools,
+file references and external MCP integrations are unsupported.
+
+Verify a real edit, follow-up, revocation and accounting in isolation before
+routing work here. Subscription credentials cannot replace an API key.
+
+### Private repositories and recipe secrets
+
+A `runtime` recipe can name Worker secrets. Each name must start with
+`RECIPE_`, so a recipe cannot read the operator, bake, Claude or GitHub App
+bindings.
+
+```json
+"site": {
+  "repo": "example-org/private-site", "ref": "<40-character commit>",
+  "kind": "runtime", "profile": "claude", "githubApp": true,
+  "secrets": { "DEPLOY_TOKEN": "RECIPE_SITE_DEPLOY" },
+  "rootSetup": "apt-get install -y -qq --no-install-recommends python3 make g++"
+}
+```
+
+- `githubApp: true` checks out a private `repo` with a GitHub App installed
+  on its owner. Set the Worker variable `GITHUB_APP_ID` as a string and the secret
+  `GITHUB_APP_PRIVATE_KEY` (the App's PEM key, PKCS#1 as GitHub issues it or
+  PKCS#8). When git asks the runtime's credential helper, the Worker mints an
+  installation token for that one repository with contents and pull-request
+  write and metadata read. It reuses the token until five minutes before its
+  hour expires and discards it when the devbox stops. The same token opens
+  pull requests through the runtime's `devbox-pr` route, against the
+  repository's default branch unless a base is given. The agent can read
+  it, as in AWS `helper` mode.
+- `secrets` maps environment names to Worker secrets. `exec` and the agent
+  see them. The runtime redacts their values from its logs.
+- `rootSetup` is POSIX shell that runs as root before the runtime installs.
+  Use it for system packages and command-line tools. Treat it as trusted
+  operator code: it can reach this devbox's broker session, so pin every
+  installer version it fetches.
+
+`PYLOT_CONFIG` is limited to about 5 KB. For many similar recipes, put shared
+fields in a top-level `templates` map and name one with `"template"` in each
+recipe; the recipe's own fields win:
+
+```json
+{ "templates": { "site": { "kind": "runtime", "profile": "claude", "githubApp": true } },
+  "recipes": { "site-a": { "template": "site", "repo": "example-org/site-a", "ref": "<commit>" } } }
+```
+
+Set each value with `wrangler secret put RECIPE_SITE_DEPLOY`, one secret at a
+time. `up` refuses a recipe with a missing secret or App binding and names the
+absent bindings. A Worker secret serves every recipe that names it. Use a separate
+Worker for a separate owner or client trust boundary.
+
+With a matching source Worker and companion, check the example recipe
+before starting a devbox.
+
+```sh
+pylot devbox --provider cloudflare recipes --secrets site
+```
+
+The command uses the operator's read-only recipe request. It prints JSON
+with the recipe name, a `bindings` map from each declared Worker binding
+name to a boolean, and `ready`. Exit 0 means every workload and GitHub App
+binding has a nonempty string, including the case of no required bindings.
+Exit 1 means a binding is missing or the request failed. This check does
+not verify GitHub permissions, key validity or model login.
+
+Rotation changes subsequent broker reads. The runtime loads environment
+variables during startup. Restart with a fresh devbox to consume changed
+values and stop old boxes to retire their copies. Removing a binding
+cannot revoke a value already delivered to a process.
+
+If you rename an existing Worker, preserve its Container application's name
+in the deployment configuration. A Worker rename can preserve both secrets
+and the existing Durable Object namespace while leaving that application's
+name unchanged.
+
+
+## Export model turns from a source build
+
+This requires the matching source Worker and companion, including
+`usage.mjs`. The older 0.4.0 archive predates the export. The operator
+enables accounting with a stable, non-secret Worker variable
+`PYLOT_USAGE_ACCOUNT` such as `preview`. Use a separate registry for each
+account. Preserve that variable on every Wrangler deployment. Once the
+registry has activated, a missing, invalid or changed alias blocks new
+Claude prompts before they reach the Container. Restore the original
+binding and retry any interrupted stop to close pending usage records.
+An unconfigured preview that has never activated can still run without
+accounting. The Worker keeps metadata and context capture off.
+
+Read once at activation to establish the earliest covered instant. Query
+again after a Claude prompt, including after `down`. Supply timestamps with
+time zones. The start is inclusive, the end exclusive, by turn finish.
+
+```sh
+pylot-cloudflare devbox usage --turns --account preview \
+  --since 2026-12-18T00:00:00Z --until 2026-12-19T00:00:00Z --json
+```
+
+The operator token reads this Worker's `pylot.usage.v1` records in namespace
+`pylot-cloudflare`, region `global`. SQLite in the registry Durable Object
+retains them beyond Container teardown and recent-box list eviction. There
+is no automatic expiry. A devbox session may submit only its own turns.
+Exact retries count once. Conflicting totals leave a gap. Unknown token
+counts and harness cost estimates remain null. Operator exec and app-only
+recipes have no model turns. Infrastructure charges require separate meters.
+
+Check `complete`, `retainedFrom` and `gaps` before aggregating. Earlier
+windows are unsupported. Future windows or exports exceeding 2,000 entries
+are partial. Split large intervals and retry. A prompt without a durable
+report appears as missing, then interrupted after shutdown or expiry.
+The pinned 2.8.0 runtime sends reports asynchronously, so immediate teardown
+can interrupt delivery. The Worker passes `DEVBOX_DURABLE_USAGE=1` when
+accounting is enabled, but the pinned runtime does not implement that flag.
+Waiting for durable storage requires a new runtime release and a pin update. Verify delivery with an actual
+post-teardown read before relying on a deployment's coverage.
+
+## Usage and costs
+
+The [Cloudflare Containers price sheet](https://developers.cloudflare.com/containers/platform/pricing/)
+lists the shared allowances on the $5/month Workers Paid plan: 25 GiB-hours of memory, 375
+vCPU-minutes, and 200 GB-hours of disk per billing month. Cloudflare charges
+for provisioned memory and disk while a Container runs, and meters active
+CPU. The included usage is account-wide. Once each allowance is used, a standard-1 Container
+adds about $0.038 per running hour for memory and disk, plus up to $0.036
+per hour at full CPU utilization. Worker, Durable Object, and network
+egress usage have their own allowances and rates.
+
+A standard-1 Container has 4 GiB of memory, so memory reaches the included
+limit after 6 hours 15 minutes of total standard-1 runtime if this is the
+account's only Containers usage. Two boxes running for 30 minutes consume
+one Container-hour together. Use the actual Container application's usage,
+where the dashboard supplies it, to check what remains in the plan.
+
+For a trial, record the devbox ID, recipe, time to readiness, start and
+stop times, and task result. Sum the Container-hours across all boxes.
+Compare with the provider's memory, CPU, and disk usage and record any
+observed overage separately from the plan fee. If the plan only exposes
+account-wide usage, label it that way.
+
+## What the preview release verified
+
+Version 0.4.0 ran Pony and two Claude devboxes on one Worker at the same
+time. Both Claude turns completed using one setup token and their own
+runtime sessions. A file written by one Container was absent in the other.
+Stopping one left the other ready; all three later reported termination.
+
+
+### Private runtime acceptance
+
+For a private operator rollout with no registry publication, stage the
+verified release artifact as an unbundled Data module named runtime.tgz
+next to worker.mjs. Add an exact Data rule for that file and configure
+PYLOT_RUNTIME_SHA256 with its 64 lowercase hexadecimal checksum. Do not
+commit the archive. The Container fetches it through its existing scoped
+broker during boot and checks the digest before installation. A missing
+archive or digest mismatch stops that boot. Keep the package and digest
+together through rollback. With the setting absent the original public pin
+remains in use. Verify the installed version inside a runtime probe.
+
+## Experimental fixture snapshots
+
+The source preview operator flow is `pylot-cloudflare devbox build rails --check`,
+`build rails --wait`, `builds rails`, then `promote rails BUILD_UUID`.
+Use `up rails --build BUILD_UUID` for an explicit verified release or
+`up rails` for the active one. Use `rollback rails PREVIOUS_UUID` to move
+the default back and launch a fresh box to verify it. Existing boxes stay pinned.
+Only the synthetic fixture qualifies. This feature requires a separate operator
+secret and an isolated deployment. No default recipe opts in.
+
+Use the companion installer and Worker from the same checkout. Use a clean
+operator profile and a separate Worker with durable_object scheduling. Bind
+PYLOT_USAGE_ACCOUNT to the approved account alias, stage the private runtime
+as described above, and provision BAKE_ACCESS as a separate random 64-character
+lowercase hex Worker secret. Supply that value only to the operator companion
+as PYLOT_CLOUDFLARE_BAKE_ACCESS. Keep DEVBOX_ACCESS distinct. The operator
+secret stays out of the guest. No account or scheduler is provisioned here.
+
+From packages/providers/cloudflare use the fixture directory as the only
+Docker build context. Use the full Git commit of the reviewed checkout as
+FIXTURE_REVISION and record the registry digest of the resulting AMD64 image.
+
+```sh
+docker build --platform linux/amd64 -f Fixture.Dockerfile \
+  --build-arg FIXTURE_REVISION="$(git rev-parse HEAD)" -t fixture:trial fixture
+```
+
+After authorized registry publication, configure PYLOT_CONFIG with the
+following shape. Replace the placeholders with the actual namespace,
+application, full commit, 32-character account ID and 64-character digest.
+Use a new deployment and profile for a different image, runtime or revision.
+Keep the old deployment available for switching back until acceptance.
+
+```json
+{
+  "maxConcurrent": 4,
+  "leaseSeconds": 2100,
+  "recipes": {
+    "rails": {
+      "kind": "runtime", "profile": "fixture", "instanceType": "standard-4",
+      "repo": "fellowship-dev/prancing-pony",
+      "ref": "3c64291c840a23b3e6f05877d71bebfd2b46b7a0",
+      "bake": {
+        "namespace": "sandbox", "application": "trial",
+        "revision": "<commit>",
+        "image": "registry.cloudflare.com/<account>/fixture@sha256:<digest>"
+      }
+    }
+  }
+}
+```
+
+The pinned public checkout supplies the standard runtime probe. The Rails app
+lives in /opt/fixture. The builder prepares only synthetic data and checks disk
+before capture. Two fresh containers walk the app and check isolation. A
+verified build becomes selectable after both stop. An ordinary launch starts
+the runtime and Rails services with fresh credentials. Check the release with
+`pylot-cloudflare devbox exec ID -- bash /opt/fixture/hook.sh walk`, export
+`builds rails` and `ls --all --json`, then stop it with `down ID`. Repeat
+for the previous compatible UUID before relying on rollback.
+
+Rebuild the fixture image for the restart hook. It requires Python 3 and
+Linux pidfd support. The capture audit skips the secondary process tree at
+`/run/cloudchamber/proc` only when the filesystem reports procfs. An ordinary
+directory there receives the full scan.
+
+After editing `app.rb` on a running consumer with at least five minutes left, use
+`pylot-cloudflare devbox exec ID -- bash /opt/fixture/hook.sh restart-walk`.
+This terminal check restarts services, runs the browser walk and stops the
+services inside one exec. Collect the result and tear down the box.
+Restart checks every other pinned input.
+Fresh starts still check the full manifest. Shutdown checks the fixture
+directory, user, process start time and log file before signalling through
+a process descriptor. Only a stalled Puma receives KILL after 15 seconds.
+
+Check mode reads the registry only. It uses a conservative 30-day deadline
+from capture, with a three-day refresh window. A stored handle does not prove
+that Cloudflare can still restore it. If a live restore fails, reconcile the
+exact provider inventory and use `build rails --refresh --wait` to force a new
+candidate. Quarantined captures require manual reconciliation. Never infer
+ownership from time alone. Cleanup candidates are a preview only. Preserve
+active, previous and running references. A deployment holds 32 receipts and
+each build reserves two concurrent slots. These limits do not meter dollars.
+Reconcile provider charges separately. No automatic deletion or daily job runs.
+
+With a separate budget for live verification, run
+`pylot-cloudflare devbox verify rails`. It starts real pinned consumers for
+the active and previous releases, checks browser-backed readiness and stops
+each box before continuing. A lost acknowledgement, changed generation or
+unconfirmed teardown fails verification. Use the returned IDs to reconcile.
+
+`pylot-cloudflare devbox lifecycle rails` returns JSON Lines for baked
+consumers in the recent box inventory. Save it before the 200-entry history
+rotates. Join on provider, account, namespace, application, recipe, build ID
+and box ID. Readiness records the first successful status observation.
+Unobserved launches stay distinct from failures. Use the existing usage
+export for model turns. Synthetic walks have no model charges recorded.
+
+## Two public repository checks
+
+From the repository root, preview a recipe without starting a container. See the [public demos](../guides/public-demos.md) for tasks, checks and teardown.
+
+```sh
+node scripts/check-public-recipe.mjs claude-pony
+node scripts/check-public-recipe.mjs openseo-maintenance
+node scripts/check-public-recipe.mjs claude-openseo
+node scripts/check-public-recipe.mjs pony-browser
+```
+
+The public recipe file is a standalone example. Merge individual entries
+into the operator configuration to preserve other recipes. Use `openseo-maintenance` for a command-only check.
+The two Claude profiles require a dedicated login. Direct mode gives
+the guest that login. Use it only with trusted workloads. The optional
+`claude-openseo` recipe also requires durable usage accounting. It allows
+three turns and stops subsequent prompts at 100 cents of reported cost.
+One turn can exceed the threshold. Both OpenSEO profiles check the same
+revision and gateway suite before edits.
+
+Use `--box UUID` for an existing ready Cloudflare box. The checker requires
+the exact recipe, profile, lease ceiling, origin, revision and a clean
+checkout before running the tests. It does not allocate or stop the box.
+Run it before editing. Use `--checkout` from a separate clean clone for
+the same Git and test checks in CI. Both checks use Node 24 and need no
+project install. The result prints test totals and the pinned revision.
+
+## Limit model turns per box
+
+Set `"turnBudget": {"maxTurns": 3, "stopAtCents": 10}` on a Claude or
+Codex runtime recipe with durable usage enabled. This admits up to three
+model turns. At ten US cents of reported model cost the Worker refuses
+the next prompt. Pending, missing or conflicting prices block another
+submission. A definite rejection releases the reservation.
+
+Codex needs a runtime that reports per-turn counters with
+`usageBasis: "delta-v1"`. A token count alone cannot establish a price.
+If a turn reports tokens without a dollar cost, the ledger retains those
+counts and the Worker blocks the next budgeted prompt on that box.
+
+The threshold is checked between turns. One turn can exceed it. It covers
+prompt submissions on that box only. It cannot limit exec commands, charge
+a subscription, total other boxes or cap infrastructure bills. Keep the
+container lease, concurrency limit and provider billing controls in place.

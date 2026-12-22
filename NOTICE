@@ -1,0 +1,7 @@
+pylot-devboxes
+Copyright 2026 Fellowship
+
+This product includes designs inspired by Open-Inspect
+(https://github.com/ColeMurray/background-agents, MIT License): the sandbox
+provider capability model, the harness event protocol, the credential broker
+pattern and the setup/start repository hooks. No source code was copied.

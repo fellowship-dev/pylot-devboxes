@@ -1,0 +1,5 @@
+{
+  "name": "rails-fixture-browser",
+  "private": true,
+  "dependencies": { "playwright": "1.57.0" }
+}

@@ -1,0 +1,66 @@
+name: Cloudflare guest smoke
+on:
+  pull_request:
+    paths:
+      - "packages/providers/cloudflare/**"
+      - ".github/workflows/guest.yml"
+  push:
+    branches: [main]
+    paths:
+      - "packages/providers/cloudflare/**"
+      - ".github/workflows/guest.yml"
+permissions:
+  contents: read
+jobs:
+  disk-restore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build an isolated image and verify two fresh filesystem restores
+        working-directory: packages/providers/cloudflare
+        run: |
+          set -euo pipefail
+          docker build -f Fixture.Dockerfile --build-arg FIXTURE_REVISION="$GITHUB_SHA" -t fixture:base fixture
+          start_guest() {
+            local role=$1 image=$2 entry
+            entry=$(node --input-type=module -e 'import { guestCommand } from "./guest.mjs"; console.log(guestCommand(process.argv[1], process.env.GITHUB_SHA))' "$role")
+            docker run -d -e FIXTURE_DIAGNOSTICS=1 --name "fixture-$role" --entrypoint /bin/bash "$image" -ec "$entry"
+          }
+          await_guest() {
+            local guest="fixture-$1" path=$2 code
+            for attempt in {1..480}; do
+              if [[ $(docker inspect -f '{{.State.Running}}' "$guest") != true ]]; then
+                docker logs "$guest"
+                return 1
+              fi
+              code=$(docker exec "$guest" node -e '
+                const path = process.argv[1];
+                fetch("http://127.0.0.1:8081/" + path, {
+                  method: path === "restore" ? "POST" : "GET", signal: AbortSignal.timeout(2000)
+                }).then(response => console.log(response.status), () => console.log(0))' "$path")
+              case "$code" in
+                200) return 0 ;;
+                0|202) sleep 2 ;;
+                *) echo "$guest $path failed (HTTP $code)" >&2; return 1 ;;
+              esac
+            done
+            echo "$guest $path timed out" >&2
+            return 1
+          }
+          start_guest builder fixture:base
+          await_guest builder ready
+          docker commit fixture-builder fixture:prepared
+          docker stop -t 5 fixture-builder
+          start_guest a fixture:prepared
+          await_guest a ready
+          start_guest b fixture:prepared
+          await_guest b ready
+          await_guest a restore
+          await_guest a restore
+          docker stop -t 5 fixture-a fixture-b

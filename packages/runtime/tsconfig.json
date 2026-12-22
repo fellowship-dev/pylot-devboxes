@@ -1,0 +1,31 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "include": [
+    "src"
+  ],
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/test-support/**"
+  ],
+  "references": [
+    {
+      "path": "../core"
+    },
+    {
+      "path": "../harnesses/kit"
+    },
+    {
+      "path": "../harnesses/claude"
+    },
+    {
+      "path": "../harnesses/codex"
+    },
+    {
+      "path": "../harnesses/opencode"
+    }
+  ]
+}

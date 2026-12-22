@@ -1,0 +1,127 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node --test packages/providers/cloudflare/*.test.mjs packages/providers/sprites/cli.test.mjs
+      - run: npm test
+      - run: npm run test:operator
+      - run: npm run skill-check
+      - name: Verify Cloudflare onboarding from the packed CLI
+        if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/')
+        run: node scripts/pack-check.mjs --no-build
+  rails-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bash packages/providers/cloudflare/fixture/ci.sh
+  login-toolchain:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Verify non-root Debian login shell toolchain (red then green)
+        run: node scripts/test-login-toolchain.mjs
+  release-package:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Build and verify the release tarball
+        run: |
+          npm run pack:cli
+          git rev-parse HEAD > dist/SOURCE_COMMIT
+          (cd dist && sha256sum pylot-cli-*.tgz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pylot-release
+          path: |
+            dist/pylot-cli-*.tgz
+            dist/SHA256SUMS
+            dist/SOURCE_COMMIT
+          if-no-files-found: error
+          retention-days: 7
+  macos-operator-package:
+    needs: release-package
+    runs-on: macos-15
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: pylot-release
+          path: dist
+      - name: Stage the operator CLI for Apple silicon
+        run: |
+          test "$(uname -m)" = arm64
+          (cd dist && shasum -a 256 -c SHA256SUMS)
+          npm install -g --omit=optional --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/pylot-control" ./dist/pylot-cli-*.tgz
+          "$RUNNER_TEMP/pylot-control/bin/pylot" --version
+          COPYFILE_DISABLE=1 tar -C "$RUNNER_TEMP" -czf dist/pylot-control.tgz pylot-control
+          (cd dist && shasum -a 256 pylot-control.tgz > CONTROL_SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pylot-operator-control
+          path: |
+            dist/pylot-control.tgz
+            dist/CONTROL_SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+  openwiki:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      OPENWIKI_TELEMETRY_DISABLED: "1"
+      LANGSMITH_TRACING: "false"
+      LANGCHAIN_TRACING_V2: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --global openwiki@0.9.0
+      - run: python3 scripts/check-openwiki.py --mcp
+        env:
+          OPENWIKI_CONFIG_DIR: ${{ runner.temp }}/pylot-openwiki
+      - run: test -z "$(git status --porcelain)"

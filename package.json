@@ -1,0 +1,36 @@
+{
+  "name": "pylot-devboxes",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fellowship-dev/pylot-devboxes-public.git"
+  },
+  "workspaces": [
+    "packages/*",
+    "packages/providers/*",
+    "packages/harnesses/*",
+    "packages/telemetry/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "pack-check": "node scripts/pack-check.mjs",
+    "skill-check": "node scripts/skill-check.mjs",
+    "pack:cli": "node scripts/pack-check.mjs --out dist",
+    "test:operator": "node --test scripts/live-release-check.test.mjs scripts/qualification-security.test.mjs scripts/provision-native-auth.test.mjs scripts/restored-b-custody.test.mjs scripts/claude-b-after-custody.test.mjs scripts/workload-secrets-acceptance.test.mjs",
+    "skill-install-check": "node scripts/skill-install-check.mjs",
+    "test:scripts": "node --test scripts/skill-lint.test.mjs scripts/skill-install-check.test.mjs scripts/mcp-acceptance.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.9.0",
+    "vitest": "4.1.11"
+  }
+}

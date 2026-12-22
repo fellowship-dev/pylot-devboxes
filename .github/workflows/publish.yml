@@ -1,0 +1,72 @@
+# Publish pylot-cli to npm with trusted publishing (OIDC). No npm token exists.
+#
+# One-time setup on npmjs.com: package pylot-cli -> Settings -> Trusted publisher
+# -> GitHub Actions. Enter organization `fellowship-dev`, repository
+# `pylot-devboxes`, workflow filename `publish.yml`, and leave environment blank.
+#
+# Pack once: this workflow never builds or repacks. It publishes the exact
+# tarball attached to a published GitHub release (the one the live check
+# installed), after checking it against the release's SHA256SUMS and the
+# asset digest GitHub recorded at upload. See docs/releasing.md.
+#
+# Runs on manual dispatch on the release tag itself:
+#   gh workflow run publish.yml --ref vX.Y.Z
+# so the run's commit (and npm provenance's source commit) is the tagged commit
+# the tarball was packed from, not whatever main is today. Provenance follows
+# repository visibility: npm only attaches it for public repositories.
+
+name: publish
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm --version   # trusted publishing needs npm >= 11.5.1
+      - name: Verify release asset
+        id: asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tag must look like v1.2.3, got $TAG"; exit 1; }
+          version="${TAG#v}"
+          file="pylot-cli-$version.tgz"
+          gh release view "$TAG" -R "$REPO" --json isDraft,isPrerelease,assets > release.json
+          test "$(jq -r .isDraft release.json)" = false || { echo "$TAG is still a draft"; exit 1; }
+          digest=$(jq -r --arg f "$file" '.assets[] | select(.name == $f) | .digest' release.json)
+          [[ "$digest" == sha256:* ]] || { echo "$TAG has no asset $file with a recorded digest"; exit 1; }
+          gh release download "$TAG" -R "$REPO" -p "$file" -p SHA256SUMS -D out
+          cd out
+          grep -E "^[0-9a-f]{64}  $file\$" SHA256SUMS | sha256sum -c -
+          test "sha256:$(sha256sum "$file" | cut -d' ' -f1)" = "$digest" || { echo "tarball differs from the uploaded asset digest"; exit 1; }
+          name=$(tar -xOzf "$file" package/package.json | jq -r .name)
+          inner=$(tar -xOzf "$file" package/package.json | jq -r .version)
+          test "$name" = pylot-cli || { echo "tarball is $name, not pylot-cli"; exit 1; }
+          test "$inner" = "$version" || { echo "tarball says $inner, tag says $version"; exit 1; }
+          if npm view "pylot-cli@$version" version >/dev/null 2>&1; then echo "pylot-cli@$version is already on npm"; exit 1; fi
+          echo "file=out/$file" >> "$GITHUB_OUTPUT"
+          echo "sha256 ${digest#sha256:}  $file"
+      - name: Publish
+        env:
+          FILE: ${{ steps.asset.outputs.file }}
+          PROVENANCE: ${{ github.event.repository.private && 'false' || 'true' }}
+        run: npm publish "./$FILE" --access public --provenance="$PROVENANCE"

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Pylot Cloudflare provider launcher
+if [ "$#" -ge 3 ] &&
+  { [ "$1" = "devbox" ] || [ "$1" = "devboxes" ]; } &&
+  [ "$2" = "--provider" ] && [ "$3" = "cloudflare" ]; then
+  shift 3
+  exec "$HOME/.local/bin/pylot-cloudflare" devbox "$@"
+fi
+exec "$HOME/.local/share/pylot-cloudflare/upstream-pylot" "$@"

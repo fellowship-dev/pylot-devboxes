@@ -1,0 +1,50 @@
+{
+  "name": "pylot-cloudflare",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-13",
+  "workers_dev": true,
+  "preview_urls": false,
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "containers": [
+    {
+      "class_name": "PonyDevbox",
+      "scheduling_policy": "durable_object"
+    }
+  ],
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "PonyDevbox"
+      ]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": [
+        "DevboxRegistry"
+      ]
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PONY",
+        "class_name": "PonyDevbox"
+      },
+      {
+        "name": "REGISTRY",
+        "class_name": "DevboxRegistry"
+      }
+    ]
+  },
+  "rules": [
+    {
+      "type": "ESModule",
+      "globs": [
+        "recipes.mjs", "usage.mjs", "skills.mjs", "bakes.mjs", "guest.mjs", "github-app.mjs", "inference.mjs", "operators.mjs"
+      ],
+      "fallthrough": true
+    }
+  ]
+}
