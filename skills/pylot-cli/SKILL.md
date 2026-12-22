@@ -2,7 +2,7 @@
 name: pylot-cli
 description: Operate self-hosted devboxes (pylot-cli, AWS Lambda MicroVMs), through the pylot MCP tools when the host has them and the `pylot devbox` CLI otherwise. Use to build an image, boot a devbox, prompt the coding agent inside it, read results and logs, browse an app port, open a PR, and suspend, resume or tear it down. For writing or fixing a recipe, use the devbox-recipe skill.
 metadata:
-  version: 2.9.0
+  version: 2.10.0
 ---
 
 # pylot-cli: operating devboxes

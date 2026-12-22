@@ -29,10 +29,14 @@ The operator can build images, run, suspend and terminate MicroVMs named `<names
 
 ## 2. Install the CLI
 
-Install the published CLI with Node.js 22 or newer.
+Install the published CLI with Node.js 22 or newer. If your Cloudflare
+installation already reports 2.10.0, reuse it. Keep the CLI in its own
+prefix so the Cloudflare selector can use `~/.local/bin/pylot`.
 
 ```sh
-npm install -g pylot-cli@2.9.0
+prefix="$HOME/.local/share/pylot-aws"
+npm install -g --prefix "$prefix" pylot-cli@2.10.0
+export PATH="$HOME/.local/bin:$prefix/bin:$PATH"
 pylot --version
 pylot secrets --help
 pylot devbox init --help

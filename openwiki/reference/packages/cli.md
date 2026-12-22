@@ -3,6 +3,9 @@ type: reference
 title: "@pylot-devboxes/cli"
 sources:
   - resource: repo://packages/cli/src/app.ts
+  - resource: repo://packages/cli/src/doctor.ts
+  - resource: repo://packages/cli/src/trial.ts
+  - resource: repo://packages/cli/src/live-trial.ts
   - resource: repo://packages/cli/src/usage.ts
   - resource: repo://packages/core/src/usage-export.ts
 ---
@@ -17,6 +20,26 @@ The `pylot` binary. Every devbox command lives under `pylot devbox` (`pylot devb
 Every `<id>` accepts a unique prefix, like a short git SHA: `pylot devbox wait 1a2b`.
 
 The global `--region <name|auto>` (before or after the command) picks a [region profile](#region-profiles). Without it, a devbox id is found in whichever region holds it, `ls` lists every region, and `up` and `build` use `defaultRegion`.
+
+## First run
+
+With Node 22+, use `npx --yes pylot-cli@2.10.0 try` or run `pylot try`
+after installation. The local replay checks the original and fixed report
+labels in a bundled excerpt of OpenSEO and prints the formatter diff.
+It uses no account or model. Add `--json` for the revision, labels and patch.
+
+`pylot doctor` reports local prerequisites and whether provider settings
+are present. It does not authenticate. Add `--json` for machine-readable
+results. Exit 0 means the local replay is available.
+
+`pylot try --live --yes` authorizes one paid task using the configured
+[Cloudflare operator](../../handbook/cloudflare.md#setup). Enable
+`claude-openseo` and [accounting](../../handbook/cloudflare.md#export-model-turns-from-a-source-build)
+first. This recipe uses a dedicated Claude login available to the guest.
+The command checks the pinned revision, runs the regression test before
+and after the agent turn and returns only the reviewed two-entry change
+and test. It rejects other edits. Allow up to five minutes plus teardown.
+An unconfirmed stop reports the box ID for cleanup.
 
 ## Commands
 

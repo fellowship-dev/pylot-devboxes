@@ -1,3 +1,5 @@
+import { registerDoctor } from "./doctor.js";
+import { registerTrial } from "./trial.js";
 import { fitCommand } from "./fit.js";
 import { Argument, Command, CommanderError, Option } from "commander";
 import { join } from "node:path";
@@ -598,7 +600,10 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     .configureHelp({ showGlobalOptions: true })
     .option("--region <name|auto>", "region profile to act in (default: the devbox's own region, else defaultRegion); up --region auto picks one with the harness, a build and headroom");
 
-  fitCommand(program, (text, status) => { out.write(text); code = status; });
+  const report = (text: string, status: number) => { out.write(text); code = status; };
+  fitCommand(program, report);
+  registerDoctor(program, report);
+  registerTrial(program, report);
 
   const mcp = program
     .command("mcp")

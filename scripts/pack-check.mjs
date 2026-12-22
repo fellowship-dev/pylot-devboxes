@@ -58,6 +58,46 @@ const check = (ok, what) => {
 };
 
 try {
+  if (flag("--check-installed")) {
+    if (args.length !== 2 || args[0] !== "--check-installed") throw new Error("Expected --check-installed <pylot>");
+    checkFirstRun(resolve(args[1]));
+  } else {
+    await pack();
+  }
+} catch (err) {
+  failures++;
+  log(`FAIL ${err.message}${err.stdout ? `\n${err.stdout}` : ""}${err.stderr ? `\n${err.stderr}` : ""}`);
+} finally {
+  if (keep) log(`kept ${work}`);
+  else rmSync(work, { recursive: true, force: true });
+}
+process.exitCode = failures ? 1 : 0;
+
+function checkFirstRun(pylot) {
+  const home = mkdtempSync(join(work, "first-run-"));
+  const broken = join(work, "first-run.yaml");
+  writeFileSync(broken, "regions: [unclosed\n");
+  const expected = readJson(join(ROOT, "packages/cli/package.json")).pylotPublish.version;
+  const env = { HOME: home, PATH: "", NO_COLOR: "1", AWS_ACCESS_KEY_ID: "synthetic-marker" };
+  const run = (...argv) => sh(process.execPath, [pylot, ...argv], { cwd: home, env, timeout: 20000 });
+  check(run("--version").trim() === expected, `installed CLI reports ${expected} under Node ${process.version}`);
+  for (const label of ["empty home", "malformed config"]) {
+    if (label === "malformed config") env.PYLOT_DEVBOXES_CONFIG = broken;
+    const diagnostics = run("doctor", "--json");
+    const replay = run("try", "--json");
+    check(!(diagnostics + replay).includes("synthetic-marker"), `${label}: no ambient credentials in output`);
+    const doctor = JSON.parse(diagnostics);
+    check(doctor.replay?.ready === true, `${label}: doctor recognizes offline replay`);
+    const demo = JSON.parse(replay);
+    check(demo.mode === "replay" && demo.verified === true &&
+      demo.before === "SEO url api" && demo.after === "SEO URL API" &&
+      typeof demo.patch === "string" && demo.patch.includes("format.ts"),
+      `${label}: try verifies the OpenSEO edit and returns its patch`);
+    check(readdirSync(home).length === 0, `${label}: no local state left by first-run commands`);
+  }
+}
+
+async function pack() {
   // 1. build ---------------------------------------------------------------
   if (!flag("--no-build")) {
     log("> clean build (tsc -b --clean && tsc -b)");
@@ -188,6 +228,8 @@ try {
 
   // 4. inspect -------------------------------------------------------------
   const files = packed.files.map((f) => f.path);
+  check(files.includes("README.md") && readFileSync(join(stage, "README.md"), "utf8").includes(`npx --yes ${pub.name}@${pub.version} try`),
+    "npm README starts the demo with the packed version");
   check(packed.name === pub.name && packed.version === pub.version, `tarball is ${pub.name}@${pub.version}`);
   check(files.includes("dist/bin.js"), "contains dist/bin.js");
   check(cfFiles.every(f => files.includes("cloudflare/" + f)), "contains the Cloudflare installer, selector and deployable Worker");
@@ -236,6 +278,7 @@ try {
     const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), PYLOT_DEVBOXES_CONFIG: "", NO_COLOR: "1" };
     for (const k of Object.keys(env)) if (k.startsWith("PYLOT_DEVBOXES_")) delete env[k];
     const pylot = join(prefix, "bin", "pylot");
+    if (!withoutOptional) checkFirstRun(pylot);
     // Use the packed installer with no repository, profile or cloud credentials.
     const metadata = readJson(join(pkgDir, "assembly", "pylot-devboxes.metadata.json"));
     const entries = Object.values(metadata).flat();
@@ -377,14 +420,7 @@ console.log(JSON.stringify({ size: zip.length, main: has("main.js") && has("dist
 
   log(failures ? `\n${failures} check(s) failed` : `\nall checks passed: ${tarball}`);
   if (outDir) log(`attach ${tarball} to the GitHub release, then run the publish workflow (not done by this script)`);
-} catch (err) {
-  failures++;
-  log(`FAIL ${err.message}${err.stdout ? `\n${err.stdout}` : ""}${err.stderr ? `\n${err.stderr}` : ""}`);
-} finally {
-  if (keep) log(`kept ${work}`);
-  else rmSync(work, { recursive: true, force: true });
 }
-process.exitCode = failures ? 1 : 0;
 
 // ---- helpers ----------------------------------------------------------------
 

@@ -16,13 +16,13 @@ export function isMcpSetupCommand(argv: string[]): boolean {
   return words[0] === "mcp" && (words[1] === "install" || words[1] === "doctor" || (words.length === 1 && help));
 }
 
-/** `pylot [--region x] skills|fit ...`: offline commands, which never reads the operational YAML either. */
+/** `pylot [--region x] skills|fit|try|doctor ...` bypasses mandatory config loading. */
 export function isOfflineCommand(argv: string[]): boolean {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === "--") return false;
     if (a === "--region") i++;
-    else if (!a.startsWith("-")) return a === "skills" || a === "fit";
+    else if (!a.startsWith("-")) return ["skills", "fit", "try", "doctor"].includes(a);
   }
   return false;
 }

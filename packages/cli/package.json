@@ -46,8 +46,8 @@
   },
   "pylotPublish": {
     "name": "pylot-cli",
-    "version": "2.9.0",
-    "description": "pylot devbox: self-hosted devboxes for coding agents (AWS Lambda MicroVMs)",
+    "version": "2.10.0",
+    "description": "Self-hosted devboxes for coding agents with an offline OpenSEO replay, AWS and a Cloudflare preview",
     "bundle": [
       "@pylot-devboxes/core",
       "@pylot-devboxes/harness-kit",
