@@ -23,7 +23,7 @@ The global `--region <name|auto>` (before or after the command) picks a [region 
 
 ## First run
 
-With Node 22+, use `npx --yes pylot-cli@2.10.0 try` or run `pylot try`
+With Node 22+, use `npx --yes https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz try` or run `pylot try`
 after installation. The local replay checks the original and fixed report
 labels in a bundled excerpt of OpenSEO and prints the formatter diff.
 It uses no account or model. Add `--json` for the revision, labels and patch.

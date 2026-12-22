@@ -23,7 +23,7 @@ sources:
 
 | Provider | Installed artifact | Authentication | Operator entry |
 | --- | --- | --- | --- |
-| AWS Lambda MicroVMs | npm `pylot-cli@2.10.0` with broker API 3 | AWS operator profile plus broker-managed harness and GitHub credentials | `pylot devbox`, `pylot mcp` |
+| AWS Lambda MicroVMs | [CLI 2.10.0](https://github.com/fellowship-dev/pylot-devboxes/releases/tag/v2.10.0) with broker API 3 | AWS operator profile plus broker-managed harness and GitHub credentials | `pylot devbox`, `pylot mcp` |
 | Cloudflare Containers | CLI 2.10.0 plus [selector setup](../handbook/cloudflare.md#setup) | Worker operator token. Claude recipes select the shared subscription secret. | `pylot devbox --provider cloudflare` and `pylot-cloudflare devbox` |
 | Fly Sprites (experiment) | Source companion, Node 22 and flyctl 0.5.38 | Selected Fly session and explicit organization | Companion only, `pylot devbox --provider sprites` |
 | Local Microsandbox | Pylot source or CLI bundle with Microsandbox installed | See the [local provider reference](packages/providers-microsandbox.md) for host and broker dependencies | `PYLOT_DEVBOXES_PROVIDER=microsandbox` with the existing CLI |
