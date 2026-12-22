@@ -4,6 +4,8 @@ Give your coding agent a second workspace. It can ask another agent to fix
 a bug there while you keep working in your own checkout. Pylot gives you
 a box ID and a turn ID so you can come back for the patch.
 
+[See Pylot on Fellowship](https://fellowship.dev/tools/pylot) · [Español](https://fellowship.dev/es/tools/pylot)
+
 ## One small fix in OpenSEO
 
 > Show `seo-url-api` as **SEO URL API** in reports. Write a failing test
@@ -21,10 +23,12 @@ Nothing was pushed upstream.
 ## Try a task
 
 Run the four existing gateway tests first. You need Git and Node.js 24.
-From the root of this repository, run this in Bash. It downloads OpenSEO
-into a new folder and runs its tests locally. No cloud account or model login needed.
+Run this in Bash from a fresh directory. It downloads Pylot and OpenSEO
+and runs the tests locally. No cloud account or model login needed.
 
 ```bash
+git clone https://github.com/fellowship-dev/pylot-devboxes-public.git &&
+cd pylot-devboxes-public &&
 git clone https://github.com/every-app/open-seo.git open-seo-demo &&
 (
   cd open-seo-demo &&
