@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/fellowship-dev/pylot-devboxes-public.git",
+    "url": "git+https://github.com/fellowship-dev/pylot-devboxes.git",
     "directory": "packages/runtime"
   },
   "main": "dist/index.js",

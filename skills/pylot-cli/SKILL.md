@@ -21,7 +21,7 @@ a long timeout. `forward` and `logs -f` run until stopped.
 ## Choose the interface
 
 1. **Your tool list has the pylot server's tools** (`up`, `wait`, `prompt`, `abort`, `exec`, `rerun`, `status`, `ls`, `turns`, `turn`, `logs`, `suspend`, `resume`, `persist`, `down`, `wake_check`, `secrets_list`, `secrets_set`, `recipe_sync`; some hosts prefix the names, such as `mcp__pylot__wait`): use them for those operations, as in "MCP server" below.
-2. **They are not there** (the server is not registered, the client has not been restarted since, or the host cannot run it): use the CLI for everything in this skill. Tell the user how to enable the tools instead of registering anything yourself: `pylot mcp install codex` or `pylot mcp install claude-code` (add `--update` when it refuses an existing entry, e.g. after a pylot-cli upgrade), restart the client, then `pylot mcp doctor <client>` ([guide](https://github.com/fellowship-dev/pylot-devboxes-public/blob/main/openwiki/guides/mcp.md)).
+2. **They are not there** (the server is not registered, the client has not been restarted since, or the host cannot run it): use the CLI for everything in this skill. Tell the user how to enable the tools instead of registering anything yourself: `pylot mcp install codex` or `pylot mcp install claude-code` (add `--update` when it refuses an existing entry, e.g. after a pylot-cli upgrade), restart the client, then `pylot mcp doctor <client>` ([guide](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/guides/mcp.md)).
 3. **The CLI is the only route** for what the MCP server does not expose: `build` and `builds` (including `prune`), `recipe` commands, `init` and `config`, `forward`, `usage`, `watch`, `auth-renew`, `shell`, `down --orphans`, and the `up` options beyond recipe, label, harness and model (`--build`, `--restore-from`, `--force`, `--refresh`). Do not look for MCP equivalents of these.
 
 ## Before the first command
@@ -54,7 +54,7 @@ If `config` shows no broker URL or bucket, the stack is not set up on this
 machine. Setup runs `pylot devbox init --region <r>` with a temporary
 administrator IAM user's key (the bootstrap profile; never root, never a
 recipe or devbox) and follows the
-[agent install guide](https://github.com/fellowship-dev/pylot-devboxes-public/blob/main/openwiki/handbook/agent-install.md). It prints a checklist with the fix
+[agent install guide](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/handbook/agent-install.md). It prints a checklist with the fix
 for each gap; from your shell (no terminal) it never prompts, so pass the step:
 `--deploy` (bundled stack; IAM approval needs a terminal or `--yes`, which only
 the human may grant), `--claude-token-file <path>`, `--codex` (relay its device
@@ -163,7 +163,7 @@ pylot devbox down "$id"                     # terminate (idempotent); waits up t
 ## MCP server
 
 When the host has the `pylot` MCP server (registered with `pylot mcp install`,
-see the [MCP guide](https://github.com/fellowship-dev/pylot-devboxes-public/blob/main/openwiki/guides/mcp.md)), drive devboxes through its tools
+see the [MCP guide](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/guides/mcp.md)), drive devboxes through its tools
 instead of the CLI: no subprocess per call, and turn ends come to you. The
 client that runs these tools is independent of the harness inside the devbox: a
 Codex session can boot a Claude devbox and the reverse.
@@ -284,7 +284,7 @@ logins work through the printed local URL without app changes.
   when the source's last checkpoint could not push a repo. If the source is still
   alive, fix the push and run `persist` again; a clean checkpoint clears it. If it
   hit the cap, its unpushed work is lost: `up --restore-from <older id>`, or salvage
-  `devbox/<source>` branches by hand ([runtime README](https://github.com/fellowship-dev/pylot-devboxes-public/blob/main/openwiki/reference/packages/runtime.md#persistence)).
+  `devbox/<source>` branches by hand ([runtime README](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/reference/packages/runtime.md#persistence)).
   Only images rebuilt with the current runtime enforce this.
 - `up` refuses past `maxConcurrent` live devboxes, counted across every region
   profile. Run `down` on what you don't need.
@@ -306,7 +306,7 @@ logins work through the printed local URL without app changes.
   requires the owner's setup token. Codex requires a dedicated native login and
   one serialized writer; never copy the desktop login into parallel boxes.
   Native refreshed auth is retained separately from conversation archives.
-  See the [credential inventory](https://github.com/fellowship-dev/pylot-devboxes-public/blob/main/openwiki/reference/credential-support.md) and the [live test procedure](https://github.com/fellowship-dev/pylot-devboxes-public/blob/main/openwiki/maintainers/first-release-tests.md).
+  See the [credential inventory](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/reference/credential-support.md) and the [live test procedure](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/maintainers/first-release-tests.md).
 - **GitHub:** a credential proxy in the VM adds the GitHub App or token to git
   requests. The agent cannot read it.
 - **Recipe secrets:** these are read from the Secrets Manager bundle `<namespace>/workloads/recipes/<recipe>` (the stack's workload prefix).
@@ -393,9 +393,9 @@ readiness check that never passed), do not rebuild first:
 
 ## More
 
-The repo [README](https://github.com/fellowship-dev/pylot-devboxes-public/blob/main/README.md), [quickstart](https://github.com/fellowship-dev/pylot-devboxes-public/blob/main/openwiki/handbook/aws-quickstart.md),
-[CLI reference](https://github.com/fellowship-dev/pylot-devboxes-public/blob/main/openwiki/reference/packages/cli.md) (recipes, forwarding, issue-to-PR)
-and the [design decisions](https://github.com/fellowship-dev/pylot-devboxes-public/tree/main/openwiki/decisions) (trust model, persistence, baked
+The repo [README](https://github.com/fellowship-dev/pylot-devboxes/blob/main/README.md), [quickstart](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/handbook/aws-quickstart.md),
+[CLI reference](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/reference/packages/cli.md) (recipes, forwarding, issue-to-PR)
+and the [design decisions](https://github.com/fellowship-dev/pylot-devboxes/tree/main/openwiki/decisions) (trust model, persistence, baked
 images). To write a recipe, use the `devbox-recipe` skill.
 
 **Keeping this skill current.** It describes the `pylot-cli` version in its

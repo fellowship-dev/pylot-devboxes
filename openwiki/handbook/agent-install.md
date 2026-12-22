@@ -130,7 +130,7 @@ Expect `✓ stack` and a config file written. The `operator policy` line prints 
 **Alternative, a custom namespace.** The bundled stack only deploys the default namespace `pylot-devboxes`. For another one, deploy from a clone:
 
 ```sh
-git clone https://github.com/fellowship-dev/pylot-devboxes-public ~/pylot-devboxes
+git clone https://github.com/fellowship-dev/pylot-devboxes ~/pylot-devboxes
 cd ~/pylot-devboxes && npm install && npm run build
 cd packages/infra
 npx cdk bootstrap                         # once per account and region
@@ -250,14 +250,14 @@ pylot mcp install claude-code --dry-run           # or: codex
 pylot mcp install claude-code
 ```
 
-This installs two skills (`pylot-cli` operates devboxes, `devbox-recipe` writes recipes), the copies that shipped with the installed CLI, and the `pylot` MCP server. If `skills install` refuses because a copy already exists (an earlier `npx skills` or hand-made copy), show the person its message and ask before rerunning with `--force`; the old copy is moved to a backup, not deleted. Claude Code users may install the skills as a plugin instead (`claude plugin marketplace add fellowship-dev/pylot-devboxes-public`, then `claude plugin install pylot@pylot-devboxes`); use one route, not both. `npx skills add fellowship-dev/pylot-devboxes-public -g -a claude-code -s '*' -y` also works and tracks the repository instead of the installed CLI.
+This installs two skills (`pylot-cli` operates devboxes, `devbox-recipe` writes recipes), the copies that shipped with the installed CLI, and the `pylot` MCP server. If `skills install` refuses because a copy already exists (an earlier `npx skills` or hand-made copy), show the person its message and ask before rerunning with `--force`; the old copy is moved to a backup, not deleted. Claude Code users may install the skills as a plugin instead (`claude plugin marketplace add fellowship-dev/pylot-devboxes`, then `claude plugin install pylot@pylot-devboxes`); use one route, not both. `npx skills add fellowship-dev/pylot-devboxes -g -a claude-code -s '*' -y` also works and tracks the repository instead of the installed CLI.
 
 **HUMAN STEP:** the client must be restarted, which ends this session. The MCP server uses the AWS identity of the shell that starts the client, and `install` does not record one. Before restarting, tell the person:
 
 - Start the client from a shell where the operator identity is active: `unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN; export AWS_PROFILE=<operator-profile>` first. A client started from a desktop launcher does not see that shell: bind the profile in its `pylot` entry instead ([MCP: AWS profile](../guides/mcp.md#aws-profile-for-the-server)).
 
 - For Claude Code, they can start it with turn-end pushes enabled: `claude --dangerously-load-development-channels server:pylot`. Optional; without it the agent uses `wait`, which also works.
-- In the new session, paste: *"Continue the pylot-devboxes setup from step 8 of https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes-public/main/openwiki/handbook/agent-install.md. Operator profile: <operator-profile>, region: <region>."*
+- In the new session, paste: *"Continue the pylot-devboxes setup from step 8 of https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes/main/openwiki/handbook/agent-install.md. Operator profile: <operator-profile>, region: <region>."*
 
 ## 8. Check the registration
 

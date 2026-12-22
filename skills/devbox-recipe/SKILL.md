@@ -11,7 +11,7 @@ A devbox is done when an agent, starting cold, can **run the app, run the test
 suite and push a branch** without asking anyone for anything. Booting is not
 done. Write the recipe against that bar and prove it with the checklist at the end.
 
-Fields: `RecipeSchema` in [`packages/core/src/recipe.ts`](https://github.com/fellowship-dev/pylot-devboxes-public/blob/main/packages/core/src/recipe.ts) wins over this skill.
+Fields: `RecipeSchema` in [`packages/core/src/recipe.ts`](https://github.com/fellowship-dev/pylot-devboxes/blob/main/packages/core/src/recipe.ts) wins over this skill.
 Always finish with `pylot devbox recipe validate <file>`.
 
 ## Lifecycle you are writing for

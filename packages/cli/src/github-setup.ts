@@ -14,7 +14,7 @@ import type { AddressInfo } from "node:net";
  * Neither prints a credential. Storing them is init's job (Secrets Manager).
  */
 
-export const PROJECT_URL = "https://github.com/fellowship-dev/pylot-devboxes-public";
+export const PROJECT_URL = "https://github.com/fellowship-dev/pylot-devboxes";
 export const GITHUB_WEB = "https://github.com";
 export const GITHUB_API = "https://api.github.com";
 export const TOKEN_URL = "https://github.com/settings/personal-access-tokens/new";

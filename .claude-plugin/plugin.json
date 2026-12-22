@@ -7,8 +7,8 @@
     "name": "Fellowship",
     "url": "https://github.com/fellowship-dev"
   },
-  "homepage": "https://github.com/fellowship-dev/pylot-devboxes-public#agent-skills",
-  "repository": "https://github.com/fellowship-dev/pylot-devboxes-public",
+  "homepage": "https://github.com/fellowship-dev/pylot-devboxes#agent-skills",
+  "repository": "https://github.com/fellowship-dev/pylot-devboxes",
   "license": "Apache-2.0",
   "keywords": ["devbox", "aws", "lambda", "microvm", "coding-agent", "pylot"]
 }
