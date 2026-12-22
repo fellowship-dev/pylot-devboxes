@@ -89,7 +89,7 @@ jobs:
           retention-days: 7
   macos-operator-package:
     needs: release-package
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 5
     permissions:
       contents: read

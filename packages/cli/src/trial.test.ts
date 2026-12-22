@@ -37,3 +37,11 @@ it("never needs operational YAML or prints ambient credentials for a replay", as
   await program.parseAsync(["try", "--json"], { from: "user" });
   expect(JSON.parse(text)).toEqual(replay());
 });
+
+it("offers the same version of doctor without needing a global install", async () => {
+  const program = new Command().version("2.10.7").exitOverride();
+  let text = "";
+  registerTrial(program, output => { text += output; });
+  await program.parseAsync(["try"], { from: "user" });
+  expect(text.trim().split("\n").at(-1)).toBe("npx --yes pylot-cli@2.10.7 doctor");
+});

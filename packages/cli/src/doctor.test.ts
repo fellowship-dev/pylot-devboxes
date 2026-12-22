@@ -25,15 +25,15 @@ describe("pylot doctor", () => {
   beforeEach(() => { home = mkdtempSync(join(tmpdir(), "pylot-doctor-")); });
   afterEach(() => rmSync(home, { recursive: true, force: true }));
 
-  it("recommends the local replay without cloud login or a global install", () => {
+  it("points to setup without sending first-time users back to the replay", () => {
     const result = JSON.parse(run(["doctor", "--json"]));
     expect(result).toMatchObject({
       offline: true, replay: { ready: true }, aws: { settings: "absent" },
       cloudflare: { profile: "absent", companion: false },
     });
-    expect(run(["doctor"])).toContain("Next: pylot try");
+    expect(run(["doctor"])).toContain("Next: For a live task, choose a provider");
     writeFileSync(join(home, "npx"), "", { mode: 0o755 });
-    expect(run(["doctor"], undefined, { PATH: home })).toContain("Next: npx pylot-cli try");
+    expect(run(["doctor"], undefined, { PATH: home })).toContain("#choose-where-the-work-runs");
   });
 
   it("keeps broken settings, credentials, paths and parser diagnostics private", () => {

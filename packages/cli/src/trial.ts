@@ -18,11 +18,16 @@ export function registerTrial(program: Command, output: (text: string, status: n
       const intro = "boxId" in result
         ? `Cloudflare task ${result.turnId} · devbox ${result.boxId} stopped`
         : "Local replay of a real OpenSEO edit. No cloud or model calls.";
+      const version = program.version();
       const summary = [
         intro, "", "Task: Fix the report label for seo-url-api.",
         `Before: ${result.before} (incorrect)`, `After:  ${result.after} (passed)`,
         "", result.patch, "Your checkout is unchanged.",
-        "Run pylot doctor to check your setup for live tasks.",
+        ...("boxId" in result ? [] : [
+          "Check your setup for live tasks:",
+          version && /^\d+\.\d+\.\d+$/.test(version)
+            ? `npx --yes pylot-cli@${version} doctor` : "pylot doctor",
+        ]),
       ];
       output((options.json ? JSON.stringify(result) : summary.join("\n")) + "\n", EXIT.DONE);
     });

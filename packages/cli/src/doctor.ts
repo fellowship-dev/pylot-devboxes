@@ -92,7 +92,7 @@ export function registerDoctor(program: Command, output: (text: string, status: 
       const experimental = { flyctl: has("flyctl"), microsandbox: "host not checked" };
       const next = !replay.ready ? "Install Node.js 22 or newer."
         : cloudflare.profile === "present" ? "Check your claude-openseo recipe before authorizing a paid task with pylot try --live --yes."
-        : has("npx") ? "npx pylot-cli try" : "pylot try";
+        : "For a live task, choose a provider at https://github.com/fellowship-dev/pylot-devboxes#choose-where-the-work-runs";
       const result = { offline: true, node: process.version, replay, npm, aws, cloudflare, experimental, next };
       const found = (available: boolean) => available ? "found" : "missing";
       const lines = [
