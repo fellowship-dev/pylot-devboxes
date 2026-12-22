@@ -35,7 +35,7 @@ prefix so the Cloudflare selector can use `~/.local/bin/pylot`.
 
 ```sh
 prefix="$HOME/.local/share/pylot-aws"
-npm install -g --prefix "$prefix" pylot-cli@2.10.0
+npm install -g --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz
 export PATH="$HOME/.local/bin:$prefix/bin:$PATH"
 pylot --version
 pylot secrets --help

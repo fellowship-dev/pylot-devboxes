@@ -41,7 +41,7 @@ The npm release of `pylot-cli@2.9.0` lacks the Cloudflare companion.
 
    ```bash
    prefix="$HOME/.local/share/pylot-preview" &&
-   npm install --global --prefix "$prefix" pylot-cli@2.10.0 &&
+   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz &&
    export PATH="$HOME/.local/bin:$prefix/bin:$PATH" &&
    export PYLOT_UPSTREAM="$prefix/bin/pylot" &&
    cd "$prefix/lib/node_modules/pylot-cli/cloudflare" &&
@@ -50,7 +50,7 @@ The npm release of `pylot-cli@2.9.0` lacks the Cloudflare companion.
 
    Expect `"evidence":"plan"`. This step creates no cloud resources.
    To build from a source checkout instead, run `npm ci && npm run build && npm run pack:cli`
-   in the root and substitute `./dist/pylot-cli-*.tgz` for the npm package above.
+   in the root and substitute `./dist/pylot-cli-*.tgz` for the download URL above.
    The selector becomes available after the installer step below.
 
 2. For a **new Worker**, sign in with `wrangler login`. Deployment uses paid
