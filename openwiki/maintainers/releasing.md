@@ -17,8 +17,8 @@ creation stack traces and the clean-install check verifies the packaged
 metadata retains stack tags. Review release notes, evidence and linked
 artifacts for operator-specific details before publication.
 
-Published CLI 2.9.0 still requires the separate [Cloudflare preview archive](../handbook/cloudflare.md#setup).
-The next CLI tarball bundles the selector, companion and Worker in
+CLI 2.9.0 lacked the Cloudflare companion. Starting with 2.10.0, the
+CLI tarball bundles the [selector](../handbook/cloudflare.md#setup), companion and Worker in
 `cloudflare/`. Run the release checks below on the same bytes. Keep the
 preview instructions available to existing operators.
 

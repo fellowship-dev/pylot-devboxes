@@ -2,7 +2,7 @@
 name: devbox-recipe
 description: Write, convert or repair a pylot-devboxes recipe so a coding agent can boot a repo, run its app and tests, and push work. Use when asked to "set up a devbox", "write a recipe", go from "devcontainer to devbox" (or from a Codex / Claude Code cloud setup script), or "make this repo agent-ready". Agent-agnostic; works for Claude Code and Codex in the first-release profile.
 metadata:
-  version: 2.9.0
+  version: 2.10.0
 ---
 
 # Devbox recipe

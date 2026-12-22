@@ -34,17 +34,14 @@ See [detached guest turns, safe submission retries, cancellation and experimenta
 
 ## Setup
 
-Use a fresh checkout, Node.js 24, npm, Docker and Wrangler 4.172.1 or newer.
+Use Node.js 24, npm, Docker and Wrangler 4.172.1 or newer for this setup.
 The npm release of `pylot-cli@2.9.0` lacks the Cloudflare companion.
 
-1. Build and install the CLI from the repository root in Bash. Keep this shell open.
+1. Install the CLI for your user in Bash. Keep this shell open.
 
    ```bash
-   npm ci &&
-   npm run build &&
-   npm run pack:cli &&
    prefix="$HOME/.local/share/pylot-preview" &&
-   npm install --global --prefix "$prefix" ./dist/pylot-cli-*.tgz &&
+   npm install --global --prefix "$prefix" pylot-cli@2.10.0 &&
    export PATH="$HOME/.local/bin:$prefix/bin:$PATH" &&
    export PYLOT_UPSTREAM="$prefix/bin/pylot" &&
    cd "$prefix/lib/node_modules/pylot-cli/cloudflare" &&
@@ -52,6 +49,9 @@ The npm release of `pylot-cli@2.9.0` lacks the Cloudflare companion.
    ```
 
    Expect `"evidence":"plan"`. This step creates no cloud resources.
+   To build from a source checkout instead, run `npm ci && npm run build && npm run pack:cli`
+   in the root and substitute `./dist/pylot-cli-*.tgz` for the npm package above.
+   The selector becomes available after the installer step below.
 
 2. For a **new Worker**, sign in with `wrangler login`. Deployment uses paid
    Containers. Set `CLOUDFLARE_ACCOUNT_ID` to the intended account for every Wrangler

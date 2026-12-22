@@ -69,6 +69,15 @@ jobs:
           npm run pack:cli
           git rev-parse HEAD > dist/SOURCE_COMMIT
           (cd dist && sha256sum pylot-cli-*.tgz > SHA256SUMS)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify the same release tarball on Node 22
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+          npm install -g --prefix "$RUNNER_TEMP/first-run" --no-audit --no-fund ./dist/pylot-cli-*.tgz
+          node scripts/pack-check.mjs --check-installed "$RUNNER_TEMP/first-run/bin/pylot"
+          (cd dist && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: pylot-release
@@ -80,7 +89,7 @@ jobs:
           retention-days: 7
   macos-operator-package:
     needs: release-package
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 5
     permissions:
       contents: read
