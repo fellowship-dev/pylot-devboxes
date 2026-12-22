@@ -4,6 +4,8 @@ title: "First-release outside live checks"
 ---
 # First-release outside live checks
 
+This maintainer procedure requires access to the private release repository. For a public checkout, use the [OpenSEO example](../../README.md#try-a-task).
+
 Run this procedure from the frozen candidate with its installed CLI, on the outside operator host. The tested agent must not have access to this host's evidence directory, AWS operator credentials, reusable GitHub credentials, or cost records. This is a small manual qualification procedure for native Claude subscription and native Codex ChatGPT login on AWS Lambda MicroVMs. It does not qualify API keys, proxy model access, OpenCode or another provider.
 
 ## Acceptance by product promise
@@ -137,7 +139,7 @@ The default procedure remains `native-tool`, including its original model-execut
 
 Before any launch, freeze and review a new workspace source SHA, the two diagnostic scripts, the recipe, and a private scope JSON containing exactly `nonce` (64 lowercase hex), positive nonroot `uid`/`gid`, `sourceSha` (workspace candidate), `scriptSha` (SHA256 of `scripts/qualification-security.mjs`), and the real HTTPS `brokerOrigin`. The frozen script and hook must be the exact reviewed source files at that workspace SHA; caller-selected bytes with a matching digest do not establish code validity. Root review and the new committed source freeze are external admission gates. No box ID or proxy origin exists in this preboot scope. Keep provider runtime8076/image2/package identity separate; this source change does not rebuild, repack, or attest a new image. Reuse an existing image only after review and a new source/recipe freeze with PM admission. This document authorizes no live attempt.
 
-The new recipe must use canonical JSON (valid YAML): recursively sorted object keys, compact `JSON.stringify` representation, then one newline. Freeze its entire bytes. Require the single pinned `fellowship-dev/pylot-devboxes-public` repository/ref, `maxLifetimeSeconds: 1800`, `ports: [3000]`, `hooks.setup: .selftest-no-setup`, and `hooks.start: scripts/qualification-security-hook.sh`. Its plain environment contains exactly `QUAL_SECURITY_BOX: ${DEVBOX_ID}` plus `QUAL_SECURITY_NONCE`, `QUAL_SECURITY_UID`, `QUAL_SECURITY_GID`, `QUAL_SECURITY_SOURCE_SHA`, `QUAL_SECURITY_SCRIPT_SHA`, and `QUAL_SECURITY_BROKER_ORIGIN`, whose strings match the frozen scope. Never configure `DEVBOX_PROXY_URL` in the recipe: the probe must observe the actual runtime value. Add no secrets.
+The new recipe must use canonical JSON (valid YAML): recursively sorted object keys, compact `JSON.stringify` representation, then one newline. Freeze its entire bytes. Require the single pinned `fellowship-dev/pylot-devboxes` repository/ref, `maxLifetimeSeconds: 1800`, `ports: [3000]`, `hooks.setup: .selftest-no-setup`, and `hooks.start: scripts/qualification-security-hook.sh`. Its plain environment contains exactly `QUAL_SECURITY_BOX: ${DEVBOX_ID}` plus `QUAL_SECURITY_NONCE`, `QUAL_SECURITY_UID`, `QUAL_SECURITY_GID`, `QUAL_SECURITY_SOURCE_SHA`, `QUAL_SECURITY_SCRIPT_SHA`, and `QUAL_SECURITY_BROKER_ORIGIN`, whose strings match the frozen scope. Never configure `DEVBOX_PROXY_URL` in the recipe: the probe must observe the actual runtime value. Add no secrets.
 
 Initialize a fresh evidence directory with the ordinary frozen CLI/package/stack/Dockerfile/recipe arguments and these additional arguments:
 
