@@ -8,18 +8,21 @@ working in your own checkout.
 With Node.js 22 or newer, run this from any directory.
 
 ```sh
-npx --yes pylot-cli@2.10.0 try
+npx --yes https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz try
 ```
 
 This local replay checks a real OpenSEO patch. Look for `SEO url api`
 changing to `SEO URL API`. No new model turn runs or devbox starts.
+
+If your registry already carries this version, the equivalent shortcut is
+`npx --yes pylot-cli@2.10.0 try`.
 
 ## Start working with your own agent
 
 Check the prerequisites on this machine.
 
 ```sh
-npx --yes pylot-cli@2.10.0 doctor
+npx --yes https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz doctor
 ```
 
 For a live task, choose [AWS](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/handbook/aws-quickstart.md)

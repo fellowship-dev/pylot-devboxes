@@ -20,7 +20,9 @@ Client guides: [Codex](mcp-codex.md) · [Claude Code](mcp-claude-code.md).
 ## Register the server
 
 ```sh
-npm install -g pylot-cli                 # once; the registration points at this install
+prefix="$HOME/.local/share/pylot-mcp"
+npm install -g --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz
+export PATH="$prefix/bin:$PATH"
 pylot mcp install codex --dry-run        # shows what would change; writes nothing
 pylot mcp install codex                  # or: claude-code
 ```
