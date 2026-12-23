@@ -4,7 +4,9 @@ title: "T2 live check: capacity and regions (pylot-cli 2.2.0, pre-bump)"
 ---
 # T2 live check: capacity and regions (pylot-cli 2.2.0, pre-bump)
 
-- Date: 2026-10-17, about 11:12 to 11:37 local time (14:12 to 14:37 UTC)
+Dated record of a build labelled pylot-cli 2.2.0, taken before the version bump, on AWS Lambda MicroVMs, kept as observed. T2 names a build milestone of that time. For current behaviour see the [CLI reference](../reference/packages/cli.md) and [providers](../reference/providers.md).
+
+- Date: 2026-10-17, about 14:12 to 14:37 UTC
 - Host: an operator workstation, Node v25.8.1
 - Code: worktree `pylot-devboxes-t2`, branch `feat/t2-1017` at `88c33008d4b9505c90ef4d4ca8caafc3b3440a12` (version not bumped, the tarball still says 2.2.0)
 - CLI: `dist/pylot-cli-2.2.0.tgz` from `npm run pack:cli`, which passed all its checks. The sha256 is `2afc1ea94b2fb979ed36f2af9a3b6179b293b3df1c91c1576ec5820bfba79aad`.
@@ -17,11 +19,11 @@ title: "T2 live check: capacity and regions (pylot-cli 2.2.0, pre-bump)"
 
 | Box | Recipe / build | Region | Up (`--wait`) | Terminated |
 |---|---|---|---|---|
-| A `b600f608-…` | example-docs@5.0 (2 GiB) | us-east-1 | 11:20:45, 66 s | 11:30:48 |
-| B `87af93ef-…` | example-worker@4.0 `--harness claude` (4 GiB) | us-east-1 | 11:20:45, 127 s | 11:35:23 |
-| C `c896f7e3-…` | example-site@10.0 (2 GiB) | us-east-1 | 11:23:58, 88 s | 11:30:48 |
-| D `4344874c-…` | example-worker@4.0 `--harness claude` (4 GiB) | us-east-1 | 11:31:18, 123 s | 11:35:23 |
-| E `4125eb17-…` | example-web@4.0 (2 GiB), picked by `--region auto` | us-east-2 | 11:33:21, 42 s | 11:35:23 |
+| A `b600f608-…` | example-docs@5.0 (2 GiB) | us-east-1 | 14:20:45, 66 s | 14:30:48 |
+| B `87af93ef-…` | example-worker@4.0 `--harness claude` (4 GiB) | us-east-1 | 14:20:45, 127 s | 14:35:23 |
+| C `c896f7e3-…` | example-site@10.0 (2 GiB) | us-east-1 | 14:23:58, 88 s | 14:30:48 |
+| D `4344874c-…` | example-worker@4.0 `--harness claude` (4 GiB) | us-east-1 | 14:31:18, 123 s | 14:35:23 |
+| E `4125eb17-…` | example-web@4.0 (2 GiB), picked by `--region auto` | us-east-2 | 14:33:21, 42 s | 14:35:23 |
 
 - Plan note: the recipe `example-worker` now defaults to Claude (changed in the operator's private recipes repo). Check 4 therefore passed `--harness codex` explicitly, and only while us-east-1 had no headroom, so a bug could not boot a box.
 - Plan note: two 4 GiB boxes (B and D) filled us-east-1 for the `auto` test. That kept the run within three live boxes at a time.
@@ -61,9 +63,9 @@ With `PYLOT_DEVBOXES_CONFIG=~/.config/pylot-devboxes/config-us-east-2.yaml` (the
 
 ## 3. Preflight and `auto`
 
-All times are local time.
+All times are UTC.
 
-1. **A and B up concurrently (11:20:45).** us-east-1 then had 6144 MiB in use. `ls` showed A (2G/8G ~$0.13) and B (4G/16G ~$0.25), both ready.
+1. **A and B up concurrently (14:20:45).** us-east-1 then had 6144 MiB in use. `ls` showed A (2G/8G ~$0.13) and B (4G/16G ~$0.25), both ready.
 2. **4 GiB refused at 6144.** `--region us-east-1 up example-worker --harness claude` exited 1 in 17.9 s without booting. No new box appeared in `ls`. The output:
    ```
    error: region us-east-1 has no memory headroom: 6144 MiB in use + 4096 MiB needed > 8192 MiB quota
@@ -73,7 +75,7 @@ All times are local time.
    ```
    The table's rows are exactly `ls`'s two live boxes, with the same ids, recipes and tier memory.
 3. **2 GiB allowed at 6144.** `up example-site --wait` booted C and exited 0. Usage reached exactly 8192 MiB, which shows the boundary is `<=`.
-4. **2 GiB refused at 8192.** `up example-docs` exited 1 in 20.4 s with `8192 MiB in use + 2048 MiB needed > 8192 MiB quota`. Its table listed 87af93ef (4096), c896f7e3 (2048) and b600f608 (2048), matching `ls` at 11:25:47.
+4. **2 GiB refused at 8192.** `up example-docs` exited 1 in 20.4 s with `8192 MiB in use + 2048 MiB needed > 8192 MiB quota`. Its table listed 87af93ef (4096), c896f7e3 (2048) and b600f608 (2048), matching `ls` at 14:25:47.
 5. **Refill for `auto`.** A and C were brought `down`. D (4 GiB) was booted, so us-east-1 was back at 8192 with two boxes, B and D.
 6. **`auto` picks us-east-2.** `--region auto up example-web --wait` exited 0 in 42.2 s. A example-web build exists in both regions (us-east-1 @6.0, us-east-2 @4.0), so this choice was made on quota rather than build availability. The output:
    ```
@@ -98,7 +100,7 @@ This ran while us-east-1 held 6144 MiB, too much for a 4 GiB box.
 
 ## 5. Parallel `down`s
 
-Six `down` commands were started at the same moment (11:35:23) with zsh `&` and `wait`. Within the three-box budget only three of the targets were live; the other three commands targeted already-terminated boxes or duplicated one.
+Six `down` commands were started at the same moment (14:35:23) with zsh `&` and `wait`. Within the three-box budget only three of the targets were live; the other three commands targeted already-terminated boxes or duplicated one.
 
 | Command | Target state | Exit | Duration | Output |
 |---|---|---|---|---|
@@ -109,7 +111,7 @@ Six `down` commands were started at the same moment (11:35:23) with zsh `&` and 
 | `down b600f608-…` (A) | already terminated | 0 | 2.04 s | `devbox b600f608 is already gone` |
 | `down c896f7e3-…` (C) | already terminated | 0 | 1.97 s | `devbox c896f7e3 is already gone` |
 
-- An earlier pair, A and C brought down concurrently at 11:30:48, also exited 0, in 5.17 s and 9.32 s.
+- An earlier pair, A and C brought down concurrently at 14:30:48, also exited 0, in 5.17 s and 9.32 s.
 - Every command exited 0 well under 45 s; the longest took 10.35 s.
 - The `terminated <id>` line goes to stderr and stdout stays empty, so the release pin holds.
 - Afterwards, `status` on B and E reported `state terminated`, and `ls` was empty in both regions.
@@ -133,14 +135,14 @@ Six `down` commands were started at the same moment (11:35:23) with zsh `&` and 
 ## Cleanup
 
 - All five boxes were terminated, each verified by `down` and then `status`.
-- `ls` (both regions, profiles config) at 11:36:03 was empty: header only.
-- `ls -a` at 11:36:11 listed all five run boxes as `terminated`.
+- `ls` (both regions, profiles config) at 14:36:03 was empty: header only.
+- `ls -a` at 14:36:11 listed all five run boxes as `terminated`.
 - No builds were made. The real config files and the global `pylot` were untouched.
 - Temporary files remain under `/tmp/devbox-check/` (`t2-cli`, `t2cfg`, `t2state`, `t2state-legacy`, `t2live`).
 
 ## Recheck after review fixes (dc4182c)
 
-- Date: 2026-10-17, 11:40 to 11:49 local time (14:40 to 14:49 UTC). Host: an operator workstation.
+- Date: 2026-10-17, 14:40 to 14:49 UTC. Host: an operator workstation.
 - Code: worktree `pylot-devboxes-t2`, branch `feat/t2-1017` at `dc4182c` (pylot-cli 2.3.0).
 - CLI: `dist/pylot-cli-2.3.0.tgz` from `npm run pack:cli` (all checks passed), sha256 `4e2bd37f56316f363c9a2ea712707802bf9c7ceadbb67433ba2067b7b769a04f`. It was installed into a fresh prefix, `/tmp/devbox-check/t2-cli2`, and `pylot --version` printed `2.3.0`. The global `pylot` was not touched.
 - Config: the same temporary profiles file, `/tmp/devbox-check/t2cfg/config.yaml`. K4 used a copy, `/tmp/devbox-check/t2r/config-broken.yaml`, whose only change is a nonexistent bucket for the us-east-2 profile. State: `PYLOT_DEVBOXES_STATE_DIR=/tmp/devbox-check/t2rstate`. The real `~/.config/pylot-devboxes/*.yaml` files were not edited.
@@ -150,8 +152,8 @@ Six `down` commands were started at the same moment (11:35:23) with zsh `&` and 
 
 | Box | Recipe / build | Region | Up (`--wait`) | Terminated (metadata `terminatedAt`) |
 |---|---|---|---|---|
-| A `0532d6de-…` | example-web@5.0 (new runtime) | us-east-2 | 11:46:35, 53 s | 14:48:21.033Z |
-| B `a1fbb031-…` | example-web@6.0, picked by `--region auto` | us-east-1 | 11:43:39, 63 s | 14:47:59.679Z |
+| A `0532d6de-…` | example-web@5.0 (new runtime) | us-east-2 | 14:46:35, 53 s | 14:48:21.033Z |
+| B `a1fbb031-…` | example-web@6.0, picked by `--region auto` | us-east-1 | 14:43:39, 63 s | 14:47:59.679Z |
 
 - Evidence: stdout and stderr for every command, plus `timings.txt`, are in `/tmp/devbox-check/t2r/`.
 
@@ -185,8 +187,8 @@ provider           lambda-microvm                                               
 
 ### K3 down rerun records
 
-- `down 0532d6de… --timeout 0.5` exited **5** in 2.39 s (11:48:18) with `termination requested, not verified within 0.5s (last terminating: Success.); rerun pylot devbox down 0532d6de-…`.
-- The rerun, `down 0532d6de…`, exited **0** in 2.52 s (11:48:21) with `devbox 0532d6de is already gone`.
+- `down 0532d6de… --timeout 0.5` exited **5** in 2.39 s (14:48:18) with `termination requested, not verified within 0.5s (last terminating: Success.); rerun pylot devbox down 0532d6de-…`.
+- The rerun, `down 0532d6de…`, exited **0** in 2.52 s (14:48:21) with `devbox 0532d6de is already gone`.
 - The S3 metadata `devboxes/0532d6de-….json` (us-east-2) now has `terminatedAt: 2026-10-17T14:48:21.033Z` and `stateReason: "Success."`. That timestamp is the rerun's, so the rerun wrote the record that the timed-out first call had not.
 - `ls -a --json` shows `state: terminated`, `region: us-east-2` and `stateReason: "Success."` for A. Its records have no `terminatedAt` field at all; the keys are devboxId, providerId, recipe, harness, harnessAccess, state, createdAt, expiresAt, tags, region, runtime, stateReason, unmanaged and tier. So `terminatedAt` was verified in the metadata object, and the brief's expectation to see it in `ls -a --json` does not match the listing schema.
 - `status 0532d6de` → `state terminated`, `reason Success.`.
@@ -207,12 +209,12 @@ This used the broken copy of the config, with B (us-east-1) and A (us-east-2) bo
 
 - `ls` (profiles) with A and B live had the header `ID RECIPE HARNESS TIER STATE AGE EXPIRES ENDPOINT REGION`, a us-east-2 row for 0532d6de and a us-east-1 row for a1fbb031. `ls --json` records carry `region` (`us-east-2` and `us-east-1`).
 - `--region auto up example-web --wait` printed `region auto: us-east-1 (0 of 8192 MiB in use, needs 2048)`, booted B from example-web@6.0 and exited 0 in 63 s. B was brought down in K4.
-- Observation: the first `--region auto up example-web --wait` (11:42:07) picked us-east-1, then exited 1 after 20 s with `error: fetch failed` and no other detail. No box was created (`ls` and `ls -a` showed nothing new). An immediate retry succeeded. This looks like a transient network or broker fetch error, and it ran concurrently with the us-east-2 build. The bare `fetch failed` message is unhelpful, because it does not say which endpoint failed or whether anything was booted.
+- Observation: the first `--region auto up example-web --wait` (14:42:07) picked us-east-1, then exited 1 after 20 s with `error: fetch failed` and no other detail. No box was created (`ls` and `ls -a` showed nothing new). An immediate retry succeeded. This looks like a transient network or broker fetch error, and it ran concurrently with the us-east-2 build. The bare `fetch failed` message is unhelpful, because it does not say which endpoint failed or whether anything was booted.
 - The `custody-preflight.raw.json` "malformed devbox metadata" warning still appears on stderr (T3 scope, unchanged).
 
 ### Cleanup
 
 - A was terminated by the K3 rerun and B by the K4 down. Each was verified by `status` and by `terminatedAt` in its S3 metadata.
-- `ls` (both regions, profiles config) at 11:48 was empty: header only. `ls -a` listed 0532d6de (us-east-2) and a1fbb031 (us-east-1) as `terminated`.
+- `ls` (both regions, profiles config) at 14:48 was empty: header only. `ls -a` listed 0532d6de (us-east-2) and a1fbb031 (us-east-1) as `terminated`.
 - One build was made (example-web@5.0, us-east-2), as the brief authorized. The real config files and the global `pylot` were untouched, and no git state was changed apart from this appended section.
 - Temporary files: `/tmp/devbox-check/{t2-cli2,t2r,t2rstate}`.

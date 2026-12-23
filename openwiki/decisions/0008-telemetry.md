@@ -4,7 +4,7 @@ title: "ADR 0008: Telemetry"
 ---
 # ADR 0008: Telemetry
 
-Status: accepted (2026-10-12); amended 2026-10-20 (content-free turn records, opt-in agent traces; per-call `llm.call` and explicit log retention); amended 2026-10-24 (named operator metadata on by default, opt-in private context, durable export, separate maintainer analytics; issue #39)
+Status: accepted (2026-10-12); amended 2026-10-20 (content-free turn records, opt-in agent traces; per-call `llm.call` and explicit log retention); amended 2026-10-24 (named operator metadata on by default, opt-in private context, durable export, separate maintainer analytics; issue #39); superseded in part by the 2026-10-17 amendment to [ADR 0003](0003-broker-trust-model.md#amendment-2026-10-17-signed-access-mode): the AWS broker answers 403 on `/v1/llm/*`, so no model call passes through its proxy and the per-call broker meter below ("The broker is the meter") records nothing in the shipped direct mode. Usage comes from runtime turn records and opt-in traces; for what holds today see [Telemetry, private context and export](../guides/telemetry-capture.md). Note added 2026-12-23; the record below is unchanged.
 
 ## Context
 Operators want to know what their devboxes consume: tokens per model call, turns per recipe, and cost where it can be known. Harnesses differ. Claude Code reports usage and a cost per turn; Codex reports tokens and no cost; a new harness may report nothing useful. Every model call already passes through the broker's LLM proxy (ADR 0003). The project has no database and should not gain one for this.

@@ -4,7 +4,7 @@ title: "ADR 0002: Harness contract"
 ---
 # ADR 0002: Harness contract
 
-Status: accepted (2026-10-11)
+Status: accepted (2026-10-11); superseded in part by the 2026-10-17 amendment to [ADR 0003](0003-broker-trust-model.md#amendment-2026-10-17-signed-access-mode): `proxy` is not the default access mode. The AWS broker creates `direct` sessions only and answers 403 on `/v1/llm/*`. The runtime accepts `proxy` only for a box-scoped Claude [inference grant on Cloudflare](../reference/cloudflare-inference.md). For what holds today see [which credentials enter the VM](../reference/credential-support.md#which-credentials-enter-the-vm). Note added 2026-12-23; the record below is unchanged.
 
 ## Context
 Operators use both Claude Code and Codex with their own subscriptions or API keys. Each CLI has its own flags, its own session-resume mechanism and its own streaming JSON format.

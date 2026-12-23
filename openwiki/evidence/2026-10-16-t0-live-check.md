@@ -4,7 +4,9 @@ title: "T0 live check: wait contracts (pylot-cli 2.1.0)"
 ---
 # T0 live check: wait contracts (pylot-cli 2.1.0)
 
-- Date: 2026-10-16, about 22:20 to 22:39 local time (2026-10-17 01:20 to 01:39 UTC)
+Dated record of pylot-cli 2.1.0 on AWS Lambda MicroVMs, kept as observed. T0 names a build milestone of that time. Later releases changed what it reports: the CLI now has an `abort` command, for example. For current behaviour see the [CLI reference](../reference/packages/cli.md) and [providers](../reference/providers.md).
+
+- Date: 2026-10-17, about 01:20 to 01:39 UTC
 - Host: an operator workstation, Node v25.8.1
 - Code: branch `feat/t0-wait-contracts` at `9d70fa3`
 - CLI: `dist/pylot-cli-2.1.0.tgz` from `npm run pack:cli`, sha256 `4c93d28c84aea58f56b81fb67c4edd1c5c47b92593175ddaad5ae7d3a2fc22b0`. It was installed into the temporary prefix `/tmp/devbox-check/t0-cli`, and `pylot --version` reported `2.1.0`. The global `/usr/local/bin/pylot` (2.0.2) was not touched.
@@ -114,7 +116,7 @@ wait stdout:  › tool Bash / DONE / › usage in 4 out 104 $0.0449 / › done
 
 ## Recheck after review fixes (4c6b6dd)
 
-- Date: 2026-10-16, about 22:46 to 22:55 local time (2026-10-17 01:46 to 01:55 UTC), an operator workstation, Node v25.8.1.
+- Date: 2026-10-17, about 01:46 to 01:55 UTC, an operator workstation, Node v25.8.1.
 - Code: branch `feat/t0-wait-contracts` at `4c6b6dd`.
 - CLI: `dist/pylot-cli-2.1.0.tgz` from `npm run pack:cli` (all pack checks passed), sha256 `663f65547da23c2b13316df420c577929b951e11046f2902b48b06adc84bfc39`. It was installed into a fresh prefix `/tmp/devbox-check/t0-cli2`, and `pylot --version` reported `2.1.0`. The global `pylot` was not touched.
 - Provider: lambda-microvm in us-east-2, same config file as above.

@@ -4,6 +4,13 @@ title: "First-release outside live checks"
 ---
 # First-release outside live checks
 
+Written before the first AWS release and kept as the manual qualification
+procedure for a release candidate. This repository has since published
+v2.10.0 and holds no receipt of this procedure for 2.9.0 or 2.10.0 (see
+[evidence](../evidence/index.md)). The "Not run yet" notes in the table date
+from when the page was written; a later workload-secrets receipt is linked
+from [its procedure](validation/workload-secrets-acceptance.md).
+
 This maintainer procedure requires a configured release environment. For a public checkout, use the [OpenSEO example](../../README.md#try-a-task).
 
 Run this procedure from the frozen candidate with its installed CLI, on the outside operator host. The tested agent must not have access to this host's evidence directory, AWS operator credentials, reusable GitHub credentials, or cost records. This is a small manual qualification procedure for native Claude subscription and native Codex ChatGPT login on AWS Lambda MicroVMs. It does not qualify API keys, proxy model access, OpenCode or another provider.

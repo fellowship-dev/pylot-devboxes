@@ -12,6 +12,17 @@ title: "First tagged release: Claude Code and Codex subscriptions"
 ---
 # First tagged release: Claude Code and Codex subscriptions
 
+Maintainer procedure for cutting a pylot-cli release. This repository has
+published v2.10.0 as a GitHub release (tag `v2.10.0`, December 22, 2026).
+The sections from [Scope and enforcement status](#scope-and-enforcement-status)
+on were written before the first AWS release and are kept unchanged as the
+acceptance contract: where they say "the launch", "first release" or "before
+tagging", read them as the checks a new release must pass. Issue numbers in
+those sections come from the tracker used before this repository was public
+and do not match its issues or pull requests. Dated receipts are in
+[evidence](../evidence/index.md); the newest AWS release receipt there is for
+v2.8.0.
+
 ## Release channels
 
 Check the packed assembly for build-host paths. The synthesizer omits CDK
