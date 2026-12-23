@@ -38,7 +38,7 @@ node scripts/check-public-recipe.mjs openseo-maintenance
 ```
 
 For live runs use a [matching Worker and companion](../handbook/cloudflare.md#setup).
-Release 2.9.0 lacks the companion. Configure the selected entries
+The npm 2.9.0 release lacks the companion. Configure the selected entries
 from [the recipe file](../../recipes/cloudflare-public.json) in the Worker's
 `PYLOT_CONFIG` with [these commands](../handbook/cloudflare.md#set-the-recipe-map-and-usage-account), preserving any existing entries. Use an account approved
 for paid Containers. The Claude examples use a dedicated direct login

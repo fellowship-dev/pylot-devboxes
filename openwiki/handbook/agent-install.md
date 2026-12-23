@@ -41,7 +41,7 @@ first.
 
 ## Replay a task without an account
 
-Run this in any directory.
+Run this in any directory. `npx` fetches the package from npm.
 
 ```sh
 node -v     # needs v22 or newer
