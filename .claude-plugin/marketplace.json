@@ -9,7 +9,7 @@
     {
       "name": "pylot",
       "source": "./",
-      "description": "Agent skills for pylot-cli: operate self-hosted devboxes (pylot-cli) and write devbox recipes (devbox-recipe).",
+      "description": "Agent skills for pylot-cli: operate self-hosted devboxes on AWS Lambda MicroVMs or Cloudflare Containers (pylot-cli) and write AWS devbox recipes (devbox-recipe).",
       "category": "development"
     }
   ]
