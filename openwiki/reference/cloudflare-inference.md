@@ -32,7 +32,7 @@ charges, completion or dollar cost. A failed upstream attempt keeps its reservat
 An active grant may already have exhausted its allowance. Requests over
 budget return HTTP 429. Missing or inconsistent counters and account changes
 prevent new reservations. If the receipt is unavailable, treat usage as unknown.
-Use a separate Worker per owner. The account alias identifies the configured
+Use a separate Worker per owner. On the same account, [change `name` in `wrangler.json`](../handbook/cloudflare.md#first-devbox-on-cloudflare) for the second Worker. The account alias identifies the configured
 usage scope and does not authenticate individual teammates.
 
 To end model access early, run
