@@ -18,8 +18,8 @@ title: "T1 live check: exec, watch, --out, --json, runtime hardening, MCP (pylot
 
 | Box | Recipe | Up | Terminated |
 |---|---|---|---|
-| A `64d7b424-0ac2-45a4-a2e1-7c35b94bbd98` (microvm-c134937b-…) | `example-web` (stock, idleSuspendSeconds 3600) | 12:29:16Z, `up --wait` 39 s | 12:50:11Z (about 21 min) |
-| B `2285c059-dc9f-4bb9-b537-809cd7d2e1d9` (microvm-0d0f79d6-…) | temporary copy `/tmp/devbox-check/t1/live/recipes/example-web.yaml` with `idleSuspendSeconds: 120` (real recipe untouched) | 12:29:57Z, `up --wait` 20 s | 12:39:20Z (about 9.5 min, mostly suspended) |
+| A `64d7b424-…` (microvm-c134937b-…) | `example-web` (stock, idleSuspendSeconds 3600) | 12:29:16Z, `up --wait` 39 s | 12:50:11Z (about 21 min) |
+| B `2285c059-…` (microvm-0d0f79d6-…) | temporary copy `/tmp/devbox-check/t1/live/recipes/example-web.yaml` with `idleSuspendSeconds: 120` (real recipe untouched) | 12:29:57Z, `up --wait` 20 s | 12:39:20Z (about 9.5 min, mostly suspended) |
 
 - Cost:
   - Eight agent turns inside the boxes cost about $1.31 in total. The turns ran at roughly $0.04 to $0.24 each because of a cache-read context of about 23k to 47k tokens.
@@ -270,7 +270,7 @@ POST …/v1/exec (no control header)                                  -> 403 ope
 - CLI: `npm run pack:cli` passed all checks, including `pylot mcp` serving 13 tools. `dist/pylot-cli-2.1.0.tgz` has sha256 `39411ddcc2a4a0fc4c0310ca198f3561bb1d036738ffb03997aee99ad0726bec`. It was installed into a fresh prefix, `/tmp/devbox-check/t1-cli2`, where `pylot --version` printed `2.1.0`. The global `/usr/local/bin/pylot` was not touched.
 - Provider: us-east-2 only (`PYLOT_DEVBOXES_CONFIG=~/.config/pylot-devboxes/config-us-east-2.yaml`, not edited). Recipes came from a private operator recipes directory through `PYLOT_DEVBOXES_RECIPES`.
 - Image: `example-web@4.0`, rebuilt by this CLI because the runtime changed. `build --wait` exited 0 after 241 s.
-- Devbox: one box, `65b4c381-7a83-4c9d-8c3d-b9e19f777d0d` (microvm-62a645b0-…), stock recipe. `up --wait` took 39 s. The box was up from 13:10:42Z and terminated at 13:18:08Z, about 7.5 min.
+- Devbox: one box, `65b4c381-…` (microvm-62a645b0-…), stock recipe. `up --wait` took 39 s. The box was up from 13:10:42Z and terminated at 13:18:08Z, about 7.5 min.
 - Cost: the agent turns inside the box cost about $0.01. The `claude -p --model haiku` drivers cost $0.0061 (R1) and $0.0041 (R4).
 - MCP config: the temp file `/tmp/devbox-check/t1r/mcp.json`, used with `--strict-mcp-config`. Its env set `PYLOT_MCP_WAIT_MAX_S=50`. No host config was touched.
 - Evidence: `/tmp/devbox-check/t1r/`.
