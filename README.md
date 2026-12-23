@@ -11,7 +11,7 @@ a box ID and a turn ID so you can come back for the patch.
 With Node.js 22 or newer, run this in any directory.
 
 ```sh
-npx --yes https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz try
+npx --yes pylot-cli@2.10.0 try
 ```
 
 An agent fixed a report title in a disposable [OpenSEO checkout](https://github.com/every-app/open-seo/tree/90ec204eea64ac7ee6347f01ddd50f3c8edbd246).
@@ -26,10 +26,10 @@ After:  SEO URL API (passed)
 
 ## Run a live task
 
-Use the same GitHub download to check your setup. The short command printed by the replay fails: npm serves 2.9.0, not 2.10.0.
+The replay ends by printing the command that checks your setup.
 
 ```sh
-npx --yes https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz doctor
+npx --yes pylot-cli@2.10.0 doctor
 ```
 
 The check runs locally. It cannot verify account access.
@@ -51,7 +51,7 @@ The command below needs no clone. It reads the operator profile that setup
 wrote on this machine. Authorize one billable task.
 
 ```sh
-npx --yes https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz try --live --yes
+npx --yes pylot-cli@2.10.0 try --live --yes
 ```
 
 This starts a fresh box, asks Claude to fix the report title, checks the
