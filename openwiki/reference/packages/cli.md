@@ -35,11 +35,13 @@ The global `--region <name|auto>` (before or after the command) picks a [region 
 
 ## First run
 
-With Node 22+, use `npx --yes https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz try` or run `pylot try`
-after installation. The provider pages install that same release asset
+With Node 22+, use `npx --yes pylot-cli@2.10.0 try` or run `pylot try`
+after installation. npm serves the same tarball as the GitHub release,
+which the provider pages install
 ([AWS](../../handbook/aws-quickstart.md#2-install-the-cli),
-[Cloudflare](../../handbook/cloudflare.md#setup)); `npm install -g pylot-cli`
-gets 2.9.0, the version npm serves. The local replay checks the original and fixed report
+[Cloudflare](../../handbook/cloudflare.md#setup)) and where it can be
+[checked against its published checksum](../../handbook/agent-install.md#verify-the-download-before-installing)
+first. The local replay checks the original and fixed report
 labels in a bundled excerpt of OpenSEO and prints the formatter diff.
 It uses no account or model. Add `--json` for the revision, labels and patch.
 

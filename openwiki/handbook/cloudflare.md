@@ -96,7 +96,7 @@ Check these before you deploy anything.
 ## Setup
 
 Use Node.js 24, npm, Docker and Wrangler 4.172.1 or newer for this setup.
-The npm release of `pylot-cli@2.9.0` lacks the Cloudflare companion.
+`pylot-cli` 2.9.0 lacks the Cloudflare companion.
 
 1. Install the CLI for your user in Bash. Keep this shell open.
 

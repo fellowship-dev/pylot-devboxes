@@ -2,13 +2,11 @@
 
 > Self-hosted coding-agent environments. AWS Lambda MicroVMs support the full recipe and MCP workflow. The Cloudflare companion supports multiple isolated Containers in a single Worker.
 
-Install from the GitHub release asset, not from npm. The npm release of `pylot-cli@2.9.0` lacks the Cloudflare companion. The first command needs Node.js 22 or newer and no login:
+The first command needs Node.js 22 or newer and no login:
 
 ```sh
-npx --yes https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz try
+npx --yes pylot-cli@2.10.0 try
 ```
-
-The replay ends by printing a shorter `npx --yes pylot-cli@2.10.0 doctor`. That command fails until npm has 2.10.0: use the command on the agent installation page instead.
 
 - [OpenWiki index](https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes/main/openwiki/index.md)
 - [Agent installation](https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes/main/openwiki/handbook/agent-install.md): start here to install. It replays a task with no account, checks the machine, lists what to ask the person before creating cloud resources, storing a model login or spending, then links one page per provider.

@@ -30,21 +30,22 @@ Maintainers checking a candidate before it is published use
 [the staged candidate procedure](../maintainers/releasing.md#install-a-staged-cloudflare-candidate)
 instead.
 
-## Use the GitHub release
+## npm and the GitHub release
 
-The installable release is the `pylot-cli-2.10.0.tgz` asset of the
-`v2.10.0` GitHub release. Every command on this page and on the provider
-pages uses that download. The npm release of `pylot-cli@2.9.0` lacks the
-Cloudflare companion, so do not run `npm install -g pylot-cli` or
-`npx pylot-cli`.
+`pylot-cli@2.10.0` on npm is the same tarball as the
+`pylot-cli-2.10.0.tgz` asset of the `v2.10.0` GitHub release. The two
+commands below fetch it from npm. The provider pages install the release
+asset, which you can
+[check against its published checksum](#verify-the-download-before-installing)
+first.
 
 ## Replay a task without an account
 
-Run this in any directory.
+Run this in any directory. `npx` fetches the package from npm.
 
 ```sh
 node -v     # needs v22 or newer
-npx --yes https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz try
+npx --yes pylot-cli@2.10.0 try
 ```
 
 The command replays a patch an agent made to a public repository and checks
@@ -63,14 +64,13 @@ After:  SEO URL API (passed)
 The patch follows, then `Your checkout is unchanged.` Add `--json` to get
 the result and the patch as JSON.
 
-The replay ends with `Check your setup for live tasks:` and a shorter
-`npx --yes pylot-cli@2.10.0 doctor`. That short command fails: npm serves
-2.9.0, not 2.10.0. Run the next command instead.
+The replay ends with `Check your setup for live tasks:` and the next
+command.
 
 ## Check this machine
 
 ```sh
-npx --yes https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz doctor
+npx --yes pylot-cli@2.10.0 doctor
 ```
 
 The check runs locally. It contacts no provider and tests no credentials.
@@ -91,7 +91,7 @@ the same checks as JSON. Show the person the output before going on.
 ## Verify the download before installing
 
 The two commands above install nothing permanent. Each provider route
-installs the same asset into its own prefix with `npm install`. The
+installs the release asset into its own prefix with `npm install`. The
 release publishes a `SHA256SUMS` file next to the tarball. To check the
 tarball before installing it, download both into an empty directory.
 

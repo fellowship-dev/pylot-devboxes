@@ -5,10 +5,8 @@ Fetch the [agent setup page in OpenWiki](https://raw.githubusercontent.com/fello
 The first two commands need Node.js 22 or newer and no login. They create nothing and install nothing permanent.
 
 ```sh
-npx --yes https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz try
-npx --yes https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz doctor
+npx --yes pylot-cli@2.10.0 try
+npx --yes pylot-cli@2.10.0 doctor
 ```
-
-Use this GitHub release download. The npm release of `pylot-cli@2.9.0` lacks the Cloudflare companion.
 
 The page then lists what to ask the operator before creating cloud resources, storing a model login or spending, and links one page for the operator's selected provider.
