@@ -5,8 +5,8 @@ Fetch the [agent setup page in OpenWiki](https://raw.githubusercontent.com/fello
 The first two commands need Node.js 22 or newer and no login. They create nothing and install nothing permanent.
 
 ```sh
-npx --yes pylot-cli@2.10.0 try
-npx --yes pylot-cli@2.10.0 doctor
+npx --yes pylot-cli@2.10.1 try
+npx --yes pylot-cli@2.10.1 doctor
 ```
 
 The page then lists what to ask the operator before creating cloud resources, storing a model login or spending, and links one page for the operator's selected provider.

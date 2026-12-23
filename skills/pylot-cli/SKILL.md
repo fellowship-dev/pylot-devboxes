@@ -2,7 +2,7 @@
 name: pylot-cli
 description: Operate self-hosted devboxes with pylot-cli on either route. On AWS Lambda MicroVMs, use the pylot MCP tools when the host has them and the `pylot devbox` CLI otherwise. On Cloudflare Containers, use `pylot devbox --provider cloudflare`, which is a different command set. Use to build an image, boot a devbox, prompt the coding agent inside it, read results and logs, browse an app port, open a PR, and suspend, resume or tear it down. For writing or fixing an AWS recipe, use the devbox-recipe skill.
 metadata:
-  version: 2.10.0
+  version: 2.10.1
 ---
 
 # pylot-cli: operating devboxes
