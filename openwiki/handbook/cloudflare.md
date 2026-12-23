@@ -50,6 +50,17 @@ Check these before you deploy anything.
   containers requires the Workers Paid plan." Upgrade the plan and deploy
   again, or remove the uploaded Worker with
   `wrangler delete --name pylot-cloudflare`.
+- **One Worker name per account.** The Worker's container application is
+  named after `name` in `wrangler.json` (`pylot-cloudflare-ponydevbox`), not
+  after `--name`. A second Worker deployed with `wrangler deploy --name …` on
+  an account that already has one stops with the same "not fully applied"
+  message, and re-running does not help (tested December 23, 2026). The
+  Wrangler log gives the reason: "An application with the name … already
+  exists in this account". Change `name` in a copy of `wrangler.json` for
+  the second Worker.
+- **Removing a Worker.** `wrangler delete` removes the Worker and leaves its
+  container application. Find it with `wrangler containers list` and remove
+  it with `wrangler containers delete ID`.
 - **Tools.** Bash, Node.js 22 or newer, npm and Wrangler 4.172.1 or newer on
   the machine you operate from. The Worker configuration names no image to
   build, so Docker is needed only to build the source fixture image.
