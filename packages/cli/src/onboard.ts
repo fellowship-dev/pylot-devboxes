@@ -55,7 +55,7 @@ export function cdkArgs(...args: string[]): string[] {
 /** Why a Claude token cannot be stored, or undefined when it looks like a `claude setup-token` token. */
 export function claudeTokenError(token: string): string | undefined {
   if (!token) return "no token given";
-  if (token.startsWith("sk-ant-api")) return "that is an Anthropic API key; API keys are not supported yet (issue #6). Use the token from `claude setup-token`";
+  if (token.startsWith("sk-ant-api")) return "that is an Anthropic API key; API keys are not supported yet. Use the token from `claude setup-token`";
   // Real tokens are sk-ant-oat01- plus 95 characters; a much shorter one was cut by a line wrap while pasting.
   if (!/^sk-ant-oat\d+-[A-Za-z0-9_-]{80,}$/.test(token)) return "not a whole `claude setup-token` token (expected sk-ant-oat01- and about 95 more characters; if the paste wrapped, use --claude-token-file)";
   return undefined;

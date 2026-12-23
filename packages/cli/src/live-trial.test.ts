@@ -10,14 +10,14 @@ function fixture(failure = "") {
   const run = async (args: string[]) => {
     calls.push(args);
     const [cmd] = args;
-    if (cmd === failure) return { ok: false, stdout: "private", stderr: "Starting " + box };
+    if (cmd === failure) return { ok: false, stdout: "guest-output-sentinel", stderr: "Starting " + box };
     const stdout = cmd === "up" ? box
       : cmd === "status" ? JSON.stringify({ id: box, recipe: "claude-openseo", state: "ready", profile: "claude" })
       : cmd === "submit-once" ? turn
       : cmd === "down" ? box + " terminated"
       : cmd === "exec" && args.includes("prepare") ? "SEO url api"
-      : cmd === "exec" ? (failure === "wrong" ? "private" : "SEO URL API")
-      : "private model output";
+      : cmd === "exec" ? (failure === "wrong" ? "guest-output-sentinel" : "SEO URL API")
+      : "guest-output-sentinel model output";
     return { stdout, stderr: "", ok: true };
   };
   return { calls, run };
@@ -29,14 +29,14 @@ it("verifies both labels, returns only the reviewed changes and tears down", asy
   expect(result).toMatchObject({ verified: true, boxId: box, turnId: turn });
   expect(result.patch).toContain("format.test.mjs");
   expect(result.patch).toContain('+  api: "API"');
-  expect(JSON.stringify(result)).not.toContain("private");
+  expect(JSON.stringify(result)).not.toContain("guest-output-sentinel");
   expect(calls.find(a => a[0] === "submit-once")!.join(" ")).toContain(OPEN_SEO_REVISION);
   expect(calls.at(-1)).toEqual(["down", box]);
 });
 
 it.each(["up", "status", "exec", "submit-once", "wait", "wrong", "down"])("fails closed on %s", async failure => {
   const { calls, run } = fixture(failure);
-  await expect(runLiveTrial(run)).rejects.toThrow(/^Live trial (?!.*private)/);
+  await expect(runLiveTrial(run)).rejects.toThrow(/^Live trial (?!.*guest-output-sentinel)/);
   expect(calls.at(-1)).toEqual(["down", box]);
   const submits = calls.filter(a => a[0] === "submit-once");
   if (failure === "submit-once") {

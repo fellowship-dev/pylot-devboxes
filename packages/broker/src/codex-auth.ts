@@ -14,8 +14,9 @@ import type { WritableSecretSource } from "./secrets.js";
 /**
  * OAuth endpoint and public client id of the Codex CLI. The endpoint appears
  * in the Codex binary (it also honors CODEX_REFRESH_TOKEN_URL_OVERRIDE); both
- * values match Open-Inspect's control plane (MIT). Overridable via
- * CODEX_TOKEN_URL / CODEX_CLIENT_ID in case OpenAI changes them.
+ * values match Open-Inspect's control plane (MIT). No environment variable
+ * overrides them: the only override is the optional `tokenUrl` and
+ * `clientId` in CodexAuthDeps.
  */
 export const CODEX_OAUTH = {
   tokenUrl: "https://auth.openai.com/oauth/token",

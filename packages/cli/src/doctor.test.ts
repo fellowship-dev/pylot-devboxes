@@ -33,7 +33,7 @@ describe("pylot doctor", () => {
     });
     expect(run(["doctor"])).toContain("Next: For a live task, choose a provider");
     writeFileSync(join(home, "npx"), "", { mode: 0o755 });
-    expect(run(["doctor"], undefined, { PATH: home })).toContain("#choose-where-the-work-runs");
+    expect(run(["doctor"], undefined, { PATH: home })).toContain("/openwiki/handbook/agent-install.md#ask-the-person-first");
   });
 
   it("keeps broken settings, credentials, paths and parser diagnostics private", () => {

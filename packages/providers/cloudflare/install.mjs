@@ -61,7 +61,7 @@ for (const candidate of candidates) {
     if (!["ENOENT", "EACCES"].includes(error.code)) throw error;
   }
 }
-if (!upstream) throw new Error("Install pylot-cli 2.8.0 first, or set PYLOT_UPSTREAM to its executable");
+if (!upstream) throw new Error("No pylot-cli executable found. Install pylot-cli first, or set PYLOT_UPSTREAM to its executable");
 const directory = dirname(profile);
 const fresh = !(await exists(profile));
 if (fresh) {
@@ -109,4 +109,4 @@ if (fresh) {
   await rename(staging, directory);
   process.stdout.write("Import the generated operator binding from " + bindingsFile + " with Wrangler secret bulk.\n");
 }
-process.stdout.write("Installed. Open a fresh shell or refresh its command cache, then run pylot devbox --provider cloudflare recipes.\n");
+process.stdout.write("Installed. Stay in this shell and run pylot devbox --provider cloudflare recipes. If pylot is not found or rejects --provider, run hash -r (Bash) or rehash (zsh) first.\n");

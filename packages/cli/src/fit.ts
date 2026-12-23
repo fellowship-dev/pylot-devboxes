@@ -3,10 +3,12 @@ import { EXIT } from "./exit-codes.js";
 
 // These are independent recipe profiles. Combining capabilities across two
 // profiles would, for example, grant an agent login to a fixture-only image.
+// `evidence` names what each profile was measured on. A version in it dates
+// the measurement and does not track the version of this CLI.
 const profiles = {
-  lambda: { evidence: "CLI 2.9.0 / broker 3", minutes: 480,
+  lambda: { evidence: "measured on CLI 2.9.0 / broker API 3", minutes: 480,
     features: ["guest-claude", "guest-codex", "private-git", "pinned", "browser", "forward", "files", "memory", "turns"] },
-  cloudflare: { evidence: "0.4.0 Claude preview / default lease", minutes: 12,
+  cloudflare: { evidence: "measured on the 0.4.0 Claude preview / default lease", minutes: 12,
     features: ["guest-claude", "pinned"] },
   "cloudflare-rails": { evidence: "source fixture / default lease", minutes: 12,
     features: ["pinned", "browser", "files"] },

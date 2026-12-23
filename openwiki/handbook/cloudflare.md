@@ -130,8 +130,8 @@ The npm release of `pylot-cli@2.9.0` lacks the Cloudflare companion.
    expiring devbox session token. The installer uses an opt-in selector and
    delegates ordinary commands to your existing Pylot executable. Use
    `PYLOT_UPSTREAM` if your original Pylot isn't discoverable on PATH. If
-   your shell cached the previous executable, open a fresh shell or run
-   `rehash`.
+   your shell cached the previous executable, stay in this shell and run
+   `hash -r` in Bash or `rehash` in zsh.
 
    **A second operator machine** gets its own token instead of a copy. The
    `--operator` option is newer than the 0.4.0 archive: install from

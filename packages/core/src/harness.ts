@@ -103,10 +103,13 @@ export interface HarnessCredentials {
 }
 
 /**
- * How a harness reaches its model. `proxy` is the default: the CLI talks to
- * the broker's LLM proxy with the devbox session token and never sees a
- * provider credential (docs/adr/0003-broker-trust-model.md). `direct` hands
- * the CLI short-lived credentials from the broker.
+ * How a harness reaches its model. `direct` hands the CLI short-lived
+ * credentials from the broker. It is the only mode the broker's session
+ * route accepts, and the Codex harness requires it. With `proxy` the CLI
+ * talks to an LLM proxy with a scoped token and never sees a provider
+ * credential (docs/adr/0003-broker-trust-model.md). The Claude harness
+ * takes `proxy` only with a scoped inference grant, and a boot payload
+ * that names no mode is read as `proxy`.
  */
 export type HarnessAccess =
   | { mode: "proxy"; baseUrl: string; token: string }
