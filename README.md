@@ -36,17 +36,19 @@ The check runs locally. It cannot verify account access.
 
 ## Choose where the work runs
 
-- **[Cloudflare preview](openwiki/handbook/cloudflare.md#setup)** runs the OpenSEO example. You'll need Workers Paid with Containers and a Claude login for the edit. The guest can use that login. Only run trusted code.
+- **[Cloudflare preview](openwiki/handbook/cloudflare.md#first-devbox-on-cloudflare)** runs the OpenSEO example. You'll need Workers Paid with Containers and a Claude login for the edit. The guest can use that login. Only run trusted code. The linked page lists the tools, limits and cost before the first deploy, then starts and stops one box.
 - **[AWS quickstart](openwiki/handbook/aws-quickstart.md)** sets up a workspace for Claude Code or Codex with your own AWS account and GitHub App.
 
 See [provider support](openwiki/reference/providers.md) for the Sprites and local Microsandbox experiments.
 
 ## Run the OpenSEO edit remotely
 
-After Cloudflare setup, return to this checkout. The default Worker doesn't
-include OpenSEO. Add the OpenSEO entries from [the recipe file](recipes/cloudflare-public.json)
-to the Worker's `PYLOT_CONFIG` and enable [durable usage accounting](openwiki/handbook/cloudflare.md#export-model-turns-from-a-source-build).
-With a configured operator profile, authorize one billable task.
+Finish [your first Cloudflare devbox](openwiki/handbook/cloudflare.md#first-devbox-on-cloudflare)
+first. The default Worker doesn't include OpenSEO. Add the OpenSEO entries from [the recipe file](recipes/cloudflare-public.json)
+to the Worker's `PYLOT_CONFIG` and enable [durable usage accounting](openwiki/handbook/cloudflare.md#export-model-turns-from-a-source-build)
+with the [two commands in the handbook](openwiki/handbook/cloudflare.md#set-the-recipe-map-and-usage-account).
+The command below needs no clone. It reads the operator profile that setup
+wrote on this machine. Authorize one billable task.
 
 ```sh
 npx --yes https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz try --live --yes
