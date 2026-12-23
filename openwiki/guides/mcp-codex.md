@@ -4,7 +4,7 @@ title: "Pylot MCP in Codex"
 ---
 # Pylot MCP in Codex
 
-Back to the [MCP guide](mcp.md).
+Back to the [MCP guide](mcp.md). The server drives the provider in this machine's CLI config and has no Cloudflare provider: see [which route it drives](mcp.md).
 
 ```sh
 pylot mcp install codex --dry-run
@@ -55,6 +55,6 @@ Only the CLI is exercised by this project's acceptance runs. Treat the desktop a
 ## Notes
 
 - The harness inside the devbox is independent: a Codex session can boot a Claude devbox.
-- Codex has no push channel: it learns a turn ended by calling `wait` again.
+- Codex has no push channel: it learns a turn ended by calling `wait` again. With the registration `install` writes, one `wait` blocks up to 1500 s; the caps without it are in [Waiting, timeouts and wake-ups](mcp.md#waiting-timeouts-and-wake-ups).
 - Registering the server does not install the `pylot-cli` skill. See [Agent skills](../handbook/overview.md#agent-skills).
-- Codex login for the *devbox* harness is a separate topic: [credential inventory](../reference/credential-support.md).
+- Codex login for the *devbox* harness is a separate topic: [where the model login lives](../reference/credential-support.md#can-the-guest-use-the-model-login).

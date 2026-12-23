@@ -4,7 +4,7 @@ title: "Pylot MCP in Claude Code"
 ---
 # Pylot MCP in Claude Code
 
-Back to the [MCP guide](mcp.md).
+Back to the [MCP guide](mcp.md). The server drives the provider in this machine's CLI config and has no Cloudflare provider: see [which route it drives](mcp.md).
 
 ```sh
 pylot mcp install claude-code --dry-run
@@ -32,7 +32,7 @@ Restart Claude Code, then confirm with `claude mcp list` or `/mcp` in a session,
 
 ## Permissions
 
-`install` does not edit permission settings. Annotations on the tools are hints, so set approvals yourself, for example in `~/.claude/settings.json` (reads, `prompt` and `abort` run without asking; boot, exec, rerun, teardown, secret writes and recipe sync ask). `abort` runs without approval (stopping work is low risk): besides the running agent turn, it stops a queued turn, an operator exec or an auth-renew turn given by id.
+`install` does not edit permission settings. Annotations on the tools are hints, so set approvals yourself, for example in `~/.claude/settings.json` (reads, `prompt` and `abort` run without asking; boot, exec, rerun, teardown, secret writes and recipe sync ask). `install` writes no allow rules, so nothing from Pylot approves any tool, `abort` included: your Claude Code permission settings decide what runs without asking. The example allows `abort` because stopping work is low risk: besides the running agent turn, it stops a queued turn, an operator exec or an auth-renew turn given by id.
 
 ```json
 {
@@ -48,10 +48,10 @@ Restart Claude Code, then confirm with `claude mcp list` or `/mcp` in a session,
 
 ## Waking on a turn's end (optional)
 
-- In an interactive terminal session, a `wait` moves to the background after 120 s and wakes the agent when it returns. Under `claude -p`, the SDK, an IDE server or a subagent, `wait` blocks for the whole call.
+- In an interactive terminal session, a `wait` moves to the background after 120 s and wakes the agent when it returns. Under `claude -p`, the SDK, an IDE server or a subagent, `wait` blocks the call until the turn ends or the 1500 s cap, then returns `running`: call it again.
 - Pushes of turn ends arrive only if Claude Code was started with `--dangerously-load-development-channels server:pylot` (and you confirm its dialog). `install` never sets this up. Without it nothing is pushed and nothing fails, so an agent should call `wait` instead of ending its turn expecting a push. Run `wake_check` to test both paths without a devbox.
 
 ## Notes
 
-- The harness inside the devbox is independent: a Claude Code session can boot a Codex devbox.
+- The harness inside the devbox is independent: a Claude Code session can boot a Codex devbox. Its login is a separate topic: [where the model login lives](../reference/credential-support.md#can-the-guest-use-the-model-login).
 - Registering the server does not install the `pylot-cli` skill. See [Agent skills](../handbook/overview.md#agent-skills).
