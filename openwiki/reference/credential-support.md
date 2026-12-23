@@ -30,8 +30,10 @@ This section covers AWS. The broker creates `direct` sessions only. A session re
 
 Only a session whose operator-signed claim says `harnessAccess: "direct"` can fetch a model credential. Any other session gets 403 from `/v1/credentials/harness`, whatever harness or body it sends. A session can fetch the login of its own harness only.
 
-- **Claude Code.** The root runtime fetches `claudeOauthToken` when the devbox boots, keeps it in memory and passes it to Claude Code as `CLAUDE_CODE_OAUTH_TOKEN`. Pylot writes it to no file. Hooks, services and `pylot devbox exec` start without it. They run as the same user as the agent, so that is not a boundary.
+- **Claude Code.** The root runtime fetches `claudeOauthToken` when the devbox boots, keeps it in memory and passes it to Claude Code as `CLAUDE_CODE_OAUTH_TOKEN`. Pylot writes it to no file. Hooks, services and `pylot devbox exec` start without it. Hooks and `pylot devbox exec` run as the agent's user, and service start commands run as root, so that is not a boundary.
 - **Codex.** The first devbox of a login receives the stored `auth.json` unchanged, refresh token included. The runtime writes it to `~/.codex/auth.json`, owned by the agent's user, and Codex refreshes it there. After each turn the runtime saves the current file to `sessions/<devbox id>/auth.json` in the stack's bucket. A successor started with `--restore-from` gets that saved file. Once a devbox has taken the login, an unrelated new devbox is refused with 409, so one login serves one chain of devboxes. The broker does not refresh this login and does not write it back to Secrets Manager.
+
+Pylot removes session tokens and recipe secrets from its failure records by exact value, but not the model login. Trace and debug capture filter token-shaped strings on a best-effort basis. Turn output and the conversation archive are kept as written, so a login the guest prints can appear there.
 
 The agent cannot read the `full` session token, which stays in the root runtime's memory, or GitHub tokens and recipe `proxy` secrets, which stay in the root credential proxy. The legacy `github: helper` mode is the exception for GitHub. Recipe `env` secrets reach the agent by design. Full table: [ADR 0003](../decisions/0003-broker-trust-model.md#what-enters-the-vm).
 
@@ -47,7 +49,7 @@ The limits count requests and requested output tokens. They are not an input-tok
 
 ### Codex on Cloudflare
 
-Codex is an experiment that needs a custody service the operator supplies. This repository ships the Worker's client for it and no service. The Worker asks that service for the login and passes the whole `auth.json` to the box once. See [Codex custody](../handbook/cloudflare-codex.md#experimental-codex-profile).
+Codex is an experiment that needs a custody service the operator supplies. This repository ships the Worker's client for it and no service. The Worker passes on the whole `auth.json` the service returns. Handing it out only once is the service's job. The runtime uploads the refreshed file to a URL the service signs. See [Codex custody](../handbook/cloudflare-codex.md#experimental-codex-profile).
 
 ## Fly Sprites and Microsandbox
 
@@ -63,7 +65,7 @@ Pylot cannot take back a login the guest has already copied, and it has no comma
 |---|---|---|
 | AWS | Store only the logins devboxes should use. A harness with no stored login fails at boot. A session token expires with the devbox lifetime, at most 8 hours, and the broker refuses it afterwards | `pylot devbox down <id>` ends the VM. `pylot devbox init --claude --overwrite` or `--codex --overwrite`, run by a temporary administrator, replaces the stored login for later devboxes. Neither invalidates a copy. Replacing the keys in `<ns>/broker/signing-keys` invalidates every outstanding session token. No command does that |
 | Cloudflare, direct | Set `leaseSeconds` per recipe, 120 to 3,600 seconds. Use a separate Worker for a separate trust boundary, because one Worker has one Claude token | `pylot devbox --provider cloudflare down <id>` stops the box and drops its session. `wrangler secret delete CLAUDE_DEVBOX_OAUTH` stops new direct Claude boxes, and `wrangler secret put` replaces the token. A running box keeps what it was given |
-| Cloudflare, scoped grant | The model, `maxRequests` and `maxOutputTokens` in the recipe, and the lease | `pylot devbox --provider cloudflare revoke-inference <id>` blocks new calls without stopping the box. `inference-receipt <id>` reads the grant state and what is reserved |
+| Cloudflare, scoped grant | The model, `maxRequests` and `maxOutputTokens` in the recipe, and the lease | `pylot devbox --provider cloudflare revoke-inference <id>` blocks new calls without stopping the box. `inference-receipt <full id>` reads the grant state and what is reserved |
 | Sprites, guest turns | None in Pylot | Remove the fork, and sign the login out with the provider |
 
 ## What is not implemented
@@ -77,7 +79,7 @@ Pylot cannot take back a login the guest has already copied, and it has no comma
 ## Suspend, teardown and images
 
 - **AWS suspend** keeps the VM's memory and disk, so a suspended devbox keeps the login it has. Termination discards both.
-- **AWS archives.** The session archive holds the harness's conversation directories only. The Claude token is in no archive. The Codex `auth.json` is kept apart from it, as described above.
+- **AWS archives.** The session archive holds the harness's conversation directories only. Pylot writes the Claude token to no archive. The Codex `auth.json` is kept apart from it, as described above. The saved Codex `auth.json`, refresh token included, stays in the bucket after the devbox is terminated, until the `sessions/` rule expires it (30 days by default). `down` and `init --codex --overwrite` do not delete it.
 - **AWS image builds** run without a broker session, so a build fetches no model login. A Codex devbox refuses to start on an image that already contains `~/.codex/auth.json`.
 - **Cloudflare** has no suspend. Stopping a box destroys its container and drops its session. Snapshots are limited to `fixture` recipes, which get a synthetic credential and cannot run a model turn.
 

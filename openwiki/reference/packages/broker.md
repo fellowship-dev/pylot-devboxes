@@ -124,7 +124,7 @@ Platform secrets are under `<ns>` (`SECRET_PREFIX`, default `pylot-devboxes`), w
 | `<ns>/github-app` | `{"appId", "privateKey"}` | stack as a `REPLACE_ME` placeholder the broker refuses |
 | `<ns>/github-token` | `{"token": "github_pat_…", "repos"?: ["owner/name"]}`; used only while `github-app` is missing or the placeholder | a temporary administrator through `init` (optional) |
 | `<ns>/harness/claude` | `{"anthropicApiKey"?, "claudeOauthToken"?}` | a temporary administrator through `init` |
-| `<ns>/harness/codex` | `{"openaiApiKey"?, "codexAuthJson"?, "codexAuthStreamId"?}` (the broker rewrites `codexAuthJson`) | a temporary administrator through `init` |
+| `<ns>/harness/codex` | `{"openaiApiKey"?, "codexAuthJson"?, "codexAuthStreamId"?}` (Codex refreshes it in the devbox; the broker does not rewrite it) | a temporary administrator through `init` |
 | `<workload prefix><recipe>` (`WORKLOAD_SECRET_PREFIX`, default `<ns>/workloads/recipes/`) | `{"ENV_NAME": "value", …}`; `/v1/credentials/env` returns every claimed name to the runtime, which exports `env` ones and keeps proxied ones for its credential proxy | the operator, through `POST /v1/workload-secrets/set` (`pylot secrets set`) |
 | `<ns>/telemetry/<sink>` | sink settings, e.g. otlp `{"endpoint", "headers": {…}}` (optional) | a temporary administrator |
 

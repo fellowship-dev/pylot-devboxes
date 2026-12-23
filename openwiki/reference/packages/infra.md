@@ -38,7 +38,7 @@ Outputs (exported as `<ns>-<Output>`): `OperatorUrl`, `DevboxUrl`, `BucketName`,
 | `<ns>/github-app` | stack (placeholder), then a temporary administrator (`pylot devbox init --github`) |
 | `<ns>/github-token` | you, optional (`{"token": "github_pat_…", "repos"?: […]}`); never reaches the VM's agent |
 | `<ns>/harness/claude` | a temporary administrator (`init --claude`) |
-| `<ns>/harness/codex` | a temporary administrator (`init --codex`); the broker rewrites `codexAuthJson` on refresh |
+| `<ns>/harness/codex` | a temporary administrator (`init --codex`); Codex refreshes it in the devbox |
 | `<workload prefix><recipe>` (default `<ns>/workloads/recipes/<recipe>`) | the operator, through the broker (`pylot secrets set`) |
 | `<ns>/telemetry/<sink>` | you, optional (e.g. `otlp`: endpoint and auth headers; readable only by the devbox broker) |
 
