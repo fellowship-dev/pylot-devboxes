@@ -422,8 +422,11 @@ export class PonyDevbox extends DurableObject {
         });
         await box.setInactivityTimeout(Math.max(1, Date.parse(record.expiresAt) - Date.now()));
       } catch {
-        await inventory(this.env).observed(record.id, "failed");
-        await this.stopInstance("start_failed");
+        try {
+          await inventory(this.env).observed(record.id, "failed");
+        } finally {
+          await this.stopInstance("start_failed");
+        }
         return { running: false, ...record };
       }
       return { running: box.running, ...record };
@@ -642,8 +645,8 @@ export class PonyDevbox extends DurableObject {
     });
   }
 
-  // The first cause is kept, so a repeated stop or a later alarm reports it
-  // too. A box stopped by an earlier Worker keeps none. A container that is
+  // The first cause is kept once the container is gone, so a repeated stop
+  // or a later alarm reports it too. A box stopped by an earlier Worker keeps none. A container that is
   // already gone was not ended by this call: it exited by itself, or the
   // lease ended it.
   async endCause(reason) {
@@ -652,13 +655,13 @@ export class PonyDevbox extends DurableObject {
     if (first || !reason || !data || await this.ctx.storage.get("stopped")) return first;
     const cause = this.ctx.container.running || reason === "start_failed" ? reason
       : Date.now() >= Date.parse(data.record.expiresAt) ? "lease_expired" : "container_exited";
-    await this.ctx.storage.put("endReason", cause);
     return cause;
   }
 
   async stopInstance(reason) {
     const cause = await this.endCause(reason);
     if (this.ctx.container.running) await this.ctx.container.destroy("Pylot devbox stopped");
+    if (cause) await this.ctx.storage.put("endReason", cause);
     await this.ctx.storage.put("stopped", true);
     await this.ctx.storage.delete("githubToken");
     const data = await this.ctx.storage.get("record");
