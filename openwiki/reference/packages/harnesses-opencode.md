@@ -4,6 +4,8 @@ title: "@pylot-devboxes/harness-opencode"
 ---
 # @pylot-devboxes/harness-opencode
 
+> Status: parked. `opencode` is not a selectable harness: a recipe that names it fails validation (`harness` accepts `claude` or `codex`), the runtime does not register it, no image installs it and the release tarball leaves it out. This page describes the adapter source.
+
 Runs one turn of [OpenCode](https://opencode.ai) (npm `opencode-ai`) headlessly and translates its `--format json` output into `HarnessEvent`s. Shared spawning, JSONL and turn rules: [harness-kit](harnesses-kit.md).
 
 ```ts
@@ -59,7 +61,7 @@ Unverified: whether a Claude Code OAuth token (`claudeOauthToken` in `harness/cl
 
 `sessionDirs` is `$XDG_DATA_HOME/opencode`, which holds the SQLite store `opencode.db`, logs and the per-project `repos` cache. Restoring it into a fresh devbox with the same home and working directory resumes the session; this was checked by copying the directory.
 
-The AI SDK providers are bundled in the 1.19.0 binary, so no provider package is downloaded. In the background on every run, OpenCode `npm install`s `@opencode-ai/plugin@<its version>` into each writable config dir that does not already list it in `node_modules`, `package.json` and `package-lock.json`. The Lambda provider's Dockerfile pre-installs it into `/home/devbox/.config/opencode`, so nothing is fetched at run time. Elsewhere, such as the local provider, the first run downloads it, and a failed download is only a warning.
+The AI SDK providers are bundled in the 1.19.0 binary, so no provider package is downloaded. In the background on every run, OpenCode `npm install`s `@opencode-ai/plugin@<its version>` into each writable config dir that does not already list it in `node_modules`, `package.json` and `package-lock.json`. No provider image pre-installs it, so the first run downloads it, and a failed download is only a warning.
 
 Known 1.19.0 quirk: resuming a session that was created in a *different* working directory finished the turn but never exited. Devboxes keep the same paths across the lifetime cap, so this does not happen there. An abort still kills the process.
 

@@ -6,7 +6,7 @@ title: "@pylot-devboxes/infra"
 
 AWS CDK v2 app for the always-on part of pylot-devboxes: the [broker](../../../packages/broker), its secrets, the bucket, and the IAM roles Lambda MicroVMs assume.
 
-> Status: deployed and live-checked with every release (receipts in [docs/validation](../../evidence)). `cdk synth` is also covered by tests.
+> Status: deployed and live-checked with every release (receipts in [evidence](../../evidence)). `cdk synth` is also covered by tests.
 
 ## What the stack creates
 
@@ -14,19 +14,20 @@ Every named resource starts with the `namespace` (default `pylot-devboxes`). IAM
 
 | Resource | Name | Notes |
 |---|---|---|
-| Lambda `broker-operator` | `<ns>-broker-operator` | Node 22, arm64, 15 s. Function URL **AWS_IAM**, buffered. `POST /v1/sessions`, `GET /v1/version`, `POST /v1/workload-secrets/{list,set}`. Reads `<ns>/broker/signing-keys`, `<ns>/broker/fingerprint-key` (no other role does) and `<workload prefix>*`; on `<workload prefix>*` also `DescribeSecret`, `CreateSecret`, `PutSecretValue` and `UpdateSecretVersionStage` (no `ListSecrets` anywhere); S3 get/put on `workload-secrets/*` (metadata only) with `s3:ListBucket` for that prefix. Env `BUCKET_NAME`. |
-| Lambda `broker-devbox` | `<ns>-broker-devbox` | Node 22, arm64, 15 min. Function URL **NONE**, **RESPONSE_STREAM** (LLM proxy). Reads `<ns>/broker/signing-keys`, `<ns>/github-app`, `<ns>/github-token` (optional fine-grained token, used while the App is the placeholder), `<ns>/harness/*`, `<workload prefix>*`, `<ns>/telemetry/*`; writes only `<ns>/harness/codex`; S3 get/put on `sessions/*` (presigning), get/put/delete on `locks/*`, put-only on `usage/*` (turn records) and on `context/*` (private context bundles, create-only; it never reads them back). Env `TELEMETRY_SINKS` (default `log`) plus `telemetryEnv`. Its asset is the broker plus its telemetry sink packages, staged under `node_modules/`. |
+| Lambda `broker-operator` | `<ns>-broker-operator` | Node 22, arm64, 15 s. Function URL **AWS_IAM**, buffered. `POST /v1/sessions`, `GET /v1/version`, `POST /v1/workload-secrets/{list,set,declarations,declarations/sync,builds}`. Reads `<ns>/broker/signing-keys`, `<ns>/broker/fingerprint-key` (no other role does) and `<workload prefix>*`; on `<workload prefix>*` also `DescribeSecret`, `CreateSecret`, `PutSecretValue` and `UpdateSecretVersionStage` (no `ListSecrets` anywhere); S3 get/put on `workload-secrets/*` (metadata only) with `s3:ListBucket` for that prefix. Env `BUCKET_NAME`. |
+| Lambda `broker-devbox` | `<ns>-broker-devbox` | Node 22, arm64, 15 min. Function URL **NONE**, **RESPONSE_STREAM** (LLM proxy). Reads `<ns>/broker/signing-keys`, `<ns>/github-app`, `<ns>/github-token` (optional fine-grained token, used while the App is the placeholder), `<ns>/harness/*`, `<workload prefix>*`, `<ns>/telemetry/*`; writes only `<ns>/harness/codex`; S3 get/put on `sessions/*` (presigning), get/put/delete on `locks/*`, put-only on `usage/*` (turn records) and on `context/*` and `debug/*` (private context bundles and targeted debug excerpts, create-only; it never reads them back). Env `TELEMETRY_SINKS` (default `log`) plus `telemetryEnv`. Its asset is the broker plus its telemetry sink packages, staged under `node_modules/`. |
 | Log groups | `/aws/lambda/<ns>-broker-*` | 30-day retention |
 | Secret | `<ns>/broker/signing-keys` | `{"current": <generated>}` |
 | Secret | `<ns>/broker/fingerprint-key` | `{"key": <generated>}`, retained like the signing keys: a replaced key makes earlier fingerprints incomparable |
 | Secret | `<ns>/github-app` | `REPLACE_ME` placeholder; the broker returns `503 not_configured` until replaced |
-| S3 bucket | generated | SSE-S3, public access blocked, TLS only, retained on update and delete (removed only when a first deployment rolls back, like the three secrets, so a retry starts clean). `sessions/` expires after 30 days, `usage/` (turn records) after 90, `context/` (private task context, present only for operators who enabled `captureContext`) after 30, `locks/` after 1 day, `builds/` holds image build contexts. |
+| S3 bucket | generated | SSE-S3, public access blocked, TLS only, retained on update and delete (removed only when a first deployment rolls back, like the three secrets, so a retry starts clean). `sessions/` expires after 30 days, `usage/` (turn records) after 90, `context/` (private task context, present only for operators who enabled `captureContext`) after 30, `debug/` (targeted debug excerpts) after 7, `locks/codex-refresh` after 1 day (`locks/native-codex/` never expires), and `builds/` (image build contexts) after 30. |
 | IAM role | `<ns>-microvm-exec-<region>` | MicroVM **execution** role: logs only. VMs reach S3 through broker-presigned URLs. |
-| IAM role | `<ns>-microvm-build-<region>` | MicroVM **build** role: `builds/*` get and logs |
+| IAM role | `<ns>-microvm-build-<region>` | MicroVM **build** role: `builds/*` get and logs and, unless the stack sets `bakeSecrets: false`, `secretsmanager:GetSecretValue` on `<workload prefix>*` for recipes with `bake.secrets` |
 | Managed policy (optional) | `OperatorContextPolicy` | `s3:GetObject` on `context/*` and `s3:ListBucket` for that prefix only (the list right is what lets S3 answer a missing object with 404 rather than 403): reading private task context (`pylot devbox export --include-context`). A separate grant so that reading metadata does not grant reading task content; attach it only to people who may read it. |
+| Managed policy (optional) | `OperatorDebugPolicy` | `s3:GetObject` on `debug/*` and `s3:ListBucket` for that prefix only: reading targeted debug excerpts (`pylot devbox export --include-debug`). Separate from the context grant. |
 | Managed policy | `<ns>-operator-<region>` | For operators/CI running the CLI: invoke the operator URL, drive MicroVMs named `<ns>-*`, pass the two roles, use the bucket, read and list `usage/*` (`pylot devbox usage`), read `/aws/lambda-microvms/<ns>-*` logs (`pylot devbox logs`, `builds --logs`) and set their retention (`logs:PutRetentionPolicy` on those groups, plus `logs:DescribeLogGroups` on `*`, which IAM cannot scope and which returns metadata only, so the default never replaces an existing retention), and run the documented Logs Insights trace queries and `pylot devbox export` (`logs:FilterLogEvents`, `logs:DescribeLogGroups`) (`logs:StartQuery` on those groups; `logs:GetQueryResults` and `logs:StopQuery` on `*`, which IAM cannot scope) |
 
-Outputs (exported as `<ns>-<Output>`): `OperatorUrl`, `DevboxUrl`, `BucketName`, `ExecutionRoleArn`, `BuildRoleArn`, `WorkloadSecretPrefix`, `OperatorPolicyArn`, `OperatorContextPolicyArn`.
+Outputs (exported as `<ns>-<Output>`): `OperatorUrl`, `DevboxUrl`, `BucketName`, `ExecutionRoleArn`, `BuildRoleArn`, `WorkloadSecretPrefix`, `OperatorPolicyArn`, `OperatorContextPolicyArn`, `OperatorDebugPolicyArn`.
 
 ### Secrets layout
 
@@ -55,8 +56,9 @@ Both MicroVM roles trust **`lambda.amazonaws.com`** with `sts:AssumeRole` and `s
 | region | `-c region=<region>`, `CDK_DEFAULT_REGION` or `AWS_REGION` | CLI default |
 | account | `CDK_DEFAULT_ACCOUNT` | from your credentials |
 | telemetry sinks | `-c telemetrySinks=log,otlp` or `PYLOT_DEVBOXES_TELEMETRY_SINKS` | `log` |
+| workload secret prefix | `-c workloadSecretPrefix=<prefix>` | `<ns>/workloads/recipes/` |
 
-Props: `brokerCodePath`, `sessionRetentionDays`, `usageRetentionDays` (default 90), `contextRetentionDays` (default 30), `telemetrySinks`, `telemetryEnv` (non-secret `TELEMETRY_*` variables such as `TELEMETRY_PRICES`; secrets go in `<ns>/telemetry/<sink>`), `maxSessionTtlSeconds`, `microvmServicePrincipal`. Sinks: [packages/telemetry](../../../packages/telemetry).
+Props: `workloadSecretPrefix`, `bakeSecrets` (default true), `brokerCodePath`, `sessionRetentionDays`, `usageRetentionDays` (default 90), `contextRetentionDays` (default 30), `debugRetentionDays` (default 7), `telemetrySinks`, `telemetryEnv` (non-secret `TELEMETRY_*` variables such as `TELEMETRY_PRICES`; secrets go in `<ns>/telemetry/<sink>`), `maxSessionTtlSeconds`, `microvmServicePrincipal`. Sinks: [packages/telemetry](../../../packages/telemetry).
 
 ## Deploy
 

@@ -28,6 +28,7 @@ Types live in [`@pylot-devboxes/core`](../../../packages/core/src/broker-api.ts)
 | devbox | `POST /v1/github/pulls` | session (`full`) | `PullRequestRequest` → `{number, url, existing?}` |
 | devbox | `POST /v1/telemetry/turn` | session (`full`) | `TurnRecord` → `{stored, key?}` (own devbox only) |
 | devbox | `POST /v1/telemetry/context` | session (`full`) | private context bundle (`pylot.context.v1`) → `{stored, key?}` (own devbox only); stored create-only under `context/<day>/<devboxId>/<turnId>.json`, never handed to a telemetry sink. Feature `telemetry-context`; an older broker answers 404 and the runtime reports `broker_unsupported`. |
+| devbox | `POST /v1/telemetry/debug` | session (`full`) whose signed capture grant names debug tools and an end time | targeted debug excerpts (tool input and output) → `{stored, key?}` (own devbox only); stored create-only under `debug/`, never handed to a telemetry sink. `403` without the grant, past its end time, or for a tool the grant does not name. |
 | devbox | `* /v1/llm/{anthropic,openai,chatgpt}/…` | session (`full` or `llm`) | proxied upstream, streamed |
 
 Session auth is `Authorization: Bearer <token>`; LLM routes also accept `x-api-key: <token>`, because some clients only send that. `POST /v1/sessions` returns two tokens with the same claims and expiry: `sessionToken` (scope `full`, kept in the runtime's memory) and `llmToken` (scope `llm`, the only token the harness and so the agent gets). An `llm` token is `403` on every JSON route; a token without a valid `scope` does not verify (`401`).
@@ -38,7 +39,7 @@ The CLI reads `GET /v1/version` in `init` and before `up`. A broker that is olde
 
 ## Trust model
 
-- **Two functions.** `operator` (Function URL `AWS_IAM`, buffered) only mints sessions and reports its version, and also requires the IAM authorizer context. `devbox` (Function URL `NONE`, `RESPONSE_STREAM`) serves everything else. The public URL cannot mint sessions, and each role reads only what its mode needs.
+- **Two functions.** `operator` (Function URL `AWS_IAM`, buffered) mints sessions, reports its version and serves the workload-secret routes, and also requires the IAM authorizer context. `devbox` (Function URL `NONE`, `RESPONSE_STREAM`) serves everything else. The public URL cannot mint sessions, and each role reads only what its mode needs.
 - **Session tokens.** HS256 JWTs (`node:crypto`), algorithm pinned, 30 s skew. Claims: `sub` (devbox id), `recipe`, `repos`, `harness`, `secrets`, `restore` (own id plus `restoreFrom`), `scope` (`full`|`llm`), `iat`, `exp`. The header's `kid` is a fingerprint of the signing key, so tokens keep verifying when `current` moves to `previous`.
 - **Claims are enforced per route.** Git covers only claimed repos; env only claimed names; harness and LLM routes only the claimed harness (a Codex session gets 403 on `/v1/llm/anthropic`); persistence `put` only for `sub`, `get` for any id in `restore`.
 - **Secret names at session creation** must exist in the recipe's bundle. Repos are trusted operator input.
@@ -123,7 +124,7 @@ Platform secrets are under `<ns>` (`SECRET_PREFIX`, default `pylot-devboxes`), w
 | `<ns>/github-app` | `{"appId", "privateKey"}` | stack as a `REPLACE_ME` placeholder the broker refuses |
 | `<ns>/github-token` | `{"token": "github_pat_…", "repos"?: ["owner/name"]}`; used only while `github-app` is missing or the placeholder | a temporary administrator through `init` (optional) |
 | `<ns>/harness/claude` | `{"anthropicApiKey"?, "claudeOauthToken"?}` | a temporary administrator through `init` |
-| `<ns>/harness/codex` | `{"openaiApiKey"?, "codexAuthJson"?}` (the broker rewrites `codexAuthJson`) | a temporary administrator through `init` |
+| `<ns>/harness/codex` | `{"openaiApiKey"?, "codexAuthJson"?, "codexAuthStreamId"?}` (the broker rewrites `codexAuthJson`) | a temporary administrator through `init` |
 | `<workload prefix><recipe>` (`WORKLOAD_SECRET_PREFIX`, default `<ns>/workloads/recipes/`) | `{"ENV_NAME": "value", …}`; `/v1/credentials/env` returns every claimed name to the runtime, which exports `env` ones and keeps proxied ones for its credential proxy | the operator, through `POST /v1/workload-secrets/set` (`pylot secrets set`) |
 | `<ns>/telemetry/<sink>` | sink settings, e.g. otlp `{"endpoint", "headers": {…}}` (optional) | a temporary administrator |
 
@@ -131,11 +132,11 @@ Platform secrets are cached for 60 s in the warm Lambda; workload bundles and th
 
 ## Errors
 
-Always `{"error": {"code", "message"}}`: `400 bad_request`, `401 unauthorized`, `403 forbidden`, `404 not_found`, `409 github_app_not_installed`, `422/429/502 github_*`, `502 upstream_unreachable`, `502 codex_refresh_failed`, `503 not_configured`, `503 codex_login_required`, `503 codex_refresh_busy`, `409 workload_secret_conflict`, `409 operation_id_reused`, `422 workload_bundle_invalid`, `503 catalog_contended`, `503 operation_contended`, `503 lineage_unsettled`, `409 declaration_stale`, `409 declarations_conflict`, `403 grant_unrecorded`, `503 assignment_unrecorded`, `409 workload_bundle_missing`. Messages never contain secret values; provider errors keep only the operation, error name and status.
+Always `{"error": {"code", "message"}}`: `400 bad_request`, `400 bundle_too_large`, `400 client_incompatible`, `401 unauthorized`, `403 forbidden`, `404 not_found`, `405 method_not_allowed`, `409 github_app_not_installed`, `404 github_not_found`, `422/429/502 github_*`, `502 upstream_unreachable`, `502 codex_refresh_failed`, `503 not_configured`, `503 codex_login_required`, `503 codex_refresh_busy`, `409 workload_secret_conflict`, `409 operation_id_reused`, `422 workload_bundle_invalid`, `503 catalog_contended`, `503 operation_contended`, `503 lineage_unsettled`, `409 declaration_stale`, `409 declarations_conflict`, `403 grant_unrecorded`, `503 assignment_unrecorded`, `409 workload_bundle_missing`, `409 native_auth_owned`, `503 native_auth_invalid`, `503 delivery_contended`, `500 internal`. Messages never contain secret values; provider errors keep only the operation, error name and status.
 
 ## Environment
 
-`BROKER_MODE` (`operator`|`devbox`), `SECRET_PREFIX`, `BUCKET_NAME` (devbox: presigning and the refresh lock; operator: the workload secret catalog), `MAX_SESSION_TTL_SECONDS` (default 28800), `SECRET_CACHE_TTL_MS` (default 60000), `CODEX_TOKEN_URL`, `CODEX_CLIENT_ID`. Telemetry (devbox): `TELEMETRY_SINKS` (default `log`), `TELEMETRY_<SINK>_<KEY>` (per-sink config), `TELEMETRY_PRICES` (JSON `{"<model or prefix>": {"input", "output", "cacheRead"?, "cacheWrite"?}}`, USD per million tokens; the longest prefix wins and missing cache prices fall back to `input`).
+`BROKER_MODE` (`operator`|`devbox`), `SECRET_PREFIX`, `WORKLOAD_SECRET_PREFIX` (default `<SECRET_PREFIX>/workloads/recipes/`), `BUCKET_NAME` (devbox: presigning and the refresh lock; operator: the workload secret catalog), `MAX_SESSION_TTL_SECONDS` (default 28800), `SECRET_CACHE_TTL_MS` (default 60000). Telemetry (devbox): `TELEMETRY_SINKS` (default `log`), `TELEMETRY_<SINK>_<KEY>` (per-sink config), `TELEMETRY_PRICES` (JSON `{"<model or prefix>": {"input", "output", "cacheRead"?, "cacheWrite"?}}`, USD per million tokens; the longest prefix wins and missing cache prices fall back to `input`).
 
 ## Packaging
 
