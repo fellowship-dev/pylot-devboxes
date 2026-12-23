@@ -1,6 +1,6 @@
 ---
 name: devbox-recipe
-description: Write, convert or repair a pylot-devboxes recipe so a coding agent can boot a repo, run its app and tests, and push work. Use when asked to "set up a devbox", "write a recipe", go from "devcontainer to devbox" (or from a Codex / Claude Code cloud setup script), or "make this repo agent-ready". Agent-agnostic; works for Claude Code and Codex in the first-release profile.
+description: Write, convert or repair a pylot-devboxes recipe for the AWS route (a YAML file) so a coding agent can boot a repo, run its app and tests, and push work. Use when asked to "set up a devbox", "write a recipe", go from "devcontainer to devbox" (or from a Codex / Claude Code cloud setup script), or "make this repo agent-ready". Agent-agnostic; works for Claude Code and Codex in the first-release profile. Cloudflare recipes are a different format that this skill does not cover.
 metadata:
   version: 2.10.0
 ---
@@ -10,6 +10,13 @@ metadata:
 A devbox is done when an agent, starting cold, can **run the app, run the test
 suite and push a branch** without asking anyone for anything. Booting is not
 done. Write the recipe against that bar and prove it with the checklist at the end.
+
+**AWS recipes only.** This skill describes the YAML recipe the AWS client
+builds and boots. A Cloudflare recipe is a JSON entry in the Worker's
+`PYLOT_CONFIG` with its own fields (`kind`, `profile`, `repo`, a 40-character
+`ref`, `leaseSeconds`, `previewPort`, `secrets` as `RECIPE_*` bindings) and no
+Dockerfile, services or hooks: nothing below applies to it. See
+[Recipes and credentials](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/handbook/cloudflare.md#recipes-and-credentials).
 
 Fields: `RecipeSchema` in [`packages/core/src/recipe.ts`](https://github.com/fellowship-dev/pylot-devboxes/blob/main/packages/core/src/recipe.ts) wins over this skill.
 Always finish with `pylot devbox recipe validate <file>`.
@@ -110,7 +117,7 @@ harness:
   # install: [claude, codex]     # CLIs baked into the image; default: `default` plus any harness named in models/versions/codexBackend
 git:
   author: { name: Example Bot, email: bot@example.com }
-resources: { vcpu: 2, memoryMiB: 8192 }   # diskGiB defaults to 8; see Disk budget
+resources: { vcpu: 2, memoryMiB: 2048 }   # start small (see Disk budget); diskGiB defaults to 8
 idleSuspendSeconds: 900
 ```
 
@@ -451,8 +458,8 @@ Authoring and inspection stay on the CLI: `recipe validate`, `build`, `builds` a
 | Codex setup / install script | `hooks.setup`, or `bake.script` when it is cacheable and secret-free |
 | Codex maintenance script (legacy) / start skill (current) | `hooks.start` |
 | Codex env vars / secrets | `env` / `secrets`. Codex hides secrets from the agent (setup-only, or proxy placeholders); here mark HTTP API keys `proxy`, and use test-mode keys for the `env` rest |
-| Codex internet access / allowed domains | not enforced yet (egress allowlist is ADR 0005) |
+| Codex internet access / allowed domains | not enforced yet (egress allowlist is [ADR 0005](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/decisions/0005-egress-gateway.md)) |
 | Claude Code web setup script (root, cached snapshot) | `hooks.setup` or `bake.script`; it runs as `devbox`, not root, so move root-only steps into the Dockerfile |
 | Claude Code `SessionStart` hook | keep it in the repo; it runs in a devbox too. It gates on `CLAUDE_CODE_REMOTE`, which a devbox does not set |
-| Claude Code network level / network secrets | allowlists are not enforced yet (ADR 0005 v2); GitHub and `proxy` recipe secrets are injected outside the agent's reach; native model credentials are held by their harness |
+| Claude Code network level / network secrets | allowlists are not enforced yet ([ADR 0005](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/decisions/0005-egress-gateway.md) v2); GitHub and `proxy` recipe secrets are injected outside the agent's reach; native model credentials are held by their harness |
 | `AGENTS.md` / `CLAUDE.md` | keep in the repo; the harness reads it. It owns *how to test*; the recipe only makes the environment exist |
