@@ -112,7 +112,7 @@ def check_retrieval():
     probes = (
         ("Cloudflare recipes credentials CLAUDE_DEVBOX_OAUTH profile",
          "handbook/cloudflare.md", "recipes-and-credentials", "`claude`"),
-        ("AWS npm package namespaced workload-secret temporary-admin handoff",
+        ("AWS package source build broker API namespaced workload-secret tarball checksum",
          "reference/providers.md", "aws-package-and-source-builds", "namespaced workload-secret"),
         ("Cloudflare preview release verified Pony two Claude Containers termination",
          "handbook/cloudflare.md", "what-the-preview-release-verified", "own"),
