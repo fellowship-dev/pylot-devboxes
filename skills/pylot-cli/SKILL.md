@@ -41,9 +41,9 @@ With that done:
 
 ```sh
 pylot devbox --provider cloudflare recipes                    # JSON: name -> kind, port, profile (none, claude, codex, fixture)
-id=$(pylot devbox --provider cloudflare up web --wait)        # stdout: the id only. stderr: "Starting <id>" first
+id=$(pylot devbox --provider cloudflare up web --wait)        # `web` stands for a name from `recipes`. stdout: the id only. stderr: "Starting <id>" first
 pylot devbox --provider cloudflare status "$id" --json        # state, expiresAt, remainingSeconds
-pylot devbox --provider cloudflare exec "$id" -- git log -1   # a command, no model; waits; default limit 60 s
+pylot devbox --provider cloudflare exec "$id" -- git log -1   # a command, no model; waits; fixed limit 60 s
 pylot devbox --provider cloudflare prompt "$id" '<self-contained task>'   # a model turn; always waits and streams the answer
 request=$(node -p 'crypto.randomUUID()')                      # one lowercase UUID v4 per task, generated once
 turn=$(pylot devbox --provider cloudflare submit-once "$id" "$request" '<self-contained task>')   # returns at once with the turn id
@@ -108,11 +108,11 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
 - **Also there:** `forward ID PORT` (the recipe's own port or its declared
   preview port; prints a local URL and runs until stopped),
   `recipes --secrets NAME` (which Worker bindings a recipe needs and whether
-  each is set, exit 1 when one is missing), `usage` and `export` for turn
-  accounting, `inference-receipt` and `revoke-inference` for a scoped model
+  each is set, exit 1 when one is missing), `usage` for turn accounting, `export` for skill telemetry, `inference-receipt` and `revoke-inference` for a scoped model
   grant, and `build`, `builds`, `verify`, `promote` and `rollback` for baked
   images, which need a separate operator binding. The
-  [Cloudflare handbook](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/handbook/cloudflare.md) covers each.
+  [Cloudflare handbook](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/handbook/cloudflare.md) covers these, except `inference-receipt`, which is in the
+  [credential reference](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/reference/credential-support.md).
 - **Credentials.** A direct Claude or Codex box receives the model login, and
   the guest can use and read it: see
   [whether the guest can use the model login](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/reference/credential-support.md#can-the-guest-use-the-model-login).
