@@ -15,7 +15,7 @@ You need:
 - a GitHub account or organization where you can install apps;
 - a Claude subscription with Claude Code installed (for Claude Code devboxes) and/or a ChatGPT login with the Codex CLI installed (for Codex devboxes).
 
-The generated CLI package includes the stack. The operator host does not need the build checkout.
+The CLI package you install in step 2 includes the stack. You do not need a clone of the repository.
 
 ## 1. Identities, on purpose
 
@@ -49,7 +49,7 @@ before upgrading.
 
 ## 3. Set up a region: `pylot devbox init`
 
-With the bootstrap profile, in a terminal, from the directory that holds (or will hold) your recipes:
+With the bootstrap profile, in a terminal, from the directory that holds (or will hold) your recipes. To use a GitHub token instead of the App, read [step 4](#4-github-access) before you answer:
 
 ```sh
 export AWS_PROFILE=pylot-bootstrap
@@ -134,7 +134,7 @@ Recipes that list `secrets:` read them from the bundle `pylot-devboxes/workloads
 
 ## 4. GitHub access
 
-Both options **write a platform secret**, so run them with the bootstrap profile (the guided init asks for them before the handoff).
+Both options **write a platform secret**, so they need the bootstrap key. The guided init in step 3 creates the App before the handoff, and then nothing here is left to do. It never offers the token: answer `n` to the App and to the handoff, run a token command below, then run `pylot devbox init --region us-east-1 --operator` and the `--retire-bootstrap-key` command it prints. After the handoff, either option needs a fresh key (step 3, later administration).
 
 **Recommended: a GitHub App** ([guide](../guides/github-app.md)). Init opens your browser on GitHub with the App pre-filled (Contents and Pull requests read/write, Metadata read, no webhook, private). You click *Create GitHub App*, init stores it, then opens the install page: install the App on the repositories your recipes use. Devboxes get one-hour tokens scoped to their recipe's repos.
 
@@ -163,16 +163,15 @@ A recipe describes repos, image, services, hooks and harness. Write one per repo
 name: web
 repos:
   - repo: your-org/web
-image:
-  dockerfile: web.Dockerfile      # FROM node:22-bookworm-slim, system packages only; arm64
-services: [postgres]
 ports: [3000]                     # app ports `forward` may reach
-hooks:
+hooks:                            # a missing file is skipped
   setup: .devbox/setup.sh
   start: .devbox/start.sh
 harness:
   default: claude
 ```
+
+Add `image.dockerfile` and `services` when the repo needs them.
 
 ```sh
 pylot devbox recipe validate recipes/web.yaml

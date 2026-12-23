@@ -99,7 +99,7 @@ The package includes `cloudflare-public.json` as an example. Deploying the
 default Worker does not automatically enable OpenSEO. After setup, check
 a ready, unmodified Claude Pony box with
 `node check-public-recipe.mjs claude-pony --box "$id"` before delegating.
-Use a trusted project for direct login. The guest can use the login itself.
+Use a trusted project for [direct login](../reference/credential-support.md#can-the-guest-use-the-model-login). The guest can use the login itself.
 
 Continue at the deployment command in [Cloudflare setup](../handbook/cloudflare.md#setup).
 Keep secrets out of chat. After importing the binding, verify

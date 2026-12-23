@@ -134,7 +134,7 @@ The [telemetry acceptance procedure](../maintainers/validation/telemetry-capture
 
 Claude's secret is `{"claudeOauthToken":"<owner-approved native setup token>"}`. Generate it through the native `claude setup-token` flow and prepare an owner-only JSON file outside the checkout without logging or secret-valued arguments. Provision the file to the existing approved secret location using AWS file input. Renewal/revocation requires the owner; do not rotate a shared dogfood token during qualification.
 
-For Codex, the repository helper starts native device login in a fresh private home with file-backed ChatGPT auth. It neither reads desktop auth nor calls the OAuth refresh endpoint itself:
+For Codex, `pylot devbox init --region <region> --codex` does this with the installed CLI. The repository helper below needs a source checkout; the CLI does not ship it. It starts native device login in a fresh private home with file-backed ChatGPT auth. It neither reads desktop auth nor calls the OAuth refresh endpoint itself:
 
 ```sh
 umask 077

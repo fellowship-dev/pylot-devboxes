@@ -126,4 +126,4 @@ Deploy every region from the same commit and use the CLI from that release. `ini
 
 ## Removing a region
 
-`down` every devbox in it (`pylot devbox ls --region us-east-2`), delete its profile from the config, then `npx cdk destroy -c namespace=pylot-devboxes -c region=us-east-2` from a clone. The bucket and the stack's secrets are retained; delete them by hand, along with the secrets you copied.
+`down` every devbox in it (`pylot devbox ls --region us-east-2`), delete its profile from the config, then, as a temporary administrator, `aws cloudformation delete-stack --region us-east-2 --stack-name pylot-devboxes` (`npx cdk destroy -c namespace=pylot-devboxes -c region=us-east-2` from a clone does the same). The bucket and the stack's secrets are retained; delete them by hand, along with the secrets you copied.
