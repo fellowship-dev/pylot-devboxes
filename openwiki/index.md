@@ -12,7 +12,7 @@ okf_version: "0.2"
 - [Provider and release compatibility](reference/providers.md) - Match your CLI artifact and provider to the supported operations.
 - [CLI and recipe reference](reference/packages/cli.md) - Commands, flags, YAML schema, and exit codes.
 - [Connect an MCP client](guides/mcp.md) - AWS lifecycle tools, client setup, and waiting for a turn.
-- [Credential requirements](reference/credential-support.md) - Owner provisioning and authorization rules.
+- [Credential requirements](reference/credential-support.md) - Where the model login lives, whether the guest can use it, and owner provisioning.
 - [Contribute to Pylot](handbook/contributing.md) - Repository layout, checks, and review.
 
 # Directories

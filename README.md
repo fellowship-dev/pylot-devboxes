@@ -36,8 +36,10 @@ The check runs locally. It cannot verify account access.
 
 ## Choose where the work runs
 
-- **[Cloudflare preview](openwiki/handbook/cloudflare.md#first-devbox-on-cloudflare)** runs the OpenSEO example. You'll need Workers Paid with Containers and a Claude login for the edit. The guest can use that login. Only run trusted code. The linked page lists the tools, limits and cost before the first deploy, then starts and stops one box.
+- **[Cloudflare preview](openwiki/handbook/cloudflare.md#first-devbox-on-cloudflare)** runs the OpenSEO example. You'll need Workers Paid with Containers and a Claude login for the edit. The linked page lists the tools, limits and cost before the first deploy, then starts and stops one box.
 - **[AWS quickstart](openwiki/handbook/aws-quickstart.md)** sets up a workspace for Claude Code or Codex with your own AWS account and GitHub App.
+
+On both, the agent signs in with your own Claude or ChatGPT login, and the code and agent inside the devbox can use and read that login. [Where the model login lives](openwiki/reference/credential-support.md) says what you can limit or revoke.
 
 See [provider support](openwiki/reference/providers.md) for the Sprites and local Microsandbox experiments.
 

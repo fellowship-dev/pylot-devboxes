@@ -1,35 +1,100 @@
 ---
 type: reference
 title: "Credential requirements and support decisions"
+description: Where the model login lives on each provider, whether the guest can use it, and what the operator can limit or revoke.
 ---
 # Credential requirements and support decisions
 
-For AWS setup, use the [AWS quickstart](../handbook/aws-quickstart.md)
-and the [provider matrix](providers.md). The Cloudflare preview accepts a
-Worker secret containing one Claude setup token for all recipes selecting
-the `claude` profile. Runtime recipes can also name `RECIPE_` Worker secrets
-for environment variables, and check out a private repository with tokens the
-Worker mints from a GitHub App. See [Cloudflare recipe credentials](../handbook/cloudflare.md#recipes-and-credentials).
+This page is the one statement of where the model login lives, whether the guest can use it and what the operator can limit or revoke. Other pages link here. The **guest** is everything inside a devbox: the checked-out code, the coding agent and every process they start. The **model login** is the Claude setup token or the ChatGPT login that Claude Code or Codex signs in with.
 
-The first tagged release targets **Claude subscription + ChatGPT login only**, through user-owned native Claude Code and Codex authentication. This is the launch contract, not evidence that provisioning, renewal or live acceptance already pass. API-key/proxy-model routes reject in the first-release profile; deferred OpenCode source is excluded from its launch selection and runtime bundle. No API key is a launch prerequisite or an allowed test fallback.
+## Can the guest use the model login
 
-| Harness | First-release credential | Required evidence |
+Yes, on every route that signs the agent in with a subscription login. The login itself is delivered into the devbox. The guest can use it, and nothing stops the guest from reading and copying it. Only the scoped grant on Cloudflare keeps the credential outside the devbox, and it uses an Anthropic API key, not a subscription.
+
+| Route | Where the login is stored | What reaches the devbox | Guest can use it | Guest can read it |
+|---|---|---|---|---|
+| AWS, Claude Code | Secrets Manager, `<ns>/harness/claude` | The setup token, in the environment of the Claude Code process | Yes | Yes |
+| AWS, Codex | Secrets Manager, `<ns>/harness/codex`. The refreshed copy is in the stack's bucket | The whole `auth.json`, refresh token included, as `~/.codex/auth.json` | Yes | Yes |
+| Cloudflare, Claude Code, direct (the default) | Worker secret `CLAUDE_DEVBOX_OAUTH` | The same setup token, the same way | Yes | Yes |
+| Cloudflare, Claude Code, [scoped grant](#the-scoped-grant-on-cloudflare) (experiment) | Worker secret `PYLOT_ANTHROPIC_API_KEY`, an API key | A bearer made for that one devbox. The key stays in the Worker | Only through the Worker, within the grant's model and limits | No |
+| Cloudflare, Codex (experiment) | A custody service the operator supplies | The whole `auth.json` | Yes | Yes |
+| Fly Sprites, host prompt | The operator machine's own Claude Code login | Nothing. Claude Code runs on the operator machine | No | No |
+| Fly Sprites, guest turns (opt-in) | Inside the fork, where the operator signed in | It is already there | Yes | Yes |
+| Local Microsandbox | No model login is qualified | It runs the same runtime as AWS, so a direct session would deliver the login the same way | Not qualified | Not qualified |
+
+Give a devbox a subscription login only for code and tasks you would trust with that login. The sections below give the detail, then [what you can limit or revoke](#what-the-operator-can-limit-or-revoke) and [what is not implemented](#what-is-not-implemented).
+
+## Which credentials enter the VM
+
+This section covers AWS. The broker creates `direct` sessions only. A session request that asks for `proxy`, or names no mode, is refused with 400, and the model proxy routes under `/v1/llm/` answer 403. So no AWS route keeps the model login outside the VM. The broker never returns a stored API key, and `init` rejects an Anthropic API key.
+
+Only a session whose operator-signed claim says `harnessAccess: "direct"` can fetch a model credential. Any other session gets 403 from `/v1/credentials/harness`, whatever harness or body it sends. A session can fetch the login of its own harness only.
+
+- **Claude Code.** The root runtime fetches `claudeOauthToken` when the devbox boots, keeps it in memory and passes it to Claude Code as `CLAUDE_CODE_OAUTH_TOKEN`. Pylot writes it to no file. Hooks, services and `pylot devbox exec` start without it. Hooks and `pylot devbox exec` run as the agent's user, and service start commands run as root, so that is not a boundary.
+- **Codex.** The first devbox of a login receives the stored `auth.json` unchanged, refresh token included. The runtime writes it to `~/.codex/auth.json`, owned by the agent's user, and Codex refreshes it there. After each turn the runtime saves the current file to `sessions/<devbox id>/auth.json` in the stack's bucket. A successor started with `--restore-from` gets that saved file. Once a devbox has taken the login, an unrelated new devbox is refused with 409, so one login serves one chain of devboxes. The broker does not refresh this login and does not write it back to Secrets Manager.
+
+Pylot removes session tokens and recipe secrets from its failure records by exact value, but not the model login. Trace and debug capture filter token-shaped strings on a best-effort basis. Turn output and the conversation archive are kept as written, so a login the guest prints can appear there.
+
+The agent cannot read the `full` session token, which stays in the root runtime's memory, or GitHub tokens and recipe `proxy` secrets, which stay in the root credential proxy. The legacy `github: helper` mode is the exception for GitHub. Recipe `env` secrets reach the agent by design. Full table: [ADR 0003](../decisions/0003-broker-trust-model.md#what-enters-the-vm).
+
+## Cloudflare
+
+A Claude recipe is direct unless it has an `inference` field. In direct mode the Worker returns the setup token to that devbox's runtime session, and the runtime handles it as on AWS. The Worker answers only while the box is running and inside its lease. Every direct Claude recipe on a Worker uses the same token. Setup is in the [Cloudflare handbook](../handbook/cloudflare.md#recipes-and-credentials).
+
+### The scoped grant on Cloudflare
+
+An `inference` field switches a Claude recipe to an Anthropic API key that the Worker holds. The guest gets a random bearer made for that devbox. The Worker accepts it on the Messages and token-count routes of that box only, and only for the model the recipe names. It stops accepting it when the request limit or the requested-output limit is used up, when the lease ends, when the box stops or when the operator revokes the grant. It refuses provider-side tools, MCP servers and file references. A box with a grant does not receive the subscription token.
+
+The limits count requests and requested output tokens. They are not an input-token or dollar limit. This route is an experiment: see [scoped Claude inference](../handbook/cloudflare.md#scoped-claude-inference-source-experiment) and [inference reservations](cloudflare-inference.md).
+
+### Codex on Cloudflare
+
+Codex is an experiment that needs a custody service the operator supplies. This repository ships the Worker's client for it and no service. The Worker passes on the whole `auth.json` the service returns. Handing it out only once is the service's job. The runtime uploads the refreshed file to a URL the service signs. See [Codex custody](../handbook/cloudflare-codex.md#experimental-codex-profile).
+
+## Fly Sprites and Microsandbox
+
+- **Sprites host prompt.** Claude Code runs on the operator machine with its built-in tools off. Its one tool runs probe commands that the operator fixed in the profile, and their output goes to the model. The guest never holds a login.
+- **Sprites guest turns.** The operator signs in inside the fork, in a directory owned by the guest user. Pylot does not store or deliver that login. See [guest turns](../handbook/sprites-guest.md).
+- **Microsandbox.** No model login is qualified there.
+
+## What the operator can limit or revoke
+
+Pylot cannot take back a login the guest has already copied, and it has no command that revokes a login at Anthropic or OpenAI. Do that with the provider, then store a new login.
+
+| Route | Limit | Stop or replace |
+|---|---|---|
+| AWS | Store only the logins devboxes should use. A harness with no stored login fails at boot. A session token expires with the devbox lifetime, at most 8 hours, and the broker refuses it afterwards | `pylot devbox down <id>` ends the VM. `pylot devbox init --claude --overwrite` or `--codex --overwrite`, run by a temporary administrator, replaces the stored login for later devboxes. Neither invalidates a copy. Replacing the keys in `<ns>/broker/signing-keys` invalidates every outstanding session token. No command does that |
+| Cloudflare, direct | Set `leaseSeconds` per recipe, 120 to 3,600 seconds. Use a separate Worker for a separate trust boundary, because one Worker has one Claude token | `pylot devbox --provider cloudflare down <id>` stops the box and drops its session. `wrangler secret delete CLAUDE_DEVBOX_OAUTH` stops new direct Claude boxes, and `wrangler secret put` replaces the token. A running box keeps what it was given |
+| Cloudflare, scoped grant | The model, `maxRequests` and `maxOutputTokens` in the recipe, and the lease | `pylot devbox --provider cloudflare revoke-inference <id>` blocks new calls without stopping the box. `inference-receipt <full id>` reads the grant state and what is reserved |
+| Sprites, guest turns | None in Pylot | Remove the fork, and sign the login out with the provider |
+
+## What is not implemented
+
+- **A proxy that keeps a subscription login outside the devbox.** The AWS broker has the routes and answers 403 on them. The Codex harness accepts direct access only.
+- **An egress gateway or network allowlist.** [ADR 0005](../decisions/0005-egress-gateway.md) describes one and it is not built. A guest can send what it can read to any host it can reach.
+- **A subscription login scoped to one devbox, one repository or a spending limit.** The scoped grant does this for an API key, on Cloudflare only.
+- **Revoking a login at the model provider.**
+- **An API key as the model login on AWS.**
+
+## Suspend, teardown and images
+
+- **AWS suspend** keeps the VM's memory and disk, so a suspended devbox keeps the login it has. Termination discards both.
+- **AWS archives.** The session archive holds the harness's conversation directories only. Pylot writes the Claude token to no archive. The Codex `auth.json` is kept apart from it, as described above. The saved Codex `auth.json`, refresh token included, stays in the bucket after the devbox is terminated, until the `sessions/` rule expires it (30 days by default). `down` and `init --codex --overwrite` do not delete it.
+- **AWS image builds** run without a broker session, so a build fetches no model login. A Codex devbox refuses to start on an image that already contains `~/.codex/auth.json`.
+- **Cloudflare** has no suspend. Stopping a box destroys its container and drops its session. Snapshots are limited to `fixture` recipes, which get a synthetic credential and cannot run a model turn.
+
+## Supported logins
+
+Pylot supports **a Claude subscription and a ChatGPT login only**, through user-owned native Claude Code and Codex authentication. On AWS, API-key and proxy-model routes are refused; the only proxy route is the [scoped grant on Cloudflare](#the-scoped-grant-on-cloudflare). Deferred OpenCode source is excluded from the launch selection and runtime bundle. No API key is a launch prerequisite or an allowed test fallback. This is the support contract, not evidence that provisioning, renewal or live acceptance already pass.
+
+| Harness | Credential | Required evidence |
 |---|---|---|
 | Claude Code | Owner's Claude subscription via supported native setup-token/sign-in | Actual model/tool work, continued session, native suspension, two restores and documented renewal/revocation handling |
 | Codex | Owner's ChatGPT login via supported native managed auth | Actual model/tool work, native refresh with durable writeback, continued session, suspension and two restores |
 
-Native direct mode is the first-release default. AWS MicroVMs do not provide an interactive shell. The candidate preserves genuine native auth and protects refreshed state separately from sessions; a genuine native renewal grant, durable writeback and successor acceptance remain mandatory. Natural expiry is recorded separately and is not inferred from a forced grant. Broker-held subscription proxy compatibility is outside the first-release profile.
+AWS MicroVMs do not provide an interactive shell. The runtime preserves genuine native auth and protects refreshed state separately from sessions; a genuine native renewal grant, durable writeback and successor acceptance remain mandatory. Natural expiry is recorded separately and is not inferred from a forced grant.
 
 API keys for both native harnesses are follow-up issue 6. OpenCode is later issue 5, dependent on issue 9. Each new supported combination adds real tests and credential requirements.
-
-## Which credentials enter the VM
-
-Only a session whose operator-signed claim says `harnessAccess: "direct"` can fetch a model credential from the broker. A `proxy` session, or a token without the claim, gets 403 from `/v1/credentials/harness` for any harness or body. The first release mints direct sessions only, so these model credentials are intentionally inside the VM and readable by a prompt-injected agent:
-
-- **Claude:** the owner's `claudeOauthToken`.
-- **Codex:** the native `auth.json` (first holder of a stream). Successors restore it from protected persistence.
-
-Broker-held API keys are never returned. GitHub tokens and recipe `proxy` secrets stay in the root runtime. Recipe `env` secrets reach the agent by design. Logs, telemetry and receipts never carry credential values. Full table: [ADR 0003](../decisions/0003-broker-trust-model.md#what-enters-the-vm).
 
 ## Subscription constraints
 

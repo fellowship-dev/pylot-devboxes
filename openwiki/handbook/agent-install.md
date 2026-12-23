@@ -130,7 +130,9 @@ what cost, and wait for a yes. An earlier yes does not cover a later step.
 - **Storing a model login.** A devbox that runs a model turn uses a Claude
   or Codex login that the person creates in their own terminal and browser
   and that setup stores in their cloud account. Tell them which login, where
-  it is stored and which devboxes can use it before the step that stores it:
+  it is stored, which devboxes can use it, and that the code and agent inside
+  those devboxes [can use and read it](../reference/credential-support.md#can-the-guest-use-the-model-login),
+  before the step that stores it:
   step 3 of [Cloudflare setup](cloudflare.md#setup), or
   [step 5](#5-harness-and-github-credentials-path-b-only-bootstrap-profile)
   on AWS.
@@ -156,9 +158,7 @@ Ask the person which route they want, then follow that one page.
   It lists the account, tools, limits and cost before the first deploy,
   installs the release, then starts and stops one box. It needs no clone,
   and no model login for the first box. Stop before deployment until the
-  owner confirms the account and approves paid Containers. Use a trusted
-  project for direct login: the guest can use the login itself
-  ([Recipes and credentials](cloudflare.md#recipes-and-credentials)). A teammate
+  owner confirms the account and approves paid Containers. A teammate
   joining a Worker that already exists skips deployment and uses the
   second-machine instructions in [Cloudflare setup](cloudflare.md#setup).
 - **AWS.** Continue at [Set up AWS](#set-up-aws) below. It follows the
@@ -167,6 +167,11 @@ Ask the person which route they want, then follow that one page.
   or token.
 - **Sprites and local Microsandbox** are experiments. Use them only when
   the person asks, from [provider support](../reference/providers.md).
+
+On Cloudflare and on AWS alike, a devbox that runs a model turn receives the
+person's login and its guest can use and read it. Use a project the person
+trusts with that login
+([where the model login lives](../reference/credential-support.md)).
 
 The MCP server and the registration steps under [Set up AWS](#set-up-aws)
 control AWS devboxes. On Cloudflare, operate through the CLI commands in

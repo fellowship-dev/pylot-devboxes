@@ -89,7 +89,8 @@ Check these before you deploy anything.
    ID from the `Starting` line that `up` printed first and use it with
    `status` and `down`.
 5. For a model turn, store the Claude token with [Setup](#setup) step 3 and
-   continue at [Use it](#use-it) with `claude-pony`.
+   continue at [Use it](#use-it) with `claude-pony`. The guest of a direct
+   Claude box [can use and read that login](../reference/credential-support.md#can-the-guest-use-the-model-login).
 6. For the OpenSEO example and `try --live`,
    [set the recipe map and usage account](#set-the-recipe-map-and-usage-account).
 
@@ -157,7 +158,9 @@ Use Node.js 24, npm, Docker and Wrangler 4.172.1 or newer for this setup.
    `CLAUDE_DEVBOX_OAUTH`, or run `wrangler secret put CLAUDE_DEVBOX_OAUTH`
    and paste it at the prompt. Every direct `claude` recipe uses
    this single binding. The Worker removes pasted line wraps and checks
-   the token format before it starts a Claude devbox.
+   the token format before it starts a Claude devbox. Each of those
+   devboxes receives the token, and its guest
+   [can use and read it](../reference/credential-support.md#can-the-guest-use-the-model-login).
 
 ## Private skill telemetry
 
@@ -280,9 +283,12 @@ For memory-heavy builds, `instanceType` selects a named type from
 | `fixture` | `kind: "runtime"` | Synthetic credential for operator exec tests. Model turns are denied. |
 
 Each operator token controls all devboxes on this Worker. The Worker only
-hands the Claude credential to the runtime session of a recipe explicitly
-selecting direct `claude`. Each session is tied to its devbox ID and lease. Use
-a separate deployment for separate owner or client trust boundaries.
+hands the Claude credential, the `CLAUDE_DEVBOX_OAUTH` secret, to the runtime
+session of a recipe explicitly selecting direct `claude`. Each session is tied
+to its devbox ID and lease. The guest of that devbox can use and read the
+credential. [Where the model login lives](../reference/credential-support.md)
+says what you can limit or revoke. Use a separate deployment for separate
+owner or client trust boundaries.
 
 Workspaces are ephemeral. The AWS provider guide covers image builds and
 checkpoint recovery.
@@ -626,8 +632,8 @@ node scripts/check-public-recipe.mjs pony-browser
 
 The public recipe file is a standalone example. Merge individual entries
 into the operator configuration to preserve other recipes. Use `openseo-maintenance` for a command-only check.
-The two Claude profiles require a dedicated login. Direct mode gives
-the guest that login. Use it only with trusted workloads. The optional
+The two Claude profiles require a dedicated login, which
+[the guest can use and read](../reference/credential-support.md#can-the-guest-use-the-model-login). The optional
 `claude-openseo` recipe also requires durable usage accounting. It allows
 three turns and stops subsequent prompts at 100 cents of reported cost.
 One turn can exceed the threshold. Both OpenSEO profiles check the same

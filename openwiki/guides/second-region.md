@@ -118,7 +118,7 @@ For a quick check without editing the main config, a separate file works too: `P
 
 ## Codex is one region per login
 
-The broker keeps a Codex ChatGPT login refreshed and writes the refreshed credentials back to its own region's secret. A refresh rotates the token, so two regions holding copies of the same login invalidate each other. Keep Codex in one region (`harnesses: [claude]` on the others), or provision a **separate** dedicated login per region with `pylot devbox init --region <region> --codex` ([quickstart step 3](../handbook/aws-quickstart.md#3-set-up-a-region-pylot-devbox-init)).
+Codex refreshes its ChatGPT login inside the devbox, and the runtime saves the refreshed login to its own region's bucket ([details](../reference/credential-support.md#which-credentials-enter-the-vm)). A refresh rotates the token, so two regions holding copies of the same login invalidate each other. Keep Codex in one region (`harnesses: [claude]` on the others), or provision a **separate** dedicated login per region with `pylot devbox init --region <region> --codex` ([quickstart step 3](../handbook/aws-quickstart.md#3-set-up-a-region-pylot-devbox-init)).
 
 ## Version skew
 

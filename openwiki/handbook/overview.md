@@ -97,7 +97,8 @@ object storage.
 ![AWS Pylot architecture](../../docs/diagrams/overview.png)
 
 The [broker trust model](../decisions/0003-broker-trust-model.md) describes
-credential boundaries. The [persistence decision](../decisions/0004-persistence.md)
+credential boundaries. The model login is delivered into the MicroVM, where
+[the guest can use it](../reference/credential-support.md#can-the-guest-use-the-model-login). The [persistence decision](../decisions/0004-persistence.md)
 explains what a restore can recover.
 
 ## Cloudflare architecture
@@ -106,7 +107,8 @@ One Worker accepts operator requests and admits launches through a registry
 Durable Object. Each devbox ID selects a separate Durable Object and
 Container. A recipe chooses its credential profile. Claude profiles share
 one Worker secret, and each runtime gets a broker session bound to that
-devbox ID and lease.
+devbox ID and lease. In direct mode the runtime receives that login, and
+[the guest can use it](../reference/credential-support.md#can-the-guest-use-the-model-login).
 
 [Cloudflare recipes and operations](cloudflare.md#recipes-and-credentials)
 covers the profiles and the preview's limits.
@@ -127,4 +129,5 @@ agent clients and installation options.
 
 Check the [provider and release matrix](../reference/providers.md) before
 setting up a recipe. The [credential reference](../reference/credential-support.md)
-describes the supported authentication and owner provisioning routes.
+says where the model login lives, whether the guest can use it and how the
+owner provisions it.
