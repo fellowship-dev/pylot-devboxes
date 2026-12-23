@@ -62,14 +62,16 @@ Check these before you deploy anything.
 2. Deploy the Worker, install the selector and import the operator token
    with the three commands in [Setup](#setup) step 2. The installer
    generates the operator token. You do not create one by hand.
-3. Open a fresh shell, or run `rehash`, and list the recipes the Worker
-   serves.
+3. In the same shell, list the recipes the Worker serves.
 
    ```sh
    pylot devbox --provider cloudflare recipes
    ```
 
-   A new Worker lists `pony`, `claude-pony` and `runtime-probe`.
+   A new Worker lists `pony`, `claude-pony` and `runtime-probe`. If `pylot`
+   is not found or rejects `--provider`, run `hash -r` in Bash or `rehash`
+   in zsh. In a new shell, first repeat the two `export` lines and the `cd`
+   from [Setup](#setup) step 1 and set `CLOUDFLARE_ACCOUNT_ID` again.
 4. Start a box, check it and stop it.
 
    ```sh
@@ -258,7 +260,7 @@ Run the same login and font checks on a deployed recipe before adopting it.
 
 ## Recipes and credentials
 
-The Worker uses the defaults in [recipes.mjs](../../packages/providers/cloudflare/recipes.mjs). Set a JSON variable
+The Worker uses the defaults in [recipes.mjs](../../packages/providers/cloudflare/recipes.mjs). Set a JSON binding
 named `PYLOT_CONFIG` on the Worker to override them, as shown in
 [Set the recipe map and usage account](#set-the-recipe-map-and-usage-account). Declare the whole recipe
 map. Pin public GitHub repositories to a full commit SHA. The demo builds a
@@ -311,7 +313,8 @@ printf %s preview | wrangler secret put PYLOT_USAGE_ACCOUNT
 `PYLOT_CONFIG` replaces the whole default map. After the first command the
 Worker serves the four public recipes, runs two boxes at once, and no
 longer lists `pony` or `runtime-probe`. To keep other recipes, merge the
-entries you want into your own JSON file and load that file instead.
+entries you want into your own JSON file and load that file instead. Keep
+the file under Cloudflare's 5 KB limit per variable.
 
 Choose the account label once. After the first Claude prompt records usage,
 a missing or changed label blocks new prompts, as described under
@@ -431,8 +434,9 @@ name unchanged.
 
 This requires the matching source Worker and companion, including
 `usage.mjs`. The older 0.4.0 archive predates the export. The operator
-enables accounting with a stable, non-secret Worker variable
-`PYLOT_USAGE_ACCOUNT` such as `preview`, set with the
+enables accounting with a stable Worker binding
+`PYLOT_USAGE_ACCOUNT` such as `preview`, a label that is not sensitive and is
+stored as a secret so deploys keep it, set with the
 [command above](#set-the-recipe-map-and-usage-account). Use a separate registry for each
 account. Preserve that variable on every Wrangler deployment. Once the
 registry has activated, a missing, invalid or changed alias blocks new
