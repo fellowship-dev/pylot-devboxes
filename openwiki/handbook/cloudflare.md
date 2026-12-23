@@ -50,17 +50,21 @@ Check these before you deploy anything.
   containers requires the Workers Paid plan." Upgrade the plan and deploy
   again, or remove the uploaded Worker with
   `wrangler delete --name pylot-cloudflare`.
-- **One Worker name per account.** The Worker's container application is
-  named after `name` in `wrangler.json` (`pylot-cloudflare-ponydevbox`), not
-  after `--name`. A second Worker deployed with `wrangler deploy --name …` on
-  an account that already has one stops with the same "not fully applied"
-  message, and re-running does not help (tested December 23, 2026). The
-  Wrangler log gives the reason: "An application with the name … already
-  exists in this account". Change `name` in a copy of `wrangler.json` for
-  the second Worker.
-- **Removing a Worker.** `wrangler delete` removes the Worker and leaves its
-  container application. Find it with `wrangler containers list` and remove
-  it with `wrangler containers delete ID`.
+- **A second Worker on one account.** `wrangler deploy --name …` is not
+  enough. On an account that already had a Worker deployed from this file
+  (tested December 23, 2026, Wrangler 4.176.2), the deploy stopped three
+  times with the same "not fully applied" message as on the free plan. Here
+  the cause is the name: Wrangler's log says "An application with the name
+  pylot-cloudflare-ponydevbox already exists in this account". The
+  container application took its name from `name` in `wrangler.json`, not
+  from `--name`. Deploy the second Worker from a copy of the directory
+  with `name` changed in its `wrangler.json`.
+- **Removing a Worker.** In the same test, `wrangler delete` removed the
+  Worker and left its container application, named after the Worker
+  (`NAME-ponydevbox`). Find its ID with `wrangler containers list` and
+  remove it with `wrangler containers delete ID`. Delete only the
+  application named after the Worker you removed: after a failed second
+  deploy, the one listed belongs to the first Worker.
 - **Tools.** Bash, Node.js 22 or newer, npm and Wrangler 4.172.1 or newer on
   the machine you operate from. The Worker configuration names no image to
   build, so Docker is needed only to build the source fixture image.
@@ -139,6 +143,7 @@ Use Node.js 22 or newer, npm and Wrangler 4.172.1 or newer for this setup.
    Containers. Set `CLOUDFLARE_ACCOUNT_ID` to the intended account for every Wrangler
    command. Replace the example URL with the Worker URL printed by deploy.
    If you already have a Worker, skip this step and use the second-machine instructions below.
+   For a second Worker on the same account, see [the prerequisites](#first-devbox-on-cloudflare).
 
    ```sh
    wrangler deploy
@@ -565,7 +570,7 @@ Only the synthetic fixture qualifies. This feature requires a separate operator
 secret and an isolated deployment. No default recipe opts in.
 
 Use the companion installer and Worker from the same checkout. Use a clean
-operator profile and a separate Worker with durable_object scheduling. Bind
+operator profile and a separate Worker with durable_object scheduling (on the same account, with a different `name` in `wrangler.json`). Bind
 PYLOT_USAGE_ACCOUNT to the approved account alias, stage the private runtime
 as described above, and provision BAKE_ACCESS as a separate random 64-character
 lowercase hex Worker secret. Supply that value only to the operator companion
