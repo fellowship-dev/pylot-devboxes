@@ -5,6 +5,8 @@ sources:
   - resource: repo://scripts/synth-assembly.mjs
   - resource: repo://packages/providers/cloudflare/install.mjs
   - resource: repo://packages/providers/cloudflare/wrangler.json
+  - resource: repo://packages/providers/cloudflare/check-recipe.mjs
+  - resource: repo://recipes/cloudflare-public.json
   - resource: repo://.github/workflows/publish.yml
 title: "First tagged release: Claude Code and Codex subscriptions"
 ---
@@ -49,6 +51,62 @@ CLI version and cleanup. The guest runtime has its own version pin.
 `npm run pack:cli` tests the installed selector and checks a repeat install
 preserves the operator profile and binding. These checks run offline after
 installation. They do not prove a deployment, model turn or setup time.
+
+### Install a staged Cloudflare candidate
+
+Use this when a coding agent sets up a new owner from a candidate that is
+not published yet. A reader installing the published release starts at
+[the agent install guide](../handbook/agent-install.md) instead. Without a
+candidate, follow [the source installation](../handbook/cloudflare.md#setup).
+Stop before deployment until the owner confirms the account and approves
+paid Containers. With a verified release candidate you can skip the build as
+described below.
+
+For a new owner, confirm Node.js 22+, npm, Wrangler 4.172.1+, a Cloudflare
+account with Containers enabled, and approval for the target account and
+usage charges before deployment. Get the candidate tarball and its trusted
+SHA-256 digest from the maintainer. On Linux, from the download directory
+with `archive` set to the tarball filename and `digest` to the expected hash,
+run the following in a fresh shell. On macOS substitute `shasum -a 256 -c -`
+for `sha256sum -c -`.
+
+```sh
+set -e
+printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
+prefix="$HOME/.local/share/pylot-candidate"
+npm install --global --prefix "$prefix" "./$archive"
+export PATH="$HOME/.local/bin:$prefix/bin:$PATH"
+cd "$prefix/lib/node_modules/pylot-cli/cloudflare"
+test -f wrangler.json
+node check-public-recipe.mjs claude-pony
+export PYLOT_UPSTREAM="$prefix/bin/pylot"
+```
+
+The offline plan shows the public commit, lease and test command. It
+should say `"verified":false` until you run the check in a real checkout.
+The package includes `cloudflare-public.json` as an example. Deploying the
+default Worker does not automatically enable OpenSEO. After setup, check
+a ready, unmodified Claude Pony box with
+`node check-public-recipe.mjs claude-pony --box "$id"` before delegating.
+Use a trusted project for direct login. The guest can use the login itself.
+
+Continue at the deployment command in [Cloudflare setup](../handbook/cloudflare.md#setup).
+Keep secrets out of chat. After importing the binding, verify
+`pylot devbox --provider cloudflare recipes`. Use the public Pony recipe
+to check lifecycle before enabling model access. An invited teammate with
+an existing operator profile should skip deployment and secret import,
+run `node install.mjs` without an origin and verify the same recipe listing.
+A fresh teammate without an approved profile needs owner provisioning.
+Do not replace a shared Worker's operator secret with a newly generated one.
+
+If installation stops, rerun the same command with the original origin.
+The bundled installer publishes the profile and binding together. A
+`.pending-` directory left after interruption may contain an unused secret.
+Keep it private. If the active directory contains only one file, recover
+the matching pair from the owner before retrying. A different origin needs
+a separate profile. Package CI times cold npm installation, configuration
+against a placeholder URL and repeat setup in a clean home. These timings
+exclude cloud provisioning, user approvals and the first model turn.
 
 The procedure below preserves the first AWS release acceptance contract.
 

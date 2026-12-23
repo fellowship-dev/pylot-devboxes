@@ -2,71 +2,169 @@
 type: guide
 title: "Installing pylot-devboxes (for coding agents)"
 sources:
-  - resource: repo://packages/providers/cloudflare/install.mjs
-  - resource: repo://scripts/pack-check.mjs
-  - resource: repo://packages/providers/cloudflare/check-recipe.mjs
-  - resource: repo://recipes/cloudflare-public.json
+  - resource: repo://packages/cli/src/trial.ts
+  - resource: repo://packages/cli/src/doctor.ts
+  - resource: repo://packages/cli/src/app.ts
+  - resource: repo://packages/cli/src/init.ts
+  - resource: repo://.github/workflows/ci.yml
+  - resource: repo://.github/workflows/publish.yml
 ---
 # Installing pylot-devboxes (for coding agents)
 
-## Choose a provider
+This page is for an AI coding agent (Claude Code, Codex or similar) that a
+person asked to install Pylot, starting with nothing: no cloud account set
+up, no clone of this repository and no contact with a maintainer. A person
+can follow it too.
 
-For AWS Lambda MicroVMs, use the procedure below. For Cloudflare, follow
-[the source installation](cloudflare.md#setup). Stop before deployment until
-the owner confirms the account and approves paid Containers. If you already
-have a verified release candidate, you can skip the build as described below.
+Work from the top. The first two commands need Node.js 22 or newer and
+nothing else. Everything after them needs the person.
 
-### Cloudflare from a staged package
+| Stage | Needs | Changes |
+|---|---|---|
+| [Replay a task](#replay-a-task-without-an-account) | Node.js 22 or newer | nothing |
+| [Check this machine](#check-this-machine) | the same | nothing |
+| [Ask the person first](#ask-the-person-first) | the person's answers | nothing |
+| [Choose where the work runs](#choose-where-the-work-runs) | their cloud account and approval | cloud resources, a stored model login, cost |
 
-For a new owner, confirm Node.js 22+, npm, Wrangler 4.172.1+, a Cloudflare
-account with Containers enabled, and approval for the target account and
-usage charges before deployment. Get the candidate tarball and its trusted
-SHA-256 digest from the maintainer. On Linux, from the download directory
-with `archive` set to the tarball filename and `digest` to the expected hash,
-run the following in a fresh shell. On macOS substitute `shasum -a 256 -c -`
-for `sha256sum -c -`.
+Maintainers checking a candidate before it is published use
+[the staged candidate procedure](../maintainers/releasing.md#install-a-staged-cloudflare-candidate)
+instead.
+
+## Use the GitHub release
+
+The installable release is the `pylot-cli-2.10.0.tgz` asset of the
+`v2.10.0` GitHub release. Every command on this page and on the provider
+pages uses that download. The npm release of `pylot-cli@2.9.0` lacks the
+Cloudflare companion, so do not run `npm install -g pylot-cli` or
+`npx pylot-cli`.
+
+## Replay a task without an account
+
+Run this in any directory.
 
 ```sh
-set -e
-printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
-prefix="$HOME/.local/share/pylot-candidate"
-npm install --global --prefix "$prefix" "./$archive"
-export PATH="$HOME/.local/bin:$prefix/bin:$PATH"
-cd "$prefix/lib/node_modules/pylot-cli/cloudflare"
-test -f wrangler.json
-node check-public-recipe.mjs claude-pony
-export PYLOT_UPSTREAM="$prefix/bin/pylot"
+node -v     # needs v22 or newer
+npx --yes https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz try
 ```
 
-The offline plan shows the public commit, lease and test command. It
-should say `"verified":false` until you run the check in a real checkout.
-The package includes `cloudflare-public.json` as an example. Deploying the
-default Worker does not automatically enable OpenSEO. After setup, check
-a ready, unmodified Claude Pony box with
-`node check-public-recipe.mjs claude-pony --box "$id"` before delegating.
-Use a trusted project for direct login. The guest can use the login itself.
+The command replays a patch an agent made to a public repository and checks
+the result before and after the change. There is no login, global install
+or model call, and no file in the current directory changes. Success is
+exit code 0 and output that begins like this.
 
-Continue at the deployment command in [Cloudflare setup](cloudflare.md#setup).
-Keep secrets out of chat. After importing the binding, verify
-`pylot devbox --provider cloudflare recipes`. Use the public Pony recipe
-to check lifecycle before enabling model access. An invited teammate with
-an existing operator profile should skip deployment and secret import,
-run `node install.mjs` without an origin and verify the same recipe listing.
-A fresh teammate without an approved profile needs owner provisioning.
-Do not replace a shared Worker's operator secret with a newly generated one.
+```text
+Local replay of a real OpenSEO edit. No cloud or model calls.
 
-If installation stops, rerun the same command with the original origin.
-The bundled installer publishes the profile and binding together. A
-`.pending-` directory left after interruption may contain an unused secret.
-Keep it private. If the active directory contains only one file, recover
-the matching pair from the owner before retrying. A different origin needs
-a separate profile. Package CI times cold npm installation, configuration
-against a placeholder URL and repeat setup in a clean home. These timings
-exclude cloud provisioning, user approvals and the first model turn.
+Task: Fix the report label for seo-url-api.
+Before: SEO url api (incorrect)
+After:  SEO URL API (passed)
+```
+
+The patch follows, then `Your checkout is unchanged.` Add `--json` to get
+the result and the patch as JSON.
+
+The replay ends with `Check your setup for live tasks:` and a shorter
+`npx --yes pylot-cli@2.10.0 doctor`. That short command requires the npm
+release. Run the next command instead.
+
+## Check this machine
+
+```sh
+npx --yes https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz doctor
+```
+
+The check runs locally. It contacts no provider and tests no credentials.
+It exits 0 when Node.js is 22 or newer and 1 otherwise. The first two
+lines of a pass look like this, with your Node.js version.
+
+```text
+Local checks only. Accounts and credentials have not been verified.
+Replay: ready (Node v22.12.0)
+```
+
+The remaining lines report npm, the AWS settings and CLI, the Cloudflare
+profile and deployment tools, the experimental providers, and a `Next:`
+action. On a machine with no Pylot setup, `absent` and `missing` are the
+expected values: the provider route adds those pieces. Add `--json` for
+the same checks as JSON. Show the person the output before going on.
+
+## Verify the download before installing
+
+The two commands above install nothing permanent. Each provider route
+installs the same asset into its own prefix with `npm install`. The
+release publishes a `SHA256SUMS` file next to the tarball. To check the
+tarball before installing it, download both into an empty directory.
+
+```sh
+base=https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0
+curl -fsSLO "$base/pylot-cli-2.10.0.tgz"
+curl -fsSLO "$base/SHA256SUMS"
+sha256sum -c SHA256SUMS     # macOS: shasum -a 256 -c SHA256SUMS
+```
+
+Expect `pylot-cli-2.10.0.tgz: OK`. Then substitute the tarball's absolute
+path for the download URL in the provider's install step. After that step,
+`pylot --version` prints `2.10.0`.
+
+## Ask the person first
+
+Stop before each of these, say what will happen, in which account and at
+what cost, and wait for a yes. An earlier yes does not cover a later step.
+
+- **Provider, account, region and repositories.** Never guess what they
+  would choose.
+- **Creating cloud resources.** On Cloudflare, `wrangler deploy` creates a
+  Worker that uses paid Containers. On AWS, `pylot devbox init --deploy`
+  creates the stack, and its `--yes` approves IAM changes: pass it only
+  when the person tells you to
+  ([step 3](#3-deploy-the-stack-path-b-only)).
+- **Storing a model login.** A devbox that runs a model turn uses a Claude
+  or Codex login that the person creates in their own terminal and browser
+  and that setup stores in their cloud account. Tell them which login, where
+  it is stored and which devboxes can use it before the step that stores it:
+  step 3 of [Cloudflare setup](cloudflare.md#setup), or
+  [step 5](#5-harness-and-github-credentials-path-b-only-bootstrap-profile)
+  on AWS.
+- **Spending.** Starting a devbox costs money until it stops.
+  `try --live --yes` starts a paid Cloudflare task, and `--yes` is the
+  authorization for that one task: never add it on your own. Rates are in
+  [Cloudflare usage and costs](cloudflare.md#usage-and-costs) and in
+  [step 10](#10-first-devbox) for AWS.
+- **Replacing something that exists.** A stored credential (`--overwrite`),
+  an existing copy of a skill (`--force`) or the operator secret of a
+  Worker other people use.
+
+Keep secrets out of chat on every route. The
+[rules for the agent](#set-up-aws) say how a secret reaches a command
+without you reading it and what to do when a step fails.
+
+## Choose where the work runs
+
+Ask the person which route they want, then follow that one page.
+
+- **Cloudflare.** Follow
+  [First devbox on Cloudflare](cloudflare.md#first-devbox-on-cloudflare).
+  It lists the account, tools, limits and cost before the first deploy,
+  installs the release, then starts and stops one box. It needs no clone,
+  and no model login for the first box. Stop before deployment until the
+  owner confirms the account and approves paid Containers. Use a trusted
+  project for direct login. The guest can use the login itself. A teammate
+  joining a Worker that already exists skips deployment and uses the
+  second-machine instructions in [Cloudflare setup](cloudflare.md#setup).
+- **AWS.** Continue at [Set up AWS](#set-up-aws) below. It follows the
+  [AWS quickstart](aws-quickstart.md) step by step and marks where the
+  person must act. A fresh setup needs their AWS account and a GitHub App
+  or token.
+- **Sprites and local Microsandbox** are experiments. Use them only when
+  the person asks, from [provider support](../reference/providers.md).
+
+The MCP server and the registration steps under [Set up AWS](#set-up-aws)
+control AWS devboxes. On Cloudflare, operate through the CLI commands in
+[Use it](cloudflare.md#use-it).
 
 ## Set up AWS
 
-This guide is written for an AI coding agent (Claude Code, Codex or similar) that a person asked to set up pylot-devboxes. A person can follow it too. Work through the steps in order.
+These steps set up AWS Lambda MicroVM devboxes in the person's own account, or connect to a stack their team already deployed. Work through them in order.
 
 **Rules for the agent:**
 
@@ -101,7 +199,7 @@ export AWS_PROFILE=<profile> AWS_REGION=<region>
 
 Follow [Quickstart: install the CLI](aws-quickstart.md#2-install-the-cli). Release `2.9.0` includes the workload-secret and operator-handoff commands used below. Check [provider compatibility](../reference/providers.md#aws-package-and-source-builds) before upgrading an existing AWS installation.
 
-Verify `pylot secrets --help` and `pylot devbox init --help` include `list`, `set`, `--operator` and `--retire-bootstrap-key`. If `pylot` is not found, the npm global bin directory is not on `PATH`: check `npm prefix -g`.
+Verify `pylot secrets --help` and `pylot devbox init --help` include `list`, `set`, `--operator` and `--retire-bootstrap-key`. If `pylot` is not found, the install step's `$prefix/bin` is not on `PATH` in this shell: repeat its `export PATH` line.
 
 Path B: run the checklist once, from the directory where the person keeps recipes (`recipesDir`, default `./recipes`; an empty directory is fine). It changes nothing and lists what is missing, each with the command that fixes it:
 
