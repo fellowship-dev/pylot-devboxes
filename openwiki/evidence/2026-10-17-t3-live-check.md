@@ -4,7 +4,9 @@ title: "T3 live check: harness install sets, builds prune, metadata listing (pyl
 ---
 # T3 live check: harness install sets, builds prune, metadata listing (pylot-cli 2.3.0, pre-bump)
 
-- Date: 2026-10-17, about 11:53 to 12:06 local time (14:53 to 15:06 UTC)
+Dated record of a build labelled pylot-cli 2.3.0, taken before the version bump, on AWS Lambda MicroVMs, kept as observed. T3 names a build milestone of that time. For current behaviour see the [CLI reference](../reference/packages/cli.md) and [providers](../reference/providers.md).
+
+- Date: 2026-10-17, about 14:53 to 15:06 UTC
 - Host: an operator workstation
 - Code: worktree `pylot-devboxes-t3`, branch `feat/t3-1017` at `bb07d829994b368b289825d480ddbfe5ab9bf122` (U14 `2fdbe44`, U15/U16 `bb07d82`; version not bumped, the tarball still says 2.3.0)
 - CLI: `dist/pylot-cli-2.3.0.tgz` from `npm run pack:cli`, which passed all its checks. The sha256 is `5e5dedbd2bfe890164ff5c1603b3700acd2f8135aff179b1c02089c8e705ce6f`.
@@ -16,8 +18,8 @@ title: "T3 live check: harness install sets, builds prune, metadata listing (pyl
 
 | Box | Build | Region | Up | Terminated |
 |---|---|---|---|---|
-| `48b6d643-…` | example-web@6.0 (new, Claude-only), harness claude | us-east-2 | 12:01:27, ready in 47 s | 12:02:51 (`down` exit 0, status `terminated`) |
-| `ecb55596-…` | example-web@5.0 (legacy, no marker), harness codex | us-east-2 | 12:03:10, `up` exited 1 after 10.4 s | about 12:03:30 (`down` exit 0) |
+| `48b6d643-…` | example-web@6.0 (new, Claude-only), harness claude | us-east-2 | 15:01:27, ready in 47 s | 15:02:51 (`down` exit 0, status `terminated`) |
+| `ecb55596-…` | example-web@5.0 (legacy, no marker), harness codex | us-east-2 | 15:03:10, `up` exited 1 after 10.4 s | about 15:03:30 (`down` exit 0) |
 
 - Evidence: raw stdout and stderr for each command plus `timings.txt` are in `/tmp/devbox-check/t3live/`.
 
@@ -33,7 +35,7 @@ title: "T3 live check: harness install sets, builds prune, metadata listing (pyl
 
 ## L1. Claude-only image
 
-- `devbox build example-web --wait` (us-east-2) exited 0 in about 3 min 52 s (11:57:12 to 12:01:04) and produced **example-web@6.0**. stderr printed:
+- `devbox build example-web --wait` (us-east-2) exited 0 in about 3 min 52 s (14:57:12 to 15:01:04) and produced **example-web@6.0**. stderr printed:
   ```
   tier 2 GiB baseline (1 vCPU), 8 GB disk, ~$0.13/h (up to $0.50/h at full burst; us-east-1 list price, est.)
   harnesses: claude (codex not installed; up --harness codex will refuse this build)
@@ -119,7 +121,7 @@ Neither run passed `--yes`, so nothing was deleted.
 
 ## Recheck after review fixes (8b6849c)
 
-- Date: 2026-10-17, about 12:10 to 12:23 local time, on an operator workstation.
+- Date: 2026-10-17, about 15:10 to 15:23 UTC, on an operator workstation.
 - Code: `feat/t3-1017` at `8b6849c` (pylot-cli 2.4.0). `npm run pack:cli` exited 0 with all checks passed. `dist/pylot-cli-2.4.0.tgz` sha256 is `5d572a967e31c234300d5782cd5df27d47669f76b5c5fa7f668c3f3b509a1169`.
   - It was installed into a fresh prefix, `/tmp/devbox-check/t3-cli2`, and `pylot --version` printed `2.4.0`. The global `/usr/local/bin/pylot` (2.3.0) was used only for M1 and was not changed.
 - Config and recipes were the same as above: us-east-2 through `PYLOT_DEVBOXES_CONFIG=…/config-us-east-2.yaml`, and the default config for us-east-1 reads.
@@ -137,14 +139,14 @@ Neither run passed `--yes`, so nothing was deleted.
 
 ### M1. Mixed-version fast fail
 
-- `devbox build example-web --wait` (2.4.0, us-east-2) exited 0 in 3 min 52 s (12:18:31 to 12:22:23) and produced `example-web@7.0`. stderr printed `harnesses: claude (codex not installed; up --harness codex will refuse this build)`.
-- The global 2.3.0 CLI then ran `up example-web --harness codex --wait`. It exited **1** after **8.9 s** (12:22:30 to 12:22:39):
+- `devbox build example-web --wait` (2.4.0, us-east-2) exited 0 in 3 min 52 s (15:18:31 to 15:22:23) and produced `example-web@7.0`. stderr printed `harnesses: claude (codex not installed; up --harness codex will refuse this build)`.
+- The global 2.3.0 CLI then ran `up example-web --harness codex --wait`. It exited **1** after **8.9 s** (15:22:30 to 15:22:39):
   ```
   devbox 15e40800 booting from build example-web@7.0 (codex)
   devbox 15e40800: failed
   error: harness codex is not installed in this image; rebuild with harness.install including codex
   ```
-  It failed before the credentials phase; no `credentials` line appeared, unlike the 10.4 s failure in L3. `status` showed `harness codex`, `state ready`, `expires 1h59m`, and the same error. As in L3, the failed `up` leaves the VM alive, so it was taken `down` by hand at 12:22:49 (exit 0, `terminated 15e40800`). `status` afterwards showed `terminated`, reason `Success.`
+  It failed before the credentials phase; no `credentials` line appeared, unlike the 10.4 s failure in L3. `status` showed `harness codex`, `state ready`, `expires 1h59m`, and the same error. As in L3, the failed `up` leaves the VM alive, so it was taken `down` by hand at 15:22:49 (exit 0, `terminated 15e40800`). `status` afterwards showed `terminated`, reason `Success.`
 
 ### M2. Codex refused before boot
 

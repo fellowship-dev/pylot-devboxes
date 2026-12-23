@@ -4,6 +4,13 @@ okf_version: "0.2"
 
 # Files
 
+Dated records, not current documentation. Each page describes the version and
+deployment it names, as observed on its date, and is kept unchanged when the
+product moves on. Pages before December 2026 cover pylot-cli 2.1.0 to 2.8.0 on
+AWS and cite issues, plan ids and commits from before this repository was
+public. For current behaviour start at the [handbook](../handbook/index.md)
+and the [reference](../reference/index.md).
+
 - [T0 live check: wait contracts (pylot-cli 2.1.0)](2026-10-16-t0-live-check.md)
 - [T1 live check: exec, watch, --out, --json, runtime hardening, MCP (pylot-cli 2.1.0, pre-bump)](2026-10-17-t1-live-check.md)
 - [T2 live check: capacity and regions (pylot-cli 2.2.0, pre-bump)](2026-10-17-t2-live-check.md)
@@ -18,4 +25,5 @@ okf_version: "0.2"
 - [v2.7.1 release check: Git LFS through the credential proxy (#41)](2026-10-24-v2.7.1-git-lfs.md)
 - [v2.8.0 release candidate: operator telemetry (build and package check only)](2026-11-03-v2.8.0-candidate.md)
 - [v2.8.0 live telemetry acceptance](2026-11-03-v2.8.0-live-telemetry.md)
+- [Cloudflare devboxes stop about a minute after the last request](2026-12-21-cloudflare-idle-stop.md)
 - [Build plan](build-plan.md)

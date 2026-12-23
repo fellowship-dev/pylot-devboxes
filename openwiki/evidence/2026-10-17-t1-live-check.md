@@ -4,7 +4,9 @@ title: "T1 live check: exec, watch, --out, --json, runtime hardening, MCP (pylot
 ---
 # T1 live check: exec, watch, --out, --json, runtime hardening, MCP (pylot-cli 2.1.0, pre-bump)
 
-- Date: 2026-10-17, about 09:20 to 09:52 local time (12:20 to 12:52 UTC)
+Dated record of a build labelled pylot-cli 2.1.0, taken before the version bump, on AWS Lambda MicroVMs, kept as observed. T1 names a build milestone of that time. For current behaviour see the [CLI reference](../reference/packages/cli.md) and [providers](../reference/providers.md).
+
+- Date: 2026-10-17, about 12:20 to 12:52 UTC
 - Host: an operator workstation, Node v25.8.1, Claude Code 2.1.302
 - Code: worktree `pylot-devboxes-t1`, branch `feat/t1-1017` at `bbe291965ed84651909ab1940dc8482d1a6b774f` (the version is not bumped yet, so the tarball still says 2.1.0)
 - CLI: `dist/pylot-cli-2.1.0.tgz` from `npm run pack:cli`, which passed all its checks, including `pylot mcp` serving 13 tools. The sha256 is `07f4e3dc17e1425bd97ed34d7c5c326200e2f38ffd9ecdef8dc9d30bb4f301ee`.
@@ -265,7 +267,7 @@ POST …/v1/exec (no control header)                                  -> 403 ope
 
 ## Recheck after review fixes (94aefbe)
 
-- Date: 2026-10-17, 10:00 to 10:18 local time (13:00 to 13:18 UTC). Host: an operator workstation.
+- Date: 2026-10-17, 13:00 to 13:18 UTC. Host: an operator workstation.
 - Code: branch `feat/t1-1017` at `94aefbe` (fixes `996b46b`, `23c0925`, `94aefbe` on top of `bbe2919`).
 - CLI: `npm run pack:cli` passed all checks, including `pylot mcp` serving 13 tools. `dist/pylot-cli-2.1.0.tgz` has sha256 `39411ddcc2a4a0fc4c0310ca198f3561bb1d036738ffb03997aee99ad0726bec`. It was installed into a fresh prefix, `/tmp/devbox-check/t1-cli2`, where `pylot --version` printed `2.1.0`. The global `/usr/local/bin/pylot` was not touched.
 - Provider: us-east-2 only (`PYLOT_DEVBOXES_CONFIG=~/.config/pylot-devboxes/config-us-east-2.yaml`, not edited). Recipes came from a private operator recipes directory through `PYLOT_DEVBOXES_RECIPES`.

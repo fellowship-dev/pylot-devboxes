@@ -7,7 +7,18 @@ sources:
 ---
 # Cloudflare devboxes stop about a minute after the last request
 
-Status: **open**, top priority as of December 21, 2026.
+Status: **fix in the source, not re-measured**, as of December 23, 2026.
+The Worker source at tag v2.10.0 reapplies the remaining lease when Cloudflare
+recreates the Durable Object around a running container (the `PonyDevbox`
+constructor in [`worker.mjs`](../../packages/providers/cloudflare/worker.mjs)).
+A unit test in
+[`lifetime.test.mjs`](../../packages/providers/cloudflare/lifetime.test.mjs)
+covers it with a mocked container. The acceptance run at the end of this page
+has not been repeated against a deployed Worker, and no measurement with this
+code is published. This page does not record which Worker version the reports
+below ran on, so treat an early stop as possible until that run exists.
+
+Status recorded on December 21, 2026: **open**, top priority.
 A ten-minute unattended writer reproduced early termination on a 35-minute
 lease. The readback bounds the failure time. The shorter estimates below
 come from agent reports.
@@ -40,6 +51,9 @@ recipe's `idleSuspendSeconds` and keeps memory and disk.
   something other than what the code assumes; or the registry lease from
   `claim(..., leaseSeconds)` (the handbook states 12-minute leases) ending the
   box early.
+- Added December 23, 2026: the constructor change named in the status
+  addresses the first of these causes. Whether that cause produced the
+  reports above is not established.
 
 ## Acceptance for a fix
 

@@ -4,7 +4,7 @@ title: "ADR 0005: Egress gateway and secret placeholders"
 ---
 # ADR 0005: Egress gateway and secret placeholders
 
-Status: v1.5 (in-VM credential proxy) implemented 2026-10-12; the MITM egress gateway below remains deferred to v2
+Status: v1.5 (in-VM credential proxy) implemented 2026-10-12; the MITM egress gateway below remains deferred to v2; superseded in part by the 2026-10-17 amendment to [ADR 0003](0003-broker-trust-model.md#amendment-2026-10-17-signed-access-mode): the statements below that LLM credentials stay outside the VM describe the deferred proxy mode. In the shipped direct mode the model credential is inside the VM; see [what enters the VM](0003-broker-trust-model.md#what-enters-the-vm). The egress gateway is not built. Note added 2026-12-23; the record below is unchanged.
 
 ## Rollout
 1. **v1: env vars.** The broker returns recipe secrets as environment variables at boot. LLM credentials already stay outside the VM (LLM proxy). Git tokens came from the credential helper.
