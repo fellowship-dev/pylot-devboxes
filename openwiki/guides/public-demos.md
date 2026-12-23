@@ -25,17 +25,22 @@ with the same commands.
 
 ## Before allocating anything
 
-Use Bash from this source checkout with Node 24. Inspect the plan offline.
+This walkthrough reads its prompts and checker from a clone of this
+repository. The installed package does not carry `recipes/demos`. Clone the
+release tag and run every block below from the clone's root, in Bash with
+Node 24. Inspect the plan offline.
 A plan says `verified: false` until a checkout passes its checks.
 
 ```bash
+git clone --branch v2.10.0 https://github.com/fellowship-dev/pylot-devboxes &&
+cd pylot-devboxes &&
 node scripts/check-public-recipe.mjs openseo-maintenance
 ```
 
 For live runs use a [matching Worker and companion](../handbook/cloudflare.md#setup).
 The npm 2.9.0 release lacks the companion. Configure the selected entries
 from [the recipe file](../../recipes/cloudflare-public.json) in the Worker's
-`PYLOT_CONFIG`, preserving any existing entries. Use an account approved
+`PYLOT_CONFIG` with [these commands](../handbook/cloudflare.md#set-the-recipe-map-and-usage-account), preserving any existing entries. Use an account approved
 for paid Containers. The Claude examples use a dedicated direct login
 available to the guest. Review the pinned code and use trusted workloads.
 OpenSEO's coding recipe requires [durable usage accounting](../handbook/cloudflare.md#export-model-turns-from-a-source-build).

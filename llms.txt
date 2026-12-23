@@ -5,6 +5,6 @@
 - [OpenWiki index](https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes/main/openwiki/index.md)
 - [Agent installation](https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes/main/openwiki/handbook/agent-install.md)
 - [AWS setup](https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes/main/openwiki/handbook/aws-quickstart.md)
-- [Cloudflare setup](https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes/main/openwiki/handbook/cloudflare.md)
+- [Cloudflare setup](https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes/main/openwiki/handbook/cloudflare.md): start at "First devbox on Cloudflare" for the account, tools, limits and cost, then deploy, start one box and stop it. No clone is needed.
 - [Provider and release compatibility](https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes/main/openwiki/reference/providers.md)
 - [CLI reference](https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes/main/openwiki/reference/packages/cli.md)

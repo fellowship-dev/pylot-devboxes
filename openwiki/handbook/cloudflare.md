@@ -32,6 +32,65 @@ releases its slot and its runtime and broker tokens.
 
 See [detached guest turns, safe submission retries, cancellation and experimental Codex custody](cloudflare-codex.md) for the source companion.
 
+## First devbox on Cloudflare
+
+This is the shortest route from an empty account to one devbox started and
+stopped. Each step links to the section that explains it.
+
+Check these before you deploy anything.
+
+- **Account.** A Cloudflare account on the Workers Paid plan with Containers,
+  and approval to spend on it. [Usage and costs](#usage-and-costs) gives the
+  plan fee, the included allowances and the rates after them.
+- **Tools.** Bash, Node.js 24, npm, Docker and Wrangler 4.172.1 or newer on
+  the machine you operate from.
+- **No clone.** The release package installed in step 1 carries the Worker,
+  the installer and the public recipe file. Only the
+  [manual walkthrough](../guides/public-demos.md#before-allocating-anything)
+  needs a clone of this repository.
+- **No model login for the first box.** The `runtime-probe` recipe below
+  runs commands only. A Claude login is needed from step 5 on.
+- **Limits.** A default box is one standard-1 Container with a 12-minute
+  lease. The lease starts when the box is allocated, nothing extends it, and
+  the Worker stops the box when it ends. One full lease uses 0.8 of the
+  plan's 25 included GiB-hours of memory. The Worker runs at most four boxes
+  at once.
+
+1. Install the CLI with [Setup](#setup) step 1. Keep that shell open in the
+   package's `cloudflare` directory. The Wrangler commands below read the
+   Worker name from the `wrangler.json` there.
+2. Deploy the Worker, install the selector and import the operator token
+   with the three commands in [Setup](#setup) step 2. The installer
+   generates the operator token. You do not create one by hand.
+3. Open a fresh shell, or run `rehash`, and list the recipes the Worker
+   serves.
+
+   ```sh
+   pylot devbox --provider cloudflare recipes
+   ```
+
+   A new Worker lists `pony`, `claude-pony` and `runtime-probe`.
+4. Start a box, check it and stop it.
+
+   ```sh
+   id=$(pylot devbox --provider cloudflare up runtime-probe --wait)
+   pylot devbox --provider cloudflare status "$id"
+   pylot devbox --provider cloudflare down "$id"
+   pylot devbox --provider cloudflare status "$id" --json
+   ```
+
+   `up --wait` prints the box ID once the box is ready. It stops waiting
+   after three minutes, and a box that started keeps running until `down`
+   or the end of its lease. `status` prints the recipe, the state and when
+   the lease ends. `down` prints the ID followed by `terminated`. The last
+   command should show `"state": "terminated"`. If the wait fails, take the
+   ID from the `Starting` line that `up` printed first and use it with
+   `status` and `down`.
+5. For a model turn, store the Claude token with [Setup](#setup) step 3 and
+   continue at [Use it](#use-it) with `claude-pony`.
+6. For the OpenSEO example and `try --live`,
+   [set the recipe map and usage account](#set-the-recipe-map-and-usage-account).
+
 ## Setup
 
 Use Node.js 24, npm, Docker and Wrangler 4.172.1 or newer for this setup.
@@ -93,7 +152,8 @@ The npm release of `pylot-cli@2.9.0` lacks the Cloudflare companion.
    machine reads it.
 3. For Claude Code, authorize `claude setup-token` through Anthropic and
    put the resulting token in Worker Settings as a **Secret** named
-   `CLAUDE_DEVBOX_OAUTH`. Every direct `claude` recipe uses
+   `CLAUDE_DEVBOX_OAUTH`, or run `wrangler secret put CLAUDE_DEVBOX_OAUTH`
+   and paste it at the prompt. Every direct `claude` recipe uses
    this single binding. The Worker removes pasted line wraps and checks
    the token format before it starts a Claude devbox.
 
@@ -199,7 +259,8 @@ Run the same login and font checks on a deployed recipe before adopting it.
 ## Recipes and credentials
 
 The Worker uses the defaults in [recipes.mjs](../../packages/providers/cloudflare/recipes.mjs). Set a JSON variable
-named `PYLOT_CONFIG` on the Worker to override them. Declare the whole recipe
+named `PYLOT_CONFIG` on the Worker to override them, as shown in
+[Set the recipe map and usage account](#set-the-recipe-map-and-usage-account). Declare the whole recipe
 map. Pin public GitHub repositories to a full commit SHA. The demo builds a
 Pony checkout using its self-host script. A runtime recipe uses the pinned
 Pylot and Claude Code releases. The client reads the recipe list from the
@@ -223,6 +284,53 @@ a separate deployment for separate owner or client trust boundaries.
 
 Workspaces are ephemeral. The AWS provider guide covers image builds and
 checkpoint recovery.
+
+### Set the recipe map and usage account
+
+Pylot has no command that sets `PYLOT_CONFIG` or `PYLOT_USAGE_ACCOUNT`, and
+the packaged `wrangler.json` declares neither. The Worker reads two bindings
+by those names, and you set them with Wrangler.
+
+| Binding | Value the Worker accepts |
+| --- | --- |
+| `PYLOT_CONFIG` | JSON text, or a JSON object, with a `recipes` map of 1 to 100 entries and optional `maxConcurrent` (1 to 16), `leaseSeconds` and `templates` |
+| `PYLOT_USAGE_ACCOUNT` | One label of up to 160 letters, digits and `_ . : @ + -`, starting with a letter, digit or underscore |
+
+Store both as Worker secrets, the binding type this page already uses for
+the operator token. A secret stays on the Worker across later
+`wrangler deploy` runs. Run these in the package's `cloudflare` directory
+from [Setup](#setup) step 1, with `CLOUDFLARE_ACCOUNT_ID` set as before.
+The first command loads the [public recipe file](../../recipes/cloudflare-public.json),
+which the package ships beside the Worker.
+
+```sh
+wrangler secret put PYLOT_CONFIG < cloudflare-public.json
+printf %s preview | wrangler secret put PYLOT_USAGE_ACCOUNT
+```
+
+`PYLOT_CONFIG` replaces the whole default map. After the first command the
+Worker serves the four public recipes, runs two boxes at once, and no
+longer lists `pony` or `runtime-probe`. To keep other recipes, merge the
+entries you want into your own JSON file and load that file instead.
+
+Choose the account label once. After the first Claude prompt records usage,
+a missing or changed label blocks new prompts, as described under
+[Export model turns from a source build](#export-model-turns-from-a-source-build).
+
+Check the result from the operator machine.
+
+```sh
+pylot devbox --provider cloudflare recipes
+id=$(pylot devbox --provider cloudflare up claude-openseo --wait)
+pylot devbox --provider cloudflare down "$id"
+```
+
+`recipes` should list `claude-openseo`. `up` answers
+`Model budgets require durable usage` when the account label is missing or
+malformed, and names `CLAUDE_DEVBOX_OAUTH` when the Claude token from
+[Setup](#setup) step 3 is absent. A `PYLOT_CONFIG` the Worker cannot parse
+makes `recipes` and `up` fail. Load a corrected file to recover. The check
+starts a billable box and sends no model turn.
 
 ### Scoped Claude inference (source experiment)
 
@@ -324,7 +432,8 @@ name unchanged.
 This requires the matching source Worker and companion, including
 `usage.mjs`. The older 0.4.0 archive predates the export. The operator
 enables accounting with a stable, non-secret Worker variable
-`PYLOT_USAGE_ACCOUNT` such as `preview`. Use a separate registry for each
+`PYLOT_USAGE_ACCOUNT` such as `preview`, set with the
+[command above](#set-the-recipe-map-and-usage-account). Use a separate registry for each
 account. Preserve that variable on every Wrangler deployment. Once the
 registry has activated, a missing, invalid or changed alias blocks new
 Claude prompts before they reach the Container. Restore the original
@@ -502,7 +611,7 @@ export for model turns. Synthetic walks have no model charges recorded.
 
 ## Two public repository checks
 
-From the repository root, preview a recipe without starting a container. See the [public demos](../guides/public-demos.md) for tasks, checks and teardown.
+From the root of a [clone of this repository](../guides/public-demos.md#before-allocating-anything), preview a recipe without starting a container. See the [public demos](../guides/public-demos.md) for tasks, checks and teardown.
 
 ```sh
 node scripts/check-public-recipe.mjs claude-pony
