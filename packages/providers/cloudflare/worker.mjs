@@ -74,6 +74,8 @@ const TURN = /^\/v1\/turns\/[a-z0-9_-]+(?:\/(?:events|abort))?$/i;
 const token = () => Array.from(crypto.getRandomValues(new Uint8Array(32)), (octet) => octet.toString(16).padStart(2, "0")).join("");
 const json = (body, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 const missing = () => new Response(null, { status: 404 });
+// Why a box stopped. Rows stopped by an earlier Worker have no reason.
+const END_REASONS = ["operator_stop", "lease_expired", "container_exited", "start_failed"];
 
 function claudeCredential(env) {
   // Terminal selection can insert display line wraps when copying a setup token.
@@ -286,24 +288,34 @@ export class DevboxRegistry extends DurableObject {
     return this.ctx.storage.transaction(async txn => {
       const rows = await txn.get("boxes") ?? [];
       const row = rows.find(item => item.id === id);
-      if (!row?.buildId || row.stoppedAt || row.readyAt || row.failedAt) return;
+      if (!row || row.stoppedAt || row.readyAt || row.failedAt) return;
       row[state === "ready" ? "readyAt" : "failedAt"] = new Date().toISOString();
       await txn.put("boxes", rows);
     });
   }
 
-  async stop(id) {
+  // The first stop sets the time and the reason. Later stops change neither.
+  async stop(id, reason) {
     return this.ctx.storage.transaction(async (txn) => {
       const rows = (await txn.get("boxes")) ?? [];
       const row = rows.find((item) => item.id === id);
       if (row && !row.stoppedAt) {
         row.stoppedAt = new Date().toISOString();
+        if (END_REASONS.includes(reason)) row.endReason = reason;
         await txn.put("boxes", rows);
       }
     });
   }
 
   async list() { return (await this.ctx.storage.get("boxes")) ?? []; }
+}
+
+// The registry row holds the observed times and the end reason. The record a
+// box keeps from its start has none of them.
+function withLifecycle(box, rows) {
+  const row = rows.find((item) => item.id === box.id) ?? {};
+  return { ...box, ...Object.fromEntries(["readyAt", "failedAt", "stoppedAt", "endReason"]
+    .filter((key) => row[key] !== undefined).map((key) => [key, row[key]])) };
 }
 
 function withRemainingLease(box) {
@@ -410,8 +422,11 @@ export class PonyDevbox extends DurableObject {
         });
         await box.setInactivityTimeout(Math.max(1, Date.parse(record.expiresAt) - Date.now()));
       } catch {
-        if (record.buildId) await inventory(this.env).observed(record.id, "failed");
-        await this.stopInstance();
+        try {
+          await inventory(this.env).observed(record.id, "failed");
+        } finally {
+          await this.stopInstance("start_failed");
+        }
         return { running: false, ...record };
       }
       return { running: box.running, ...record };
@@ -424,7 +439,7 @@ export class PonyDevbox extends DurableObject {
     const { recipe, access, record } = data;
     const result = { ...record, ...recipeView(recipe) };
     if (!this.ctx.container.running) {
-      await this.stop();
+      await this.stop("container_exited");
       return { ...result, state: "terminated" };
     }
     if (Date.now() >= Date.parse(record.expiresAt)) return { ...result, state: "terminating" };
@@ -443,7 +458,7 @@ export class PonyDevbox extends DurableObject {
         if (access && typeof body.phase === "string") {
           runtimePhase = body.phase;
           if (body.phase === "failed") {
-            if (record.buildId) await inventory(this.env).observed(record.id, "failed");
+            if (!row.readyAt && !row.failedAt) await inventory(this.env).observed(record.id, "failed");
             return { ...result, state: "failed", runtimePhase, failure: body.failure?.stage };
           }
           if (body.phase === "ready" && body.app === "verified" && body.devboxId === record.id) state = "ready";
@@ -452,7 +467,7 @@ export class PonyDevbox extends DurableObject {
     } catch {
       // The instance may still be installing its pinned dependencies.
     }
-    if (record.buildId && state === "ready" && !row.readyAt) await inventory(this.env).observed(record.id, state);
+    if (state === "ready" && !row.readyAt && !row.failedAt) await inventory(this.env).observed(record.id, state);
     return { ...result, state, ...(runtimePhase ? { runtimePhase } : {}) };
   }
 
@@ -630,27 +645,42 @@ export class PonyDevbox extends DurableObject {
     });
   }
 
-  async stopInstance() {
+  // The first cause is kept once the container is gone, so a repeated stop
+  // or a later alarm reports it too. A box stopped by an earlier Worker keeps none. A container that is
+  // already gone was not ended by this call: it exited by itself, or the
+  // lease ended it.
+  async endCause(reason) {
+    const first = await this.ctx.storage.get("endReason");
+    const data = await this.ctx.storage.get("record");
+    if (first || !reason || !data || await this.ctx.storage.get("stopped")) return first;
+    const cause = this.ctx.container.running || reason === "start_failed" ? reason
+      : Date.now() >= Date.parse(data.record.expiresAt) ? "lease_expired" : "container_exited";
+    return cause;
+  }
+
+  async stopInstance(reason) {
+    const cause = await this.endCause(reason);
     if (this.ctx.container.running) await this.ctx.container.destroy("Pylot devbox stopped");
+    if (cause) await this.ctx.storage.put("endReason", cause);
     await this.ctx.storage.put("stopped", true);
     await this.ctx.storage.delete("githubToken");
     const data = await this.ctx.storage.get("record");
     if (data) {
       await this.ctx.storage.put("record", { record: data.record, recipe: data.recipe });
-      await inventory(this.env).stop(data.record.id);
+      await inventory(this.env).stop(data.record.id, cause);
       if (agentProfile(data.recipe.profile)) await inventory(this.env).usage("stop", data.record.id);
     }
   }
 
-  async stop() {
+  async stop(reason) {
     return this.ctx.blockConcurrencyWhile(async () => {
-      await this.stopInstance();
+      await this.stopInstance(reason);
       await this.ctx.storage.deleteAlarm();
       return !this.ctx.container.running;
     });
   }
 
-  async alarm() { await this.stop(); }
+  async alarm() { await this.stop("lease_expired"); }
 }
 
 export default {
@@ -719,13 +749,16 @@ export default {
         if (wanted) {
           const row = rows.find((candidate) => candidate.id === wanted);
           if (!row) return missing();
-          return json({ devbox: withRemainingLease(await env.PONY.getByName(row.id).status(row)) });
+          const box = await env.PONY.getByName(row.id).status(row);
+          // The observation may have just recorded a time or the end.
+          return json({ devbox: withRemainingLease(withLifecycle(box, row.stoppedAt ? rows : await registry.list())) });
         }
         const included = rows.filter((row) => !row.stoppedAt || url.searchParams.get("all") === "1");
         const boxes = await Promise.all(included.map((row) => row.stoppedAt
           ? { ...row, state: "terminated" }
           : env.PONY.getByName(row.id).status(row)));
-        return json({ devboxes: boxes.map(withRemainingLease) });
+        const current = included.some((row) => !row.stoppedAt) ? await registry.list() : rows;
+        return json({ devboxes: boxes.map((box) => withRemainingLease(withLifecycle(box, current))) });
       }
       if (request.method !== "POST") return missing();
       const payload = await request.json().catch(() => null);
@@ -748,8 +781,8 @@ export default {
       }
       if (url.pathname === CONTROL + "down") {
         if (!(await registry.list()).some((row) => row.id === payload.id)) return missing();
-        const stopped = await stub.stop();
-        if (stopped) await registry.stop(payload.id);
+        const stopped = await stub.stop("operator_stop");
+        if (stopped) await registry.stop(payload.id, "operator_stop");
         return json({ id: payload.id, running: !stopped });
       }
       if (url.pathname !== CONTROL + "up") return missing();

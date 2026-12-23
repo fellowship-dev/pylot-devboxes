@@ -205,6 +205,18 @@ unambiguous prefixes work with `status`, `exec <id> -- <argv...>`, and
 verbs. Use `up pony --wait` and `forward <id> 8787` for the standalone app.
 Port 8080 forwarding exposes read-only runtime status.
 
+**Why a box ended.** `ls --all --json` and `status <id> --json` return
+`readyAt` or `failedAt` for the first time a status check saw the box ready
+or failed, on every recipe. A stopped box also has `stoppedAt` and
+`endReason`: `operator_stop` (`down`), `lease_expired`, `container_exited`
+(the container was found gone before the lease ended) or `start_failed` (the
+container could not be started). The first cause is kept. For
+`container_exited`, `stoppedAt` is when the exit was seen by `status`, `ls`
+or `down`, not when it happened; an exit nobody saw before the lease ended
+is recorded as `lease_expired`. Boxes stopped by an earlier Worker have no
+`endReason`. Without `--json`, a stopped box's line ends with
+`ended <reason>`.
+
 **Background work.** Set `leaseSeconds` on the recipe (120–3600 seconds).
 The lease starts at allocation and includes startup and idle time. The source
 Worker restores the remaining inactivity timeout when Cloudflare recreates
