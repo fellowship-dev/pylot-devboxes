@@ -42,7 +42,7 @@ The npm 2.9.0 release lacks the companion. Configure the selected entries
 from [the recipe file](../../recipes/cloudflare-public.json) in the Worker's
 `PYLOT_CONFIG` with [these commands](../handbook/cloudflare.md#set-the-recipe-map-and-usage-account), preserving any existing entries. Use an account approved
 for paid Containers. The Claude examples use a dedicated direct login
-available to the guest. Review the pinned code and use trusted workloads.
+that [the guest can use and read](../reference/credential-support.md#can-the-guest-use-the-model-login). Review the pinned code first.
 OpenSEO's coding recipe requires [durable usage accounting](../handbook/cloudflare.md#export-model-turns-from-a-source-build).
 It admits up to three prompts and checks a US$1 reported-cost threshold
 between turns. A single turn can overshoot. Infrastructure is separate.

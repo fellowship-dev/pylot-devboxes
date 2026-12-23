@@ -34,7 +34,7 @@ Below the break-even point Lambda is cheaper per month; above it E2B is. A team 
 | | pylot on Lambda MicroVMs | E2B |
 |---|---|---|
 | Where it runs | Your AWS account | E2B's cloud; bring-your-own-cloud by arrangement (Enterprise has a $3,000/month minimum) |
-| Credentials | Secrets live in your account; the broker mints short-lived session tokens and one-hour GitHub tokens that the agent cannot read. In the current release the model login is placed inside the VM ([ADR 0003](../decisions/0003-broker-trust-model.md)) | Whatever you pass into the sandbox |
+| Credentials | Secrets live in your account; the broker mints short-lived session tokens and one-hour GitHub tokens that the agent cannot read. The model login is delivered into the VM, where the agent can use and read it ([details](../reference/credential-support.md)) | Whatever you pass into the sandbox |
 | Longest single session | 8 hours; pylot checkpoints work and restores it into a fresh devbox, so work and the agent session continue ([ADR 0004](../decisions/0004-persistence.md)) | 24 hours continuous on Pro; pausing and resuming resets it |
 | Pause and resume | Native suspend keeps memory and disk, but the 8-hour cap counts suspended time; past it, pylot restores git work and the agent session into a fresh devbox (memory and uncommitted service state are lost) | Pause keeps memory and disk, paused sandboxes are kept indefinitely, and resuming resets the 24-hour runtime limit ([E2B persistence](https://e2b.dev/docs/sandbox/persistence)) |
 | CPU architecture | arm64 only | Not published |

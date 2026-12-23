@@ -52,7 +52,8 @@ results. Exit 0 means the local replay is available.
 `pylot try --live --yes` authorizes one paid task using the configured
 [Cloudflare operator](../../handbook/cloudflare.md#setup). Enable
 `claude-openseo` and [accounting](../../handbook/cloudflare.md#export-model-turns-from-a-source-build)
-first. This recipe uses a dedicated Claude login available to the guest.
+first. This recipe uses a dedicated Claude login that
+[the guest can use and read](../credential-support.md#can-the-guest-use-the-model-login).
 The command checks the pinned revision, runs the regression test before
 and after the agent turn and returns only the reviewed two-entry change
 and test. It rejects other edits. Allow up to five minutes plus teardown.
