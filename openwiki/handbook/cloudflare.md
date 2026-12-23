@@ -40,15 +40,16 @@ stopped. Each step links to the section that explains it.
 Check these before you deploy anything.
 
 - **Account.** A Cloudflare account on the Workers Paid plan with Containers,
-  and approval to spend on it. **The Workers Free plan does not work.** On a
-  free account (tested December 23, 2026, Wrangler 4.176.2) `wrangler deploy`
-  uploads the Worker and then stops with "its Durable Object-managed Container
-  application settings were not fully applied. Re-run the same `wrangler
-  deploy` command". Re-running does not help. `wrangler containers list`
-  gives the reason: "You do not have access to Cloudflare Containers.
-  Deploying containers requires the Workers Paid plan." Remove the uploaded
-  Worker with `wrangler delete`, or upgrade the plan and deploy again. [Usage and costs](#usage-and-costs) gives the
-  plan fee, the included allowances and the rates after them.
+  and approval to spend on it. [Usage and costs](#usage-and-costs) gives the
+  plan fee, the included allowances and the rates after them. **The Workers
+  Free plan does not work.** On a free account (tested December 23, 2026,
+  Wrangler 4.176.2) `wrangler deploy` uploads the Worker, then stops with
+  "… Container application settings were not fully applied. Re-run the same
+  `wrangler deploy` command …". The message suggests re-running, but the
+  cause is the plan: `wrangler containers list` answers "… Deploying
+  containers requires the Workers Paid plan." Upgrade the plan and deploy
+  again, or remove the uploaded Worker with
+  `wrangler delete --name pylot-cloudflare`.
 - **Tools.** Bash, Node.js 22 or newer, npm and Wrangler 4.172.1 or newer on
   the machine you operate from. The Worker configuration names no image to
   build, so Docker is needed only to build the source fixture image.

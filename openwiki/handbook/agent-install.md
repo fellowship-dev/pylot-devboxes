@@ -157,7 +157,7 @@ Ask the person which route they want, then follow that one page.
   [First devbox on Cloudflare](cloudflare.md#first-devbox-on-cloudflare).
   It lists the account, tools, limits and cost before the first deploy,
   installs the release, then starts and stops one box. It needs no clone,
-  and no model login for the first box. Stop before deployment until the
+  and no model login for the first box. It needs the Workers Paid plan: a Workers Free account cannot run a devbox. Stop before deployment until the
   owner confirms the account and approves paid Containers. A teammate
   joining a Worker that already exists skips deployment and uses the
   second-machine instructions in [Cloudflare setup](cloudflare.md#setup).
