@@ -20,7 +20,7 @@ command subset. Nothing under `pylot devbox` on this page reaches a
 Cloudflare devbox. `pylot devbox --provider cloudflare ...` is not an option
 of this CLI: the Cloudflare setup puts a launcher in front of it that hands
 those commands to `pylot-cloudflare`. `pylot try --live` is the one command
-here that uses the Cloudflare installation.
+here that starts a Cloudflare devbox.
 
 The installable package is `pylot-cli`; `@pylot-devboxes/cli` is its
 workspace name and is never published.

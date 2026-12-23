@@ -84,7 +84,7 @@ The routes are `RUNTIME_ROUTES` in `@pylot-devboxes/core`. Errors are JSON `{"er
 |---|---|
 | `GET status` | `RuntimeStatus`, always 200 |
 | `POST prompt` | `PromptRequest` → 202 `PromptResponse`. 409 until `ready` (or a diagnosable failure); 400 for an empty prompt or a `cwd` that is not a repo path |
-| `POST renewAuth` | Codex with native direct access only: queues a maintenance turn of kind `auth-renew` → 202 `PromptResponse`. 409 on another harness, while a turn or checkpoint runs, or before `ready` |
+| `POST renewAuth` | Codex with native direct access only: queues a maintenance turn of kind `auth-renew` → 202 `PromptResponse`. Needs `X-pylot-runtime-control` (403 without it) and an empty body (400 otherwise). 409 on another harness, while a turn or checkpoint runs, or before `ready` |
 | `GET turns` | `{turns: TurnSummary[]}` |
 | `GET turn(id)` | The full `Turn` with its events |
 | `GET events(id)` | SSE `TurnStream`: replays past events as `id: <index>` / `data: <HarnessEvent>`, streams live ones, honours `Last-Event-ID`, ends with `event: end` / `data: <TurnEnd>`. `: keep-alive` every 15 s |
