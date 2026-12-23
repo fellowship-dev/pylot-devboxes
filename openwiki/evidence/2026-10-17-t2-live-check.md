@@ -17,11 +17,11 @@ title: "T2 live check: capacity and regions (pylot-cli 2.2.0, pre-bump)"
 
 | Box | Recipe / build | Region | Up (`--wait`) | Terminated |
 |---|---|---|---|---|
-| A `b600f608-a631-40e5-ba1d-a0155a2b1b77` | example-docs@5.0 (2 GiB) | us-east-1 | 11:20:45, 66 s | 11:30:48 |
-| B `87af93ef-6333-479c-93da-eaa9387c7ae0` | example-worker@4.0 `--harness claude` (4 GiB) | us-east-1 | 11:20:45, 127 s | 11:35:23 |
-| C `c896f7e3-175e-4d89-bcfc-575d06483479` | example-site@10.0 (2 GiB) | us-east-1 | 11:23:58, 88 s | 11:30:48 |
-| D `4344874c-098a-4de4-9340-68b1b59aa283` | example-worker@4.0 `--harness claude` (4 GiB) | us-east-1 | 11:31:18, 123 s | 11:35:23 |
-| E `4125eb17-ea17-4551-96ea-a5f1ebc04988` | example-web@4.0 (2 GiB), picked by `--region auto` | us-east-2 | 11:33:21, 42 s | 11:35:23 |
+| A `b600f608-…` | example-docs@5.0 (2 GiB) | us-east-1 | 11:20:45, 66 s | 11:30:48 |
+| B `87af93ef-…` | example-worker@4.0 `--harness claude` (4 GiB) | us-east-1 | 11:20:45, 127 s | 11:35:23 |
+| C `c896f7e3-…` | example-site@10.0 (2 GiB) | us-east-1 | 11:23:58, 88 s | 11:30:48 |
+| D `4344874c-…` | example-worker@4.0 `--harness claude` (4 GiB) | us-east-1 | 11:31:18, 123 s | 11:35:23 |
+| E `4125eb17-…` | example-web@4.0 (2 GiB), picked by `--region auto` | us-east-2 | 11:33:21, 42 s | 11:35:23 |
 
 - Plan note: the recipe `example-worker` now defaults to Claude (changed in the operator's private recipes repo). Check 4 therefore passed `--harness codex` explicitly, and only while us-east-1 had no headroom, so a bug could not boot a box.
 - Plan note: two 4 GiB boxes (B and D) filled us-east-1 for the `auto` test. That kept the run within three live boxes at a time.
@@ -150,8 +150,8 @@ Six `down` commands were started at the same moment (11:35:23) with zsh `&` and 
 
 | Box | Recipe / build | Region | Up (`--wait`) | Terminated (metadata `terminatedAt`) |
 |---|---|---|---|---|
-| A `0532d6de-03c4-40d9-a84c-5c4ebc2a9d4a` | example-web@5.0 (new runtime) | us-east-2 | 11:46:35, 53 s | 14:48:21.033Z |
-| B `a1fbb031-55cc-4241-b30d-847950a2616a` | example-web@6.0, picked by `--region auto` | us-east-1 | 11:43:39, 63 s | 14:47:59.679Z |
+| A `0532d6de-…` | example-web@5.0 (new runtime) | us-east-2 | 11:46:35, 53 s | 14:48:21.033Z |
+| B `a1fbb031-…` | example-web@6.0, picked by `--region auto` | us-east-1 | 11:43:39, 63 s | 14:47:59.679Z |
 
 - Evidence: stdout and stderr for every command, plus `timings.txt`, are in `/tmp/devbox-check/t2r/`.
 
@@ -197,7 +197,7 @@ This used the broken copy of the config, with B (us-east-1) and A (us-east-2) bo
 
 - `down 0532d6de-…` (A, the full id, which exists only in us-east-2) exited **1** in 2 s:
   ```
-  error: region us-east-2 could not be read for devbox 0532d6de-03c4-40d9-a84c-5c4ebc2a9d4a: lambda-microvm get failed: NoSuchBucket: The specified bucket does not exist. Its state there is unknown and nothing was changed; retry, or name that region (--region us-east-2)
+  error: region us-east-2 could not be read for devbox 0532d6de-…: lambda-microvm get failed: NoSuchBucket: The specified bucket does not exist. Its state there is unknown and nothing was changed; retry, or name that region (--region us-east-2)
   ```
   It did not print "already gone", and it named us-east-2. A stayed `ready` (confirmed with the good config).
 - `down a1fbb031-…` (B, us-east-1) exited **0** in 4 s with `terminated a1fbb031`. `status` (good config) then reported `region us-east-1`, `state terminated` and `reason Success.`.

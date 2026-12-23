@@ -16,8 +16,8 @@ title: "T3 live check: harness install sets, builds prune, metadata listing (pyl
 
 | Box | Build | Region | Up | Terminated |
 |---|---|---|---|---|
-| `48b6d643-e7a8-4fc3-bb2e-0b67d788a567` | example-web@6.0 (new, Claude-only), harness claude | us-east-2 | 12:01:27, ready in 47 s | 12:02:51 (`down` exit 0, status `terminated`) |
-| `ecb55596-bd41-4b10-b85d-07da441fcf61` | example-web@5.0 (legacy, no marker), harness codex | us-east-2 | 12:03:10, `up` exited 1 after 10.4 s | about 12:03:30 (`down` exit 0) |
+| `48b6d643-…` | example-web@6.0 (new, Claude-only), harness claude | us-east-2 | 12:01:27, ready in 47 s | 12:02:51 (`down` exit 0, status `terminated`) |
+| `ecb55596-…` | example-web@5.0 (legacy, no marker), harness codex | us-east-2 | 12:03:10, `up` exited 1 after 10.4 s | about 12:03:30 (`down` exit 0) |
 
 - Evidence: raw stdout and stderr for each command plus `timings.txt` are in `/tmp/devbox-check/t3live/`.
 
@@ -123,7 +123,7 @@ Neither run passed `--yes`, so nothing was deleted.
 - Code: `feat/t3-1017` at `8b6849c` (pylot-cli 2.4.0). `npm run pack:cli` exited 0 with all checks passed. `dist/pylot-cli-2.4.0.tgz` sha256 is `5d572a967e31c234300d5782cd5df27d47669f76b5c5fa7f668c3f3b509a1169`.
   - It was installed into a fresh prefix, `/tmp/devbox-check/t3-cli2`, and `pylot --version` printed `2.4.0`. The global `/usr/local/bin/pylot` (2.3.0) was used only for M1 and was not changed.
 - Config and recipes were the same as above: us-east-2 through `PYLOT_DEVBOXES_CONFIG=…/config-us-east-2.yaml`, and the default config for us-east-1 reads.
-- Devboxes: one in total, `15e40800-d000-452e-b472-d7ca93cab152`. No prompts were sent.
+- Devboxes: one in total, `15e40800-…`. No prompts were sent.
 - New image: **example-web@7.0** in us-east-2, built by 2.4.0. It is Claude-only, and its `builds --json` marker is `harnesses: ["claude"]`.
 - Evidence: raw output is in `/tmp/devbox-check/t3live2/`.
 
