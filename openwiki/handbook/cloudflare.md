@@ -42,8 +42,9 @@ Check these before you deploy anything.
 - **Account.** A Cloudflare account on the Workers Paid plan with Containers,
   and approval to spend on it. [Usage and costs](#usage-and-costs) gives the
   plan fee, the included allowances and the rates after them.
-- **Tools.** Bash, Node.js 24, npm, Docker and Wrangler 4.172.1 or newer on
-  the machine you operate from.
+- **Tools.** Bash, Node.js 22 or newer, npm and Wrangler 4.172.1 or newer on
+  the machine you operate from. The Worker configuration names no image to
+  build, so Docker is needed only to build the source fixture image.
 - **No clone.** The release package installed in step 1 carries the Worker,
   the installer and the public recipe file. Only the
   [manual walkthrough](../guides/public-demos.md#before-allocating-anything)
@@ -96,7 +97,7 @@ Check these before you deploy anything.
 
 ## Setup
 
-Use Node.js 24, npm, Docker and Wrangler 4.172.1 or newer for this setup.
+Use Node.js 22 or newer, npm and Wrangler 4.172.1 or newer for this setup.
 `pylot-cli` 2.9.0 lacks the Cloudflare companion.
 
 1. Install the CLI for your user in Bash. Keep this shell open.
@@ -208,7 +209,7 @@ turn finishes. A shell that backgrounds a build and exits will lose that
 build even if the box is healthy. With the source companion, submit the
 foreground command as a tracked turn instead. Give it a timeout in whole
 seconds within the remaining lease. The CLI exits with a turn ID.
-Use a fresh runtime fixture with a 1200-second lease in this example.
+The default `runtime-probe` recipe in this example has a 720-second lease.
 Check that at least 650 seconds remain after setup.
 
 ```sh
@@ -225,9 +226,10 @@ An interrupted client can list `turns` before submitting more work. Use
 60 seconds. Neither mode extends the box lifetime.
 
 **Preview limitation.** Operators reported early stops without client traffic.
-Verify a ten-minute unattended job on your deployed version before relying on
-background work. See the
-[observations](../evidence/2026-12-21-cloudflare-idle-stop.md).
+One ten-minute unattended run on a 12-minute lease has since
+[passed](../evidence/2026-12-21-cloudflare-idle-stop.md); longer leases are
+untested. Verify your own job on your deployed version before relying on
+background work.
 
 ## Private app previews (source build)
 

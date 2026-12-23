@@ -4,7 +4,7 @@ title: "ADR 0003: Broker trust model"
 ---
 # ADR 0003: Broker trust model
 
-Status: accepted (2026-10-11); amended 2026-10-12 (token split, in-VM credential proxy, fine-grained token mode); amended 2026-10-17 (signed access mode, first-release direct profile; the pre-public tracker issue on proxy-session credential retrieval, resolved in v2.2.0); amended 2026-10-24 (Git LFS batch and lock-verify through the proxy); amended 2026-11-23 (operator handoff: no standing administrator)
+Status: accepted (2026-10-11); amended 2026-10-12 (token split, in-VM credential proxy, fine-grained token mode); amended 2026-10-17 (signed access mode, first-release direct profile; the pre-public tracker issue on proxy-session credential retrieval, resolved in v2.2.0); amended 2026-10-24 (Git LFS batch and lock-verify through the proxy); amended 2026-11-23 (operator handoff: no standing administrator); superseded in part for Codex: a direct Codex devbox receives the whole `auth.json`, refresh token included, so "Direct mode never hands out the refresh token" below no longer holds for Codex. For what holds today see [which credentials enter the VM](../reference/credential-support.md#which-credentials-enter-the-vm). Note added 2026-12-23; the record below is unchanged.
 
 ![Credentials and proxying](../../docs/diagrams/credentials.png)
 
