@@ -195,9 +195,9 @@ provider           lambda-microvm                                               
 
 This used the broken copy of the config, with B (us-east-1) and A (us-east-2) both live.
 
-- `down 0532d6de-…` (A, the full id, which exists only in us-east-2) exited **1** in 2 s:
+- `down 0532d6de-…` (A, given as the full id, which exists only in us-east-2) exited **1** in 2 s. Output, with the id abbreviated as `<full id>`:
   ```
-  error: region us-east-2 could not be read for devbox 0532d6de-…: lambda-microvm get failed: NoSuchBucket: The specified bucket does not exist. Its state there is unknown and nothing was changed; retry, or name that region (--region us-east-2)
+  error: region us-east-2 could not be read for devbox <full id>: lambda-microvm get failed: NoSuchBucket: The specified bucket does not exist. Its state there is unknown and nothing was changed; retry, or name that region (--region us-east-2)
   ```
   It did not print "already gone", and it named us-east-2. A stayed `ready` (confirmed with the good config).
 - `down a1fbb031-…` (B, us-east-1) exited **0** in 4 s with `terminated a1fbb031`. `status` (good config) then reported `region us-east-1`, `state terminated` and `reason Success.`.
