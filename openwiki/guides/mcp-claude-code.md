@@ -32,7 +32,7 @@ Restart Claude Code, then confirm with `claude mcp list` or `/mcp` in a session,
 
 ## Permissions
 
-`install` does not edit permission settings. Annotations on the tools are hints, so set approvals yourself, for example in `~/.claude/settings.json` (reads, `prompt` and `abort` run without asking; boot, exec, rerun, teardown, secret writes and recipe sync ask). Without such rules Claude Code applies its own permission mode to every tool, `abort` included. The example allows `abort` because stopping work is low risk: besides the running agent turn, it stops a queued turn, an operator exec or an auth-renew turn given by id.
+`install` does not edit permission settings. Annotations on the tools are hints, so set approvals yourself, for example in `~/.claude/settings.json` (reads, `prompt` and `abort` run without asking; boot, exec, rerun, teardown, secret writes and recipe sync ask). `install` writes no allow rules, so nothing from Pylot approves any tool, `abort` included: your Claude Code permission settings decide what runs without asking. The example allows `abort` because stopping work is low risk: besides the running agent turn, it stops a queued turn, an operator exec or an auth-renew turn given by id.
 
 ```json
 {

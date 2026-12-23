@@ -2,7 +2,7 @@
   "name": "pylot",
   "displayName": "pylot devboxes",
   "version": "2.10.0",
-  "description": "Agent skills for pylot-cli: operate self-hosted devboxes on AWS Lambda MicroVMs or Cloudflare Containers (pylot-cli) and write AWS devbox recipes (devbox-recipe).",
+  "description": "Agent skills for pylot-cli: operate self-hosted devboxes on AWS Lambda MicroVMs or the Cloudflare Containers preview (pylot-cli) and write AWS devbox recipes (devbox-recipe).",
   "author": {
     "name": "Fellowship",
     "url": "https://github.com/fellowship-dev"

@@ -4,7 +4,7 @@ title: "Drive devboxes from your coding agent (MCP)"
 ---
 # Drive devboxes from your coding agent (MCP)
 
-The MCP server drives the provider named in the CLI config file: AWS Lambda MicroVMs, or the experimental local Microsandbox. It has no Cloudflare provider and no tool reaches a Cloudflare box. Operate the Cloudflare preview through its [provider-specific CLI commands](../handbook/cloudflare.md#use-it), starting at [First devbox on Cloudflare](../handbook/cloudflare.md#first-devbox-on-cloudflare). On a machine with the Cloudflare launcher installed, `pylot mcp` and `pylot mcp install` pass through it to the CLI behind it, so everything on this page applies unchanged.
+The MCP server drives the provider named in the CLI config file or in `PYLOT_DEVBOXES_PROVIDER`: AWS Lambda MicroVMs, or the experimental local Microsandbox. It has no Cloudflare provider and no tool reaches a Cloudflare box. Operate the Cloudflare preview through its [provider-specific CLI commands](../handbook/cloudflare.md#use-it), starting at [First devbox on Cloudflare](../handbook/cloudflare.md#first-devbox-on-cloudflare). On a machine with the Cloudflare launcher installed, `pylot mcp` and `pylot mcp install` pass through it to the CLI behind it, so everything on this page applies unchanged.
 
 `pylot mcp` is a local stdio [MCP](https://modelcontextprotocol.io) server. Once your coding agent has it, the agent boots, prompts, waits on and tears down devboxes with tool calls instead of shell commands. It uses the same config file and AWS operator identity as the CLI, so set up the CLI first ([quickstart](../handbook/aws-quickstart.md)).
 
@@ -43,7 +43,7 @@ pylot mcp install codex --update --dry-run   # lists each field that changes, ol
 pylot mcp install codex --update             # or: claude-code
 ```
 
-`--update` replaces only the fields `install` manages (`command`, `args`, and for Codex the timeout, wait cap, `enabled` and approvals; for Claude Code `type`), keeps everything else in the entry (other `env` variables, tool filters, other tools' approvals), keeps a `--region` already registered unless you pass `--region` again, and uses the same backup and atomic replace. Details per client: [Codex](mcp-codex.md#update-an-existing-registration), [Claude Code](mcp-claude-code.md). `doctor` reports a registration that lacks a setting the current CLI writes, or that points into a versioned directory, as `stale`. The `executable` layer checks the registered Node only: a Node that is gone shows there as `missing`, while a CLI entry that is gone passes it and fails the `startup` layer as `exited-early`.
+`--update` replaces only the fields `install` manages (`command`, `args`, and for Codex the timeout, wait cap, `enabled` and approvals; for Claude Code `type`), keeps everything else in the entry (other `env` variables, tool filters, other tools' approvals), keeps a `--region` already registered unless you pass `--region` again, and uses the same backup and atomic replace. Details per client: [Codex](mcp-codex.md#update-an-existing-registration), [Claude Code](mcp-claude-code.md). `doctor` reports a Codex registration that lacks a setting the current CLI writes, or a registration that points into a versioned directory `--update` can replace with a stable path, as `stale`; a versioned path with no stable equivalent is `versioned-path`. The `executable` layer checks the registered Node only: a Node that is gone shows there as `missing`, while a CLI entry that is gone passes it and fails the `startup` layer as `exited-early`.
 
 What `install` does and does not do:
 
@@ -90,7 +90,7 @@ Doctor checks the registration, not the client's user interface. After restartin
 | `status`, `ls`, `logs` | One devbox's state and runtime status; all devboxes; recent runtime log lines. |
 | `exec` | Runs a diagnostic command beside the agent. Diagnostics only: it shares the agent's user. |
 | `rerun` | After a setup or readiness failure the agent repaired, reruns that stage in place (no rebuild); then `wait` on `"ready"`. |
-| `abort` | Stops the running turn, or the turn, operator exec or auth-renew turn given by id, and waits until it has stopped. The Codex registration runs it without asking. Claude Code asks unless you allow it: see [Permissions](mcp-claude-code.md#permissions). |
+| `abort` | Stops the running turn, or the turn, operator exec or auth-renew turn given by id, and waits until it has stopped. The Codex registration runs it without asking. `install` writes no approval for it in Claude Code: allow it yourself, see [Permissions](mcp-claude-code.md#permissions). |
 | `suspend`, `resume`, `persist` | Pause and wake a devbox; checkpoint its work to `devbox/<id>` and the session archive. Suspending does not abort a running turn: it finishes after `resume`. |
 | `down` | Terminates, checkpointing first when there is unsaved work. |
 | `wake_check` | Tests how this session learns that a turn ended. No devbox, no AWS. |
