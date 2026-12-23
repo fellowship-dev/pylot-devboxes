@@ -60,8 +60,8 @@ console.log(label);
 `;
 
 type Run = (args: string[], timeout: number, signal?: AbortSignal) => Promise<{ ok: boolean; stdout: string; stderr: string }>;
+const cli = fileURLToPath(new URL("../cloudflare/cli.mjs", import.meta.url));
 const companion: Run = (args, timeout, signal) => new Promise(resolve => {
-  const cli = fileURLToPath(new URL("../cloudflare/cli.mjs", import.meta.url));
   execFile(process.execPath, [cli, "devbox", ...args], { timeout, signal, maxBuffer: 2 ** 20 },
     (error, stdout, stderr) => resolve({ ok: !error, stdout: stdout.trim(), stderr }));
 });
@@ -110,7 +110,8 @@ export async function runLiveTrial(run: Run = companion) {
       if (uuid.test(boxId)) {
         const down = await run(["down", boxId], 45_000);
         if (!down.ok || down.stdout !== boxId + " terminated")
-          throw new Error("Live trial cleanup unconfirmed. Run pylot devbox --provider cloudflare down " + boxId);
+          throw new Error("Live trial cleanup unconfirmed. Run node " + JSON.stringify(cli) + " devbox down " + boxId +
+            " (or, with the Cloudflare launcher on PATH, pylot devbox --provider cloudflare down " + boxId + ")");
       }
     } finally {
       process.off("SIGINT", stop);

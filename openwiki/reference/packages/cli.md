@@ -54,9 +54,11 @@ first. This recipe uses a dedicated Claude login available to the guest.
 The command checks the pinned revision, runs the regression test before
 and after the agent turn and returns only the reviewed two-entry change
 and test. It rejects other edits. Allow up to five minutes plus teardown.
-An unconfirmed stop reports the box ID for cleanup and prints
-`pylot devbox --provider cloudflare down <id>`, which runs through the
-launcher the Cloudflare setup installs.
+An unconfirmed stop reports the box ID for cleanup and prints two forms
+of the stop command: `node <path to the bundled cloudflare/cli.mjs> devbox down <id>`,
+which works wherever the trial ran, and
+`pylot devbox --provider cloudflare down <id>`, which needs the launcher
+the Cloudflare setup installs on PATH.
 
 `pylot fit <profile> --require <features...> [--minutes n] [--json]`
 compares requirements with a declared reference profile offline: `lambda`,
