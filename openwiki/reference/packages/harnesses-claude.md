@@ -16,7 +16,7 @@ const harness = createClaudeHarness({ spawn }); // options: { spawn?, bin? }
 
 ## Command line
 
-Verified against Claude Code 2.1.285 (`--help`):
+Verified against Claude Code 2.1.285 (`--help`); Lambda images now pin 2.1.296 (`DEFAULT_CLAUDE_CODE_VERSION`):
 
 ```
 claude -p --output-format stream-json --verbose --dangerously-skip-permissions [--model M] [--resume SID] -- <prompt>
@@ -27,7 +27,7 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions [
 
 ## Native subscription access
 
-First release requires direct `claudeOauthToken` subscription authentication through `CLAUDE_CODE_OAUTH_TOKEN`. API-only input and proxy requests reject explicitly. Inherited provider credentials and endpoints are stripped. The CLI receives `DISABLE_TELEMETRY=1` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+First release requires direct `claudeOauthToken` subscription authentication through `CLAUDE_CODE_OAUTH_TOKEN`. API-only input rejects explicitly. A proxy request is accepted only as a scoped inference grant: `PYLOT_INFERENCE_MODEL` set, a token and an `https://` broker URL. It then sets `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` and no OAuth token. Any other proxy request rejects. Inherited provider credentials and endpoints are stripped. The CLI receives `DISABLE_TELEMETRY=1` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
 
 The token is set only in the harness process's environment; `files()` writes no `~/.claude/.credentials.json`. Claude Code itself strips `CLAUDE_CODE_OAUTH_TOKEN` (and its file-descriptor variants) from the environment of Bash-tool commands, independently of `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` (checked in 2.1.302), and hooks, services and operator execs never receive it. A nested `claude -p` launched inside the devbox is therefore `Not logged in`; this is unsupported by design (issue #10). Supported alternatives are in the pylot-cli skill, "Nested model calls".
 

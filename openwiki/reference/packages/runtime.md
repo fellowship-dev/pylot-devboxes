@@ -84,6 +84,7 @@ The routes are `RUNTIME_ROUTES` in `@pylot-devboxes/core`. Errors are JSON `{"er
 |---|---|
 | `GET status` | `RuntimeStatus`, always 200 |
 | `POST prompt` | `PromptRequest` → 202 `PromptResponse`. 409 until `ready` (or a diagnosable failure); 400 for an empty prompt or a `cwd` that is not a repo path |
+| `POST renewAuth` | Codex with native direct access only: queues a maintenance turn of kind `auth-renew` → 202 `PromptResponse`. 409 on another harness, while a turn or checkpoint runs, or before `ready` |
 | `GET turns` | `{turns: TurnSummary[]}` |
 | `GET turn(id)` | The full `Turn` with its events |
 | `GET events(id)` | SSE `TurnStream`: replays past events as `id: <index>` / `data: <HarnessEvent>`, streams live ones, honours `Last-Event-ID`, ends with `event: end` / `data: <TurnEnd>`. `: keep-alive` every 15 s |
@@ -123,7 +124,7 @@ Assumed, because AWS does not document it: `/run` need not block for the whole b
 
 ## Harness access
 
-The first-release route is native direct subscription for Claude and Codex. Explicit proxy-model and API-key routes reject.
+The first-release route is native direct subscription for Claude and Codex. Explicit proxy-model and API-key routes reject; the one exception is Claude's [scoped inference grant](harnesses-claude.md#native-subscription-access).
 
 Claude receives the owner's native subscription token. Codex receives a genuine dedicated native login once; the runtime preserves the native auth file across turns and restores instead of rewriting it from a seed. Changed auth is durably uploaded through a protected channel after the native process exits, including failed turns. Persistence failure fails recoverability. Conversation archives exclude the auth file.
 
@@ -222,3 +223,5 @@ When the boot payload enables capture, the runtime builds a tracer ([`trace.ts`]
 | `DEVBOX_BAKE`, `DEVBOX_RECIPE_FILE` | unset; `1` bakes `/opt/devbox/recipe.json` at image build |
 | `DEVBOX_BAKE_SECRET_ID`, `DEVBOX_HOST_SUFFIX` | unset; the secret for `bake.secrets`, the suffix for bake-time env |
 | `DEVBOX_BAKE_BUDGET_SECONDS` | `3300` |
+| `DEVBOX_BAKE_SECRET_VERSION` | unset; the pinned version of the `DEVBOX_BAKE_SECRET_ID` secret. A bake that reads the secret fails without it |
+| `DEVBOX_DURABLE_USAGE` | unset; `1` makes each turn record wait for the broker to confirm storage |

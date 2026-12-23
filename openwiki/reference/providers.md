@@ -28,9 +28,9 @@ sources:
 | Fly Sprites (experiment) | Source companion, Node 22 and flyctl 0.5.38 | Selected Fly session and explicit organization | Companion only, `pylot devbox --provider sprites` |
 | Local Microsandbox | Pylot source or CLI bundle with Microsandbox installed | See the [local provider reference](packages/providers-microsandbox.md) for host and broker dependencies | `PYLOT_DEVBOXES_PROVIDER=microsandbox` with the existing CLI |
 
-## Offline recipe comparison (source CLI)
+## Offline recipe comparison
 
-Run `pylot fit --help` from a build containing this command. It compares
+`pylot fit` ships in CLI 2.10.0 (`pylot fit --help`). It compares
 reference profiles without reading operational YAML, contacting a provider
 or allocating a workspace. A match exits 0. A mismatch exits 2 with the
 first missing or unverified requirement and a remedy. Add `--json` for

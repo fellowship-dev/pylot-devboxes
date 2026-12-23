@@ -8,10 +8,10 @@ The default telemetry sink (`TELEMETRY_SINKS=log`). It writes one JSON line per 
 
 ```json
 {"telemetry":"usage","ts":"2026-10-12T16:26:53.004Z","devboxId":"…","recipe":"web","harness":"claude","provider":"anthropic","model":"claude-sonnet-4-5-20250929","route":"/v1/messages","status":200,"durationMs":5321,"inputTokens":12,"outputTokens":420,"cacheReadTokens":18000,"cacheWriteTokens":900}
-{"telemetry":"turn","devboxId":"…","turnId":"…","recipe":"web","harness":"claude","status":"done","startedAt":"…","finishedAt":"…","durationMs":61000,"inputTokens":40,"outputTokens":3100,"costUsd":0.41,"prompt":"…"}
+{"telemetry":"turn","devboxId":"…","turnId":"…","recipe":"web","harness":"claude","status":"done","startedAt":"…","finishedAt":"…","durationMs":61000,"inputTokens":40,"outputTokens":3100,"costUsd":0.41}
 ```
 
-These lines are written directly, not through the broker's redacting logger. That logger drops any key matching `token`, which would remove every token count. Prompts in turn records were already capped at 2 KB and masked by the broker.
+These lines are written directly, not through the broker's redacting logger. That logger drops any key matching `token`, which would remove every token count. Turn records carry no prompt text.
 
 CloudWatch Logs Insights:
 

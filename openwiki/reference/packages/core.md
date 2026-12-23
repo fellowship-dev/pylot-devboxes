@@ -18,6 +18,7 @@ These are the contracts every other package codes against. Core has no I/O. Its 
 | `export.ts` | Export contract: schema id, source/coverage states, the harness skill-detection matrix |
 | `analytics.ts` | Maintainer analytics: allowlisted payload schema and builder, disclosure (no recipient in this release), consent evaluation |
 | `telemetry.ts` | Usage and turn records, sink contract, error classes |
+| `usage-export.ts` | The `pylot.usage.v1` turn export document (`pylot devbox usage --turns`) |
 | `lifecycle.ts` | Devbox and turn state machines, `resumeStrategy` |
 | `ids.ts`, `zip.ts` | Devbox ids and prefix resolution; a dependency-free zip reader and writer |
 

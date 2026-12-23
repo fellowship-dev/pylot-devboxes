@@ -26,7 +26,7 @@ After:  SEO URL API (passed)
 
 ## Run a live task
 
-Use the same GitHub download to check your setup. The short command printed by the replay requires the npm release.
+Use the same GitHub download to check your setup. The short command printed by the replay fails: npm serves 2.9.0, not 2.10.0.
 
 ```sh
 npx --yes https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.0/pylot-cli-2.10.0.tgz doctor

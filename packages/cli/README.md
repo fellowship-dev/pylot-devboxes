@@ -14,8 +14,9 @@ npx --yes https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.
 This local replay checks a real OpenSEO patch. Look for `SEO url api`
 changing to `SEO URL API`. No new model turn runs or devbox starts.
 
-If your registry already carries this version, the equivalent shortcut is
-`npx --yes pylot-cli@2.10.0 try`.
+npm serves 2.9.0 today, so the shorter
+`npx --yes pylot-cli@2.10.0 try` fails until npm carries 2.10.0. Use the
+download above.
 
 ## Start working with your own agent
 

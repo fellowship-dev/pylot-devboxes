@@ -64,8 +64,8 @@ The patch follows, then `Your checkout is unchanged.` Add `--json` to get
 the result and the patch as JSON.
 
 The replay ends with `Check your setup for live tasks:` and a shorter
-`npx --yes pylot-cli@2.10.0 doctor`. That short command requires the npm
-release. Run the next command instead.
+`npx --yes pylot-cli@2.10.0 doctor`. That short command fails: npm serves
+2.9.0, not 2.10.0. Run the next command instead.
 
 ## Check this machine
 
@@ -118,6 +118,15 @@ what cost, and wait for a yes. An earlier yes does not cover a later step.
   creates the stack, and its `--yes` approves IAM changes: pass it only
   when the person tells you to
   ([step 3](#3-deploy-the-stack-path-b-only)).
+- **Creating an IAM user and access key.** On AWS,
+  `pylot devbox init --operator` creates (or reuses) the IAM user
+  `pylot-devboxes-operator` with the stack's operator policy and an access
+  key, saved in the AWS profile of the same name
+  ([step 6](#6-hand-off-to-the-operator-then-configure-the-cli)).
+- **GitHub access.** On AWS, `init --github` creates a GitHub App on the
+  person's account or organization and stores it, and
+  `init --github-token-file` stores a token they made
+  ([step 5c](#5c-github-access)).
 - **Storing a model login.** A devbox that runs a model turn uses a Claude
   or Codex login that the person creates in their own terminal and browser
   and that setup stores in their cloud account. Tell them which login, where
@@ -148,7 +157,8 @@ Ask the person which route they want, then follow that one page.
   installs the release, then starts and stops one box. It needs no clone,
   and no model login for the first box. Stop before deployment until the
   owner confirms the account and approves paid Containers. Use a trusted
-  project for direct login. The guest can use the login itself. A teammate
+  project for direct login: the guest can use the login itself
+  ([Recipes and credentials](cloudflare.md#recipes-and-credentials)). A teammate
   joining a Worker that already exists skips deployment and uses the
   second-machine instructions in [Cloudflare setup](cloudflare.md#setup).
 - **AWS.** Continue at [Set up AWS](#set-up-aws) below. It follows the
@@ -197,7 +207,7 @@ export AWS_PROFILE=<profile> AWS_REGION=<region>
 
 ## 2. Install the CLI
 
-Follow [Quickstart: install the CLI](aws-quickstart.md#2-install-the-cli). Release `2.9.0` includes the workload-secret and operator-handoff commands used below. Check [provider compatibility](../reference/providers.md#aws-package-and-source-builds) before upgrading an existing AWS installation.
+Follow [Quickstart: install the CLI](aws-quickstart.md#2-install-the-cli). Release `2.9.0` and newer include the workload-secret and operator-handoff commands used below. Check [provider compatibility](../reference/providers.md#aws-package-and-source-builds) before upgrading an existing AWS installation.
 
 Verify `pylot secrets --help` and `pylot devbox init --help` include `list`, `set`, `--operator` and `--retire-bootstrap-key`. If `pylot` is not found, the install step's `$prefix/bin` is not on `PATH` in this shell: repeat its `export PATH` line.
 
@@ -402,7 +412,7 @@ updating the client registration.
 ```sh
 pylot mcp install claude-code --update --dry-run   # or: codex; shows what changes in the registration
 pylot mcp install claude-code --update             # brings the registration up to this version
-npx skills update
+pylot skills install --target claude               # or: --target codex; updates pylot's own unedited copies
 ```
 
 Then restart the client. Each CLI release bundles its stack, and the `init` checklist says when the deployed one is older. Upgrading it, adding or replacing a stored login, or a new region needs a fresh temporary administrator. **HUMAN STEP:** the person creates a new access key for the bootstrap user and saves it in the `pylot-bootstrap` profile, and approves the upgrade as in step 3. Then, in every region:

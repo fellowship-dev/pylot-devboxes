@@ -14,6 +14,8 @@ Steps 1 to 4 need a fresh temporary administrator: create a new access key for t
 
 Deploy from the **same commit** as the first region, so both brokers and your CLI are one release ([version skew](#version-skew)).
 
+The installed CLI deploys its bundled stack in the new region with `AWS_PROFILE=pylot-bootstrap pylot devbox init --region us-east-2 --deploy` (default namespace only). The commands below do the same from a built clone of the repository (`npm install && npm run build` at its root).
+
 ```sh
 export AWS_PROFILE=pylot-bootstrap AWS_REGION=us-east-2
 cd packages/infra
@@ -70,7 +72,7 @@ pylot devbox init --region us-east-2 --operator --retire-bootstrap-key <new key 
 On a flat config of another region, `init` rewrites the file as region profiles (the existing region becomes `defaultRegion`); on a profile file it adds `regions.us-east-2`. The previous file is backed up. Check the result:
 
 - `✓ broker version  broker API <n>`: the new broker matches this CLI.
-- `github-app` (or `github-token`) and `harness/claude` show `✓`. `init` does not check recipe secrets or `telemetry/*`; `pylot secrets list --region us-east-2` shows the recipe keys, and a missing one surfaces at `up`.
+- The `github-app` (or `github-token`) secret and `harness credentials  claude` show `✓`. `init` does not check recipe secrets or `telemetry/*`; `pylot secrets list --region us-east-2` shows the recipe keys, and a missing one surfaces at `up`.
 - `✓ operator check` and `✓ bootstrap key <id>  inactive`. Back in your shell, use the operator again: `unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN; export AWS_PROFILE=pylot-devboxes-operator`.
 
 Then edit the profile if needed ([region profiles](../reference/packages/cli.md#region-profiles)):
@@ -88,7 +90,7 @@ regions:
     memoryQuotaMiB: 8192              # used only when the quota cannot be read
 ```
 
-`pylot devbox config` shows the effective profiles. Check the new region's memory quota as in [quickstart step 4](../handbook/aws-quickstart.md#memory-quota), with `--region us-east-2`.
+`pylot devbox config` shows the effective profiles. Check the new region's memory quota as in [quickstart step 3, Memory quota](../handbook/aws-quickstart.md#memory-quota), with `--region us-east-2`.
 
 ## 5. Build images in the new region (operator identity)
 
@@ -116,12 +118,12 @@ For a quick check without editing the main config, a separate file works too: `P
 
 ## Codex is one region per login
 
-The broker keeps a Codex ChatGPT login refreshed and writes the refreshed credentials back to its own region's secret. A refresh rotates the token, so two regions holding copies of the same login invalidate each other. Keep Codex in one region (`harnesses: [claude]` on the others), or provision a **separate** dedicated login per region with `scripts/provision-native-auth.mjs` ([quickstart step 3](../handbook/aws-quickstart.md#3-set-up-a-region-pylot-devbox-init)).
+The broker keeps a Codex ChatGPT login refreshed and writes the refreshed credentials back to its own region's secret. A refresh rotates the token, so two regions holding copies of the same login invalidate each other. Keep Codex in one region (`harnesses: [claude]` on the others), or provision a **separate** dedicated login per region with `pylot devbox init --region <region> --codex` ([quickstart step 3](../handbook/aws-quickstart.md#3-set-up-a-region-pylot-devbox-init)).
 
 ## Version skew
 
-Deploy every region from the same commit and use the CLI from that release. `init` and `up` read each broker's `GET /v1/version`: an incompatible broker stops `up` with a redeploy instruction, and a broker too old to report its version gets a one-time warning. If one region is behind, redeploy it (`npx cdk deploy` with that region's `AWS_REGION`) rather than downgrading the CLI.
+Deploy every region from the same commit and use the CLI from that release. `init` and `up` read each broker's `GET /v1/version`: an incompatible broker stops `up` with a redeploy instruction, and a broker too old to report its version gets a one-time warning. If one region is behind, redeploy it (`pylot devbox init --region <region> --deploy`, or `npx cdk deploy -c region=<region>` from a clone) rather than downgrading the CLI.
 
 ## Removing a region
 
-`down` every devbox in it (`pylot devbox ls --region us-east-2`), delete its profile from the config, then `npx cdk destroy` with that region's `AWS_REGION`. The bucket and the stack's secrets are retained; delete them by hand, along with the secrets you copied.
+`down` every devbox in it (`pylot devbox ls --region us-east-2`), delete its profile from the config, then `npx cdk destroy -c namespace=pylot-devboxes -c region=us-east-2` from a clone. The bucket and the stack's secrets are retained; delete them by hand, along with the secrets you copied.

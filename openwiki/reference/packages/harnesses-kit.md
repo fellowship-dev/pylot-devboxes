@@ -11,7 +11,7 @@ import { createClaudeHarness } from "@pylot-devboxes/harness-claude";
 import { createNodeSpawner } from "@pylot-devboxes/harness-kit";
 
 const harness = createClaudeHarness({ spawn: createNodeSpawner({ uid, gid }) }); // options: { spawn?, bin? } (+ proxyBackend? for codex)
-const access = { mode: "proxy", baseUrl: brokerUrl, token: llmToken } as const; // the llm-scoped session token
+const access = { mode: "direct", credentials } as const; // HarnessCredentials from the broker; the released harnesses require direct
 const ctx = { base: { PATH, LANG }, home: "/home/devbox" };
 for (const [path, contents] of Object.entries(harness.files(access, ctx))) writeFile(path, contents, 0o600); // before every turn
 const env = harness.environment(access, ctx);
@@ -32,7 +32,7 @@ Test helpers (`fakeSpawner`, `fixtureReader`, `chunked`, `collect`) live in `src
 
 ## Turn rules
 
-`environment()` always strips inherited credential and endpoint variables and sets `HOME`. In proxy mode (the default) the CLI talks to the broker's LLM proxy with the devbox's llm-scoped session token (accepted on the LLM routes only) and never sees a provider credential ([ADR 0003](../../decisions/0003-broker-trust-model.md)); in direct mode the runtime fetches short-lived credentials from the broker before every turn.
+`environment()` always strips inherited credential and endpoint variables and sets `HOME`. The released harnesses run in direct mode: Codex rejects any other mode, and Claude accepts proxy mode only for a [scoped inference grant](harnesses-claude.md#native-subscription-access). In proxy mode the CLI talks to the broker's LLM proxy with the devbox's llm-scoped session token (accepted on the LLM routes only) and never sees a provider credential ([ADR 0003](../../decisions/0003-broker-trust-model.md)); in direct mode the runtime fetches short-lived credentials from the broker before every turn.
 
 Every turn ends with exactly one `done` (`exitCode`, `sessionId`, `result`):
 - A nonzero exit without an error event adds one with the last 2,000 characters of stderr. A clean exit without the CLI's terminal message (Claude `result`, Codex `turn.completed`) is also an error.

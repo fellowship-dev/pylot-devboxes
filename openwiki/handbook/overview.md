@@ -119,7 +119,7 @@ For Cloudflare, see [Container pricing](cloudflare.md#usage-and-costs).
 
 ## Agent skills
 
-Install the skills shipped with your CLI by running `pylot skills install`.
+Install the skills shipped with your CLI by running `pylot skills install --target claude` (or `codex`, `agents`).
 See the [CLI reference](../reference/packages/cli.md#agent-skills) for
 agent clients and installation options.
 

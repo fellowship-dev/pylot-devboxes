@@ -16,7 +16,7 @@ const harness = createCodexHarness({ spawn }); // options: { spawn?, bin?, proxy
 
 ## Command lines
 
-Verified against codex-cli 0.147.0 (`--help` of each subcommand):
+Verified against codex-cli 0.147.0 (`--help` of each subcommand); Lambda images now pin 0.162.1 (`DEFAULT_CODEX_VERSION`):
 
 ```
 codex exec        --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox [-m M] -- <prompt>
