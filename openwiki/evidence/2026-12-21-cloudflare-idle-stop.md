@@ -16,22 +16,24 @@ A unit test in
 covers it with a mocked container.
 
 On December 23, 2026 the [acceptance run](#acceptance-for-a-fix) was done on a
-Worker deployed from this source (the Cloudflare provider is unchanged since
-v2.10.0), using the default `runtime-probe` recipe and its 12-minute lease.
+Worker that the operator's deployment record says was deployed from this
+source (the Cloudflare provider is unchanged since v2.10.0), using the default `runtime-probe` recipe and its 12-minute lease.
 
 - A tracked command wrote a timestamp every 10 s for 10 minutes. No request
   was sent to the box for 613 s. All 60 timestamps were written, the command
   exited 0 after 600.1 s, and the box was still `ready` with 56 s of lease
   left.
 - `down` then stopped that box.
-- A second box that received no request after its first `status` stopped
-  5.5 s after its lease expired.
+- A second box, started in an earlier attempt the same day, received no
+  request after its first `status`. The Worker recorded it as stopped 5.5 s
+  after its lease expired. That time is written when the lease alarm runs, so
+  the run does not show when that container itself stopped.
 
 What this does not show: it is one run; the lease was 12 minutes, not the 35
 minutes of the report below; and the run cannot tell whether Cloudflare
 recreated the Durable Object in that window, which is the case the
 constructor code addresses. An earlier attempt the same day left a box
-without requests for 617 s and found it `ready`, but its writer never
+without requests for about 616 s and found it `ready`, but its writer never
 started: the requested limit was longer than the remaining lease and
 `submit-exec` refused it. This page does not record which Worker version the
 reports below ran on.
