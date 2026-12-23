@@ -1,18 +1,130 @@
 ---
 name: pylot-cli
-description: Operate self-hosted devboxes (pylot-cli, AWS Lambda MicroVMs), through the pylot MCP tools when the host has them and the `pylot devbox` CLI otherwise. Use to build an image, boot a devbox, prompt the coding agent inside it, read results and logs, browse an app port, open a PR, and suspend, resume or tear it down. For writing or fixing a recipe, use the devbox-recipe skill.
+description: Operate self-hosted devboxes with pylot-cli on either route. On AWS Lambda MicroVMs, use the pylot MCP tools when the host has them and the `pylot devbox` CLI otherwise. On Cloudflare Containers, use `pylot devbox --provider cloudflare`, which is a different command set. Use to build an image, boot a devbox, prompt the coding agent inside it, read results and logs, browse an app port, open a PR, and suspend, resume or tear it down. For writing or fixing an AWS recipe, use the devbox-recipe skill.
 metadata:
   version: 2.10.0
 ---
 
 # pylot-cli: operating devboxes
 
-A **devbox** is a MicroVM that boots a recipe's repos, services and a coding agent
-(Claude Code or Codex). You drive it from outside with `pylot devbox`
-(alias `pylot devboxes`). The native harness holds its own subscription credential. AWS operator credentials,
-reusable GitHub credentials and the full runtime session token stay outside the
-agent; git and PRs use the broker's GitHub identity. API-key, proxy-model and
-OpenCode routes are parked and rejected in the first-release profile.
+A **devbox** is a remote machine that boots a recipe's repos, services and a
+coding agent (Claude Code or Codex): a Lambda MicroVM on AWS, a Container on
+Cloudflare. You drive it from outside with `pylot devbox` (alias
+`pylot devboxes`). The two routes share that name and little else, so settle
+the route before the first command.
+
+## Which route, which commands
+
+| | AWS | Cloudflare |
+|---|---|---|
+| Command form | `pylot devbox <command>` | `pylot devbox --provider cloudflare <command>`, or `pylot-cloudflare devbox <command>` |
+| Set up on this machine when | `pylot devbox config` shows a broker URL and a bucket | `pylot devbox --provider cloudflare recipes` prints a JSON recipe map |
+| Recipes | YAML files in `recipesDir` | Entries the Worker serves; list them with `recipes` |
+| MCP tools | Yes, see "Choose the interface" | None. The `pylot` MCP server never reaches a Cloudflare box |
+| Read in this skill | Everything from "The AWS route" on | "The Cloudflare loop" only |
+
+- The task, the recipe name or the id's origin decides the route. One machine
+  can hold both, and neither route sees the other's boxes: an id from one
+  `ls` is unknown to the other.
+- `--provider cloudflare` is read only as the two words right after `devbox`.
+  A launcher in front of the AWS CLI matches exactly that form and hands the
+  rest to `pylot-cloudflare`. Written anywhere else, such as after the command
+  name, the whole command goes to the AWS CLI, which has no such option.
+- Do not carry a command or flag across. Each section below belongs to one
+  route, and the Cloudflare client rejects or misreads the AWS shapes.
+
+## The Cloudflare loop
+
+Setup (account, Worker, operator token, model login) is in
+[First devbox on Cloudflare](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/handbook/cloudflare.md#first-devbox-on-cloudflare).
+With that done:
+
+```sh
+pylot devbox --provider cloudflare recipes                    # JSON: name -> kind, port, profile (none, claude, codex, fixture)
+id=$(pylot devbox --provider cloudflare up web --wait)        # stdout: the id only. stderr: "Starting <id>" first
+pylot devbox --provider cloudflare status "$id" --json        # state, expiresAt, remainingSeconds
+pylot devbox --provider cloudflare exec "$id" -- git log -1   # a command, no model; waits; default limit 60 s
+pylot devbox --provider cloudflare prompt "$id" '<self-contained task>'   # a model turn; always waits and streams the answer
+request=$(node -p 'crypto.randomUUID()')                      # one lowercase UUID v4 per task, generated once
+turn=$(pylot devbox --provider cloudflare submit-once "$id" "$request" '<self-contained task>')   # returns at once with the turn id
+turn=$(pylot devbox --provider cloudflare submit-exec "$id" 300 -- sh -c 'npm test')   # tracked long command; prints its turn id
+pylot devbox --provider cloudflare wait "$id" "$turn"         # reattach: streams the output, exits with the result
+pylot devbox --provider cloudflare turns "$id"                # JSON list: id, status, result, error, exec
+pylot devbox --provider cloudflare down "$id"                 # prints "<id> terminated"
+pylot devbox --provider cloudflare status "$id" --json        # proof: "state": "terminated", "remainingSeconds": 0
+```
+
+- **The lease is short and fixed.** Each recipe has one, 120 to 3,600
+  seconds (720 unless the Worker's config says otherwise). It starts when the
+  box is allocated, nothing extends it, and the Worker stops the box when it
+  ends. `recipes` does not show it: read `expiresAt` and `remainingSeconds`
+  from `status "$id" --json` right after `up`, and size the work to what is
+  left. There is no suspend, resume or checkpoint: push work before the
+  lease ends.
+- **`up`** takes a recipe name, `--wait` and `--build <build id>`, nothing
+  else. `--wait` gives up after 180 s with an error while the box may keep
+  running: take the id from the `Starting <id>` line and check `status`.
+  A full Worker answers "The configured concurrent devbox limit has been
+  reached" (four boxes unless configured otherwise).
+- **`status`** states: `booting`, `ready`, `failed` (with `failure`),
+  `terminating` (lease over), `terminated`. Without `--json` it prints one
+  line: id, recipe, state, lease end and seconds remaining. `--json` must be
+  the last argument, on `status` and `ls`.
+- **`exec ID -- argv`**: the `--` is required and there are no options
+  (no `--cwd`, `--json`, `--timeout`). It exits with the command's exit code,
+  or 1 when the command timed out or could not run.
+- **`prompt ID text` and `submit ID text`** need a recipe whose profile is
+  `claude` or `codex`. Everything after the id is the prompt: a flag written
+  there (`--wait`, `--model`, `--out`) is sent to the model as text. `prompt`
+  exits 0 when the turn is done and 1 otherwise. `submit` prints the turn id
+  and returns; repeating it starts a second turn.
+- **`submit-once ID UUID text`** is the retry-safe submit: the same three
+  values return the same turn id, and the same UUID with another prompt is
+  refused. Keep the UUID with the box id. If the reply is lost or it reports
+  the submission unconfirmed, read `turns` before sending anything again.
+- **`submit-exec ID SECONDS -- argv`** is for a command longer than `exec`
+  allows. `SECONDS` is a whole number up to 3,600 and is refused when it
+  exceeds the remaining lease. Do not background a command inside `exec`
+  instead: the runtime cleans up the process group when the exec ends.
+- **`wait ID TURN`** follows one turn until it ends or the lease does. For a
+  command it exits with the command's exit code; for a model turn 0 when done,
+  1 otherwise. If the stream closes early it says so: run it again.
+  `cancel ID TURN` asks the runtime to abort a turn and leaves the box running.
+- **Ids** are full UUIDs or unique prefixes of six characters or more;
+  `inference-receipt` takes the full id only.
+- **Stopping.** `down` stops that one box and fails unless the Worker confirms
+  it. Then prove it: `status` shows `terminated`, plain `ls` no longer lists
+  the id, and `ls --all` shows it among recent stops. Stop only ids you
+  started and recorded.
+- **Exit codes** are 0, or 1 with `error: <reason>` on stderr, plus the
+  command's own code from `exec` and `wait`. The AWS exit-code list below
+  does not apply.
+- **Not in this command set:** `prompt --wait`, `--out`, `turn`, `logs`,
+  `abort` (use `cancel`), `recipe ls`, `recipe validate` and `recipe sync`
+  (`recipes` only lists; recipes change in the Worker's configuration), `suspend`, `resume`, `persist`, `rerun`, `watch`, `shell`,
+  `secrets`, `init`, `config`, and the options `--region`, `--harness`,
+  `--model`, `--cwd` and `--timeout`. An unknown command exits 1 and points
+  at `pylot-cloudflare devbox --help`, which lists the whole set.
+- **Also there:** `forward ID PORT` (the recipe's own port or its declared
+  preview port; prints a local URL and runs until stopped),
+  `recipes --secrets NAME` (which Worker bindings a recipe needs and whether
+  each is set, exit 1 when one is missing), `usage` and `export` for turn
+  accounting, `inference-receipt` and `revoke-inference` for a scoped model
+  grant, and `build`, `builds`, `verify`, `promote` and `rollback` for baked
+  images, which need a separate operator binding. The
+  [Cloudflare handbook](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/handbook/cloudflare.md) covers each.
+- **Credentials.** A direct Claude or Codex box receives the model login, and
+  the guest can use and read it: see
+  [whether the guest can use the model login](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/reference/credential-support.md#can-the-guest-use-the-model-login).
+
+## The AWS route
+
+Every section from here on describes the AWS client. The native harness
+signs in with its own subscription login, which is delivered into the devbox
+(see "Credentials" below). AWS operator credentials, reusable GitHub
+credentials and the full runtime session token stay outside the agent; git and
+PRs use the broker's GitHub identity. API-key, proxy-model and OpenCode routes
+are parked and rejected in the first-release profile.
 
 Ids accept unique prefixes. Commands that wait (`build --wait`, `up --wait`,
 `prompt --wait`, `wait`) can take minutes. Run them in the background or with
@@ -160,7 +272,11 @@ pylot devbox down "$id"                     # terminate (idempotent); waits up t
 - Before you call something done, check the evidence from outside: the branch or
   PR with `gh`, the HTTP status through `forward`.
 
-## MCP server
+## MCP server (AWS)
+
+The server loads the provider named in the CLI config: AWS, or the
+experimental local one. It has no Cloudflare provider: on that route use the Cloudflare loop above, even when
+these tools are in your list.
 
 When the host has the `pylot` MCP server (registered with `pylot mcp install`,
 see the [MCP guide](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/guides/mcp.md)), drive devboxes through its tools
@@ -173,7 +289,7 @@ Codex session can boot a Claude devbox and the reverse.
 | `up` | Boot from a recipe (`label` optional). Returns the id at once. |
 | `wait` | Block until `target` finishes: `"ready"`, or a turn or exec id you started. |
 | `prompt` | Start a turn (full id). Returns the turn id and queue position. |
-| `abort` | Stop the running turn, or the `turn` (full id of a turn, operator exec or auth-renew turn) given; waits until it has stopped (exit 0; 1 nothing running, 5 still stopping). Runs without approval: stopping work is low risk. Suspending does not abort a turn. |
+| `abort` | Stop the running turn, or the `turn` (full id of a turn, operator exec or auth-renew turn) given; waits until it has stopped (exit 0; 1 nothing running, 5 still stopping). A Codex registration written by `pylot mcp install` runs it without asking; Claude Code asks unless the user allowed it. Suspending does not abort a turn. |
 | `exec` | Diagnostic command (`argv` list, full id). Returns the exec id. |
 | `rerun` | After repairing a diagnosable setup or readiness failure: rerun `stage` (`failure.rerun_stage`) in place, then `wait` `"ready"`. |
 | `status` | Provider state and runtime status: `phases` with durations, `app` readiness, `failure`, `rerun`, `disk` per device (`null` when unknown). |
@@ -201,7 +317,8 @@ Codex session can boot a Claude devbox and the reverse.
   ran), `wait_budget_s` (its budget: your `timeout_s` or the host cap, whichever
   is shorter) and `wait_return` (why it returned, such as `cap_reached`).
 - A `wait` `"ready"` that fails returns a `failure` object: `kind` (`control`,
-  `setup` or `app`), `stage`, `exit_code`, `diagnosable` and `rerun_stage`.
+  `setup` or `app`), `stage`, `exit_code`, `diagnosable`, `rerun_stage` and
+  `recovered` (true once a rerun repaired it: history, not the current state).
   Diagnosable means the VM and control runtime are healthy: inspect with
   `exec`, repair, `rerun`, `wait` `"ready"` (see "Setup or app not ready"
   below). Otherwise read `logs`, then `down`.
@@ -302,11 +419,15 @@ logins work through the printed local URL without app changes.
 
 ## Credentials (what the agent can and cannot see)
 
-- **Model:** the native harness receives its own subscription credential. Claude
-  requires the owner's setup token. Codex requires a dedicated native login and
-  one serialized writer; never copy the desktop login into parallel boxes.
-  Native refreshed auth is retained separately from conversation archives.
-  See the [credential inventory](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/reference/credential-support.md) and the [live test procedure](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/maintainers/first-release-tests.md).
+- **Model:** the native harness receives its own subscription login inside
+  the devbox, and the guest (the code, the agent and every process they start)
+  can use and read it. Give a devbox a login only for code and tasks you would
+  trust with it. Claude requires the owner's setup token. Codex requires a
+  dedicated native login and one serialized writer; never copy the desktop
+  login into parallel boxes. Native refreshed auth is retained separately from
+  conversation archives. See
+  [whether the guest can use the model login](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/reference/credential-support.md#can-the-guest-use-the-model-login),
+  the rest of the [credential inventory](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/reference/credential-support.md) and the [live test procedure](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/maintainers/first-release-tests.md).
 - **GitHub:** a credential proxy in the VM adds the GitHub App or token to git
   requests. The agent cannot read it.
 - **Recipe secrets:** these are read from the Secrets Manager bundle `<namespace>/workloads/recipes/<recipe>` (the stack's workload prefix).
@@ -320,14 +441,16 @@ logins work through the printed local URL without app changes.
 ### Nested model calls (`claude -p` inside a devbox)
 
 A second `claude -p` started inside a devbox is **unsupported** and answers
-`Not logged in · Please run /login` (exit 1, 0 tokens). This is the design, not
-an outage. The Claude login exists only in the harness process's environment:
-no credential file is written; hooks, services and `pylot devbox exec` never get
-it; and Claude Code removes its own login from the environment of every
-command its Bash tool runs. The same applies to a script the agent runs that
-shells out to `claude`. Codex devboxes carry no Claude login at all.
+`Not logged in · Please run /login` (exit 1, 0 tokens). That is expected, not
+an outage. Pylot passes the Claude login to the harness process's environment
+and writes no credential file; hooks, services and `pylot devbox exec` start
+without it; and Claude Code removes its own login from the environment of
+every command its Bash tool runs. The same applies to a script the agent runs
+that shells out to `claude`. Codex devboxes carry no Claude login at all.
 
-Do not work around it: never copy the token into a file, an argument, a
+This is how the login is delivered, not a protection: the guest can still
+[use and read it](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/reference/credential-support.md#can-the-guest-use-the-model-login).
+Do not build on that: never copy the token into a file, an argument, a
 recipe secret or a child environment, and never add an API key. For a small
 model judgment, use one of these instead:
 
@@ -366,7 +489,7 @@ echo "exit=$rc"   # exit=1 / "loggedIn": false is expected inside a devbox
 | `503 not_configured` from the broker | No GitHub credential is stored. Run `init --github` or `--github-token` with a temporary administrator (the human creates its key). |
 | Build fails | `builds <name> --logs <version>`: arm64 binaries, platform lockfiles, and a missing `--platform=linux/arm64` are the usual causes. |
 | Turn fails or hangs | `turn "$id" <turnId>` events, then `logs`. Model errors show up as proxy 4xx/429. |
-| A script or command inside the devbox gets `Not logged in · Please run /login` from `claude` | A nested `claude -p` is unsupported by design. Stop; do not copy credentials or retry. Use the routes in "Nested model calls" above. |
+| A script or command inside the devbox gets `Not logged in · Please run /login` from `claude` | A nested `claude -p` is unsupported. Stop; do not copy credentials or retry. Use the routes in "Nested model calls" above. |
 | App unreachable through `forward` | The port is not in `ports`, the app binds `localhost` instead of `0.0.0.0`, or the host allowlist blocks it. |
 | `maxConcurrent` reached | `ls`, then `down` stale boxes. Use `--force` only on purpose. |
 | `up` refused: "no memory headroom" | The table lists every box holding the region's memory quota (suspended boxes count). `down` one you no longer need, or use `--region auto`. `--refresh` re-reads a raised quota; `--force` tries anyway. |
@@ -402,6 +525,9 @@ images). To write a recipe, use the `devbox-recipe` skill.
 `metadata.version`. If `pylot --version` differs, flags here may be stale: tell
 the user to refresh the skill rather than replacing files yourself. The copy
 that ships with the installed CLI goes in with
-`pylot skills install --target claude` (or `--target codex`), checked first with
+`pylot skills install --target claude` (or `--target codex`; `--target agents`
+writes the same shared directory as `codex`, and `--project` installs into the
+current repository instead of the user's home), checked first with
 `--dry-run` and `pylot skills ls`; it refuses to overwrite an edited copy
-without `--force`.
+without `--force`. The skill covers both routes; the installer is part of the
+AWS CLI and works the same with the Cloudflare launcher in front of it.
