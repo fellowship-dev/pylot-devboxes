@@ -69,7 +69,9 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
 - **`status`** states: `booting`, `ready`, `failed` (with `failure`),
   `terminating` (lease over), `terminated`. Without `--json` it prints one
   line: id, recipe, state, lease end and seconds remaining. `--json` must be
-  the last argument, on `status` and `ls`.
+  the last argument, on `status` and `ls`. A stopped box's JSON has
+  `stoppedAt` and `endReason` (`operator_stop`, `lease_expired`,
+  `container_exited` or `start_failed`), and `readyAt` if it was seen ready.
 - **`exec ID -- argv`**: the `--` is required and there are no options
   (no `--cwd`, `--json`, `--timeout`). It exits with the command's exit code,
   or 1 when the command timed out or could not run.

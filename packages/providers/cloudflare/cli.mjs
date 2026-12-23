@@ -250,7 +250,8 @@ async function main([group, command, ...args]) {
     if (json) console.log(JSON.stringify(command === "ls" ? boxes : boxes[0], null, 2));
     else for (const box of boxes) {
       const remaining = box.remainingSeconds == null ? "" : " (" + box.remainingSeconds + "s remaining)";
-      console.log(box.id, box.recipe, box.state, "lease ends " + box.expiresAt + remaining);
+      const ended = box.endReason ? " ended " + box.endReason : "";
+      console.log(box.id, box.recipe, box.state, "lease ends " + box.expiresAt + remaining + ended);
     }
     return;
   }
