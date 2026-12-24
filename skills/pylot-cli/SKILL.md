@@ -133,9 +133,12 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   A client that is killed (`kill -9`, a second Ctrl-C) may leave the box until
   its lease ends, and so may a stop the Worker did not confirm: stderr then
   names the box. `--seconds N` for more than 600 seconds. Nothing in the
-  box is kept. When a command may fail and you will want to look, add `--keep`
+  box is kept, so name what you want back, such as screenshots or a report:
+  `--pull test-results:/tmp/results-1` (a client newer than 2.15.0; repeatable;
+  the local path must not exist; copied after a failed command too). Do not print
+  files as base64. When a command may fail and you will want to look, add `--keep`
   (a client at 2.15.0 or newer): if the command exits non-zero or reaches its
-  limit, the box stays up and stderr has its id, the lease left and the `exec`
+  limit, or a `--pull` fails, the box stays up and stderr has its id, the lease left and the `exec`
   and `down` commands. Go on in that box instead of starting another, then
   `down` it yourself. In every other case the box is stopped.
 - **Your local files in the box: `push ID SOURCE DEST`** (a client at

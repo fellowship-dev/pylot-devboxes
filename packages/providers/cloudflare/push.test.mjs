@@ -27,8 +27,8 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { ExecRegistry } from "${dist("runtime/dist/exec.js")}";
 import { createRuntimeServer } from "${dist("runtime/dist/server.js")}";
-const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, blind } = JSON.parse(process.env.SCRIPT);
-let { drop = 0, refuse = 0 } = JSON.parse(process.env.SCRIPT), running;
+const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, between, gone, unread = 0, blind } = JSON.parse(process.env.SCRIPT);
+let { drop = 0, refuse = 0 } = JSON.parse(process.env.SCRIPT), running, unreadable = unread;
 // Sends the scripted signal, and a second one if the script has \`again\`.
 function interruptIn(ms) {
   if (!signal) return;
@@ -38,14 +38,14 @@ function interruptIn(ms) {
 // The client is busy unpacking and cannot see the signal yet.
 if (unpacking) {
   const { mkdtempSync } = fs;
-  fs.mkdtempSync = (...args) => (process.kill(process.pid, "SIGINT"), mkdtempSync(...args));
+  fs.mkdtempSync = (...args) => (process.kill(process.pid, signal ?? "SIGINT"), mkdtempSync(...args));
   syncBuiltinESMExports();
 }
 const env = { PATH: process.env.PATH, HOME: process.env.GUEST };
 const log = line => appendFileSync(process.env.CALLS, line + "\\n");
 const execs = new ExecRegistry();
 const start = (argv, timeoutMs = 50000) => execs.start({ argv, cwd: process.env.GUEST, timeoutMs, env });
-let parts = 0, interrupted = false;
+let parts = 0, interrupted = false, copied = false;
 function interruptOnce() {
   if (!interrupted) process.kill(process.pid, "SIGINT");
   interrupted = true;
@@ -54,7 +54,11 @@ const runtime = {
   exec({ argv, timeoutSeconds = 50 }) {
     const step = argv[4] ?? ""; // Only the commands of push name a step.
     log(step);
-    if ((argv[3] === "run" && !drop) || argv[3] === "alone") interruptIn(500);
+    if ((argv[3] === "run" && !drop && !unpacking) || argv[3] === "alone") interruptIn(500);
+    if (argv[3] === "run" && gone) states.splice(0, states.length, { state: "terminated", endReason: "container_exited" });
+    if (step === "drop") copied = true;
+    // In use, a copy that a signal ended leaves this file, which ends with the box.
+    if (step === "open" && unpacking && signal) process.on("exit", () => rmSync(argv[6], { force: true }));
     if (step === "part") parts++;
     if ((step === "part" && parts === fail) || (down && parts >= down)) throw new Error("scripted failure");
     if (step === "part" && damage) argv[7] = "A".repeat(argv[7].length);
@@ -130,6 +134,13 @@ globalThis.fetch = async (url, init) => {
     return Response.json({ id: JSON.parse(init.body).id, running: false });
   }
   log("status");
+  if (copied && unreadable-- > 0) throw new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNRESET" }) });
+  // Between two copies, while the client asks for the state of the box.
+  if (between && copied) {
+    copied = false;
+    process.kill(process.pid, between);
+    await new Promise(done => later(done, 100));
+  }
   if (full) return Response.json({ devboxes: [] });
   const state = states.length > 1 ? states.shift() : states[0];
   return Response.json({ devbox: { id: new URL(url).searchParams.get("id") ?? "${id}", recipe: "web", profile: "fixture", port: 8080, remainingSeconds: 600,
@@ -481,6 +492,60 @@ test("run --keep leaves the box running only when the command itself failed or r
     if (status !== undefined) assert.equal(result.status, status, result.stderr);
     assert.equal(result.calls.at(-1), "down", result.stderr);
     assert.doesNotMatch(result.stderr, /Kept/);
+  }
+});
+
+test("run --pull brings files home before the box stops, whatever the command's exit code", () => {
+  const source = write(fresh("source"), { "a.txt": "a\n" }), home = fresh("home");
+  const pulled = (argv, pulls, { flags = [], ...script } = {}) => runInBox(source, argv, { ...script,
+    flags: [...flags, ...pulls.flatMap(([from, to]) => ["--pull", from + ":" + join(home, to)])] });
+  const failed = pulled(["sh", "-c", "mkdir -p out/deep; echo shot > out/deep/b; echo log > run.log; exit 7"], [["out", "one/out"], ["run.log", "one.log"]]);
+  assert.deepEqual([failed.status, failed.stdout, failed.calls.at(-1)], [7, "", "down"], failed.stderr);
+  assert.match(failed.stderr, /\nReceived 1 file, 5 bytes in \S+ s to \S+\/one\/out\nReceived 1 file, 4 bytes in \S+ s to \S+\/one\.log\n$/);
+  assert.deepEqual([snapshot(join(home, "one/out")), readFileSync(join(home, "one.log"), "utf8")], [snapshot(write(fresh("same"), { "deep/b": "shot\n" })), "log\n"]);
+  assert.equal(pulled(["sh", "-c", "echo x > x; sleep 20"], [["x", "late"]], { flags: ["--seconds", "2"] }).status, 124);
+  assert.equal(readFileSync(join(home, "late"), "utf8"), "x\n");
+
+  // One that is not there costs neither the others nor the command's own exit code.
+  for (const [argv, status] of [[["sh", "-c", "echo y > y"], 1], [["sh", "-c", "echo y > y; exit 9"], 9]]) {
+    const result = pulled(argv, [["none", "none"], ["y", "y" + status]]);
+    assert.deepEqual([result.status, result.calls.at(-1)], [status, "down"], result.stderr);
+    assert.match(result.stderr, /\nerror: none was not copied: .*DEST was not changed\.\nReceived 1 file/);
+    assert.equal(readFileSync(join(home, "y" + status), "utf8"), "y\n");
+  }
+  const kept = pulled(["true"], [["none", "none"]], { flags: ["--keep"] });
+  assert.deepEqual([kept.status, kept.calls.includes("down")], [1, false], kept.stderr);
+  assert.match(kept.stderr, /\nKept /);
+  const gone = pulled(["true"], [["none", "none"]], { flags: ["--keep"], gone: true });
+  assert.equal(gone.status, 1, gone.stderr);
+  assert.doesNotMatch(gone.stderr, /Kept/);
+  const unread = pulled(["sh", "-c", "exit 7"], [["none", "none"]], { flags: ["--keep"], unread: 3 });
+  assert.deepEqual([unread.status, unread.calls.includes("down")], [7, false], unread.stderr);
+  assert.match(unread.stderr, /\nwarning: the state of the box could not be read, so it may have ended\nKept \S{36}, which runs for 5\d\d more seconds/);
+  const late = pulled(["sleep", "8"], [["a.txt", "a"]], { states: [{ state: "ready", remainingSeconds: 62 }] });
+  assert.match(late.stderr, /\nThe lease leaves 2 seconds for the command, not 600\n/);
+
+  const stopped = pulled(["sh", "-c", "echo z > z; sleep 20"], [["z", "z"]], { signal: "SIGINT" });
+  assert.deepEqual([stopped.status, stopped.calls.at(-1)], [130, "down"], stopped.stderr);
+  const copying = pulled(["sh", "-c", "echo z > z; exit 7"], [["z", "z"], ["z", "z2"]], { unpacking: true, signal: "SIGHUP", flags: ["--keep"] });
+  assert.deepEqual([copying.status, copying.calls.at(-1)], [129, "down"], copying.stderr);
+  assert.match(copying.stderr, /\nerror: Interrupted\. .* It has now been stopped\.\n$/);
+  assert.doesNotMatch(copying.stderr, /not copied|Kept/);
+  for (const between of ["SIGINT", "SIGHUP"]) {
+    const result = pulled(["sh", "-c", "echo z > z"], [["z", between], ["z", "z"]], { between, slow: 1500 });
+    assert.equal(result.status, between === "SIGINT" ? 130 : 129, result.stderr);
+    assert.equal(result.stderr.match(/Received/g).length, 1, result.stderr);
+  }
+  assert.deepEqual(readdirSync(home).sort(), ["SIGHUP", "SIGINT", "a", "late", "one", "one.log", "y1", "y9"]);
+
+  // What can be refused here costs no box.
+  symlinkSync("nowhere", join(home, "dangling"));
+  chmodSync(join(home, "late"), 0o755);
+  for (const [pulls, words] of [[["a.txt:" + join(home, "late")], /already exists\n/], [["a.txt"], /must be SOURCE:DEST/], [["a:~/n"], /Write \$HOME/],
+    [["a:" + join(home, "n"), "b:" + join(home, "n")], /outside the others/], [["a:" + join(home, "n/m"), "b:" + join(home, "n")], /outside the others/],
+    [["a:" + join(home, "dangling/n")], /dangling is not a directory/], [["a:" + join(home, "late/n")], /late is not a directory/]]) {
+    const result = refused(run(["run", "web", source, ...pulls.flatMap(pull => ["--pull", pull]), "--", "true"]), words);
+    assert.doesNotMatch(result.stderr, /Starting/);
   }
 });
 

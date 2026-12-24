@@ -5,13 +5,13 @@ import { statSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, posix, resolve as absolute, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { checkLabel, execRequest, failedBuild, parseBuildCommand, runBuildCommand, verifyReleases } from "./build-cli.mjs";
 import { operatorAccess } from "./operators.mjs";
 import { CloudflareProvider, DEFAULT_WAIT_SECONDS, protectForward } from "./provider.mjs";
-import { parsePull, pull } from "./pull.mjs";
+import { checkDest, parsePull, pull } from "./pull.mjs";
 import { pack, parsePush, push } from "./push.mjs";
 import { skillExport } from "./skills.mjs";
 
@@ -36,13 +36,18 @@ const usage = `pylot-cloudflare devbox <command>
   up pony [--wait]           Start the pinned Pony app on Cloudflare
   up runtime-probe [--wait] Exercise a Pylot runtime with a test broker
   up claude-pony [--wait]   Start a private Claude devbox for public Pony
-  run RECIPE DIR [--seconds N] [--label TEXT] [--ref REF] [--commit] [--keep] -- <argv...>
+  run RECIPE DIR [--seconds N] [--label TEXT] [--ref REF] [--commit] [--keep]
+      [--pull SOURCE:DEST]... -- <argv...>
                              Run one command on a local project, in a box of its
                              own: up --wait, push DIR, run the command there,
                              pass on its output and exit code, and stop the box,
                              after a failure or Ctrl-C too. N limits the command:
                              600 unless given, at most 3600. --keep leaves the
-                             box running if the command fails or reaches N
+                             box running if the command fails or reaches N, or
+                             a --pull fails.
+                             --pull copies SOURCE, relative to the project in the
+                             box, to the local DEST when the command has ended,
+                             after a failure too. DEST must not exist
   ls [--all]                 List active devboxes, or stopped ones too
                              (also: list)
   usage --turns --account ALIAS --since ISO --until ISO --json
@@ -185,11 +190,11 @@ async function runPush(config, provider, box, args, { packed = pack(args), say =
   return dest;
 }
 
-async function runPull(config, provider, box, args) {
+async function runPull(config, provider, box, args, say = console.log) {
   const connect = await runtimeClients(config, provider, box.id, seen => { box = seen; });
   const begun = Date.now();
   const { files, bytes, dest, left } = await pull(connect, { ...args, lease: remainingLease(box) });
-  console.log("Received " + files + (files === 1 ? " file, " : " files, ") + bytes + " bytes in " + ((Date.now() - begun) / 1000).toFixed(1) + " s to " + dest);
+  say("Received " + files + (files === 1 ? " file, " : " files, ") + bytes + " bytes in " + ((Date.now() - begun) / 1000).toFixed(1) + " s to " + dest);
   if (left) console.error("Left out " + left + " .git: use a git bundle or a patch to bring commits back.");
 }
 
@@ -358,31 +363,42 @@ async function startInFreeSlot(provider, request, stopHint) {
 
 // Ends a command that would outlast the lease while the box can still report it.
 const LEASE_MARGIN_SECONDS = 15;
+const PULL_MARGIN_SECONDS = 60; // Files are copied out after that.
 
 function parseRun(args) {
   const end = args.indexOf("--");
   let parsed;
   try {
     parsed = parseArgs({ args: args.slice(0, end < 0 ? undefined : end), allowPositionals: true,
-      options: { seconds: { type: "string" }, label: { type: "string" }, ref: { type: "string" }, commit: { type: "boolean" }, keep: { type: "boolean" } } });
+      options: { seconds: { type: "string" }, label: { type: "string" }, ref: { type: "string" }, commit: { type: "boolean" }, keep: { type: "boolean" },
+        pull: { type: "string", multiple: true, default: [] } } });
   } catch (error) {
     // Node advises to put such a DIR after "--", but here the words after it are the command.
     throw new Error(error.message.replace(/ To specify a positional argument.*/s, " Write a DIR that starts with - as ./-name."));
   }
-  const { values: { seconds = "600", label, ref, commit, keep }, positionals } = parsed;
+  const { values: { seconds = "600", label, ref, commit, keep, pull: wanted }, positionals } = parsed;
   const [recipe, source] = positionals, argv = end < 0 ? [] : args.slice(end + 1);
   if (positionals.length !== 2 || !/^[a-z][a-z0-9-]{0,47}$/.test(recipe) || !source || ref === "" || ref?.startsWith("-") || !argv.length) {
-    throw new Error("Use run RECIPE DIR [--seconds N] [--label TEXT] [--ref REF] [--commit] [--keep] -- <argv...>");
+    throw new Error("Use run RECIPE DIR [--seconds N] [--label TEXT] [--ref REF] [--commit] [--keep] [--pull SOURCE:DEST]... -- <argv...>");
   }
   if (!/^[1-9][0-9]{0,3}$/.test(seconds) || Number(seconds) > 3600) throw new Error("--seconds must be a whole number from 1 to 3600");
   if (!statSync(source, { throwIfNoEntry: false })?.isDirectory()) throw new Error("DIR must be a directory: " + source);
   checkLabel(label);
-  return { recipe, source, seconds: Number(seconds), label, ref, commit, keep, argv };
+  const pulls = wanted.map(text => {
+    const [, from, dest] = /^([^:]+):(.+)$/s.exec(text) ?? [];
+    if (!dest) throw new Error("--pull must be SOURCE:DEST, not " + text);
+    if (/^~(\/|$)/.test(dest)) throw new Error("The shell leaves ~ as it is in --pull " + text + ". Write $HOME");
+    checkDest(absolute(dest));
+    return { source: from, dest: absolute(dest) };
+  });
+  const within = (a, b) => (a.dest + sep).startsWith(b.dest + sep);
+  if (pulls.some((a, i) => pulls.some((b, j) => i !== j && within(a, b)))) throw new Error("Each --pull needs a DEST of its own, outside the others");
+  return { recipe, source, seconds: Number(seconds), label, ref, commit, keep, pulls, argv };
 }
 
 // One command on a local project, in a box that is stopped after a failure or a signal too.
-// Only `keep` leaves it running, and only after the command itself failed or reached its limit.
-async function runProject(config, provider, { recipe, label, seconds, keep, argv, ...args }) {
+// Only `keep` leaves it running, and only after the command itself failed or reached its limit, or a pull failed.
+async function runProject(config, provider, { recipe, label, seconds, keep, pulls, argv, ...args }) {
   const packed = pack(args); // Before a box starts, so that a bad DIR costs nothing.
   const id = randomUUID();
   // A signal, or a reader that closed the pipe, ends the work and then the box.
@@ -413,12 +429,33 @@ async function runProject(config, provider, { recipe, label, seconds, keep, argv
       return send("../local-project");
     });
     const client = await unlessStopped(runtimeClient(config, provider, id, seen => { box = seen; }));
-    const allowed = Math.max(1, Math.min(seconds, remainingLease(box) - LEASE_MARGIN_SECONDS)), leaseEnd = Date.now() + remainingLease(box) * 1000;
+    const allowed = Math.max(1, Math.min(seconds, remainingLease(box) - (pulls.length ? PULL_MARGIN_SECONDS : LEASE_MARGIN_SECONDS)));
+    let leaseEnd = Date.now() + remainingLease(box) * 1000;
     if (allowed < seconds) console.error("The lease leaves " + allowed + " seconds for the command, not " + seconds);
     const { turnId } = await unlessStopped(client.exec({ argv: ["sh", "-c", 'cd "$1" && shift && exec "$@"', "run", dest, ...argv],
       timeoutSeconds: allowed }));
     const { exec } = await unlessStopped(follow(client, box, turnId, stop.signal));
-    if (keep && (exec?.timedOut || exec?.exitCode)) {
+    let missed = false;
+    for (const { source, dest: to } of pulls) {
+      try {
+        await unlessStopped(runPull(config, provider, box, { source: posix.resolve(dest, source), dest: to, signal: stop.signal }, console.error));
+      } catch (error) {
+        stop.signal.throwIfAborted();
+        // The command's own exit code says more than that of a copy.
+        missed = true;
+        process.exitCode ||= 1;
+        console.error("error: " + source + " was not copied: " + error.message);
+      }
+    }
+    let kept = keep && Boolean(exec?.timedOut || exec?.exitCode || missed);
+    if (kept && missed) {
+      // The copy may have failed because the box is gone. If nobody can tell, keep it.
+      const now = await unlessStopped(provider.get(id).catch(() => null));
+      kept = now === null || now?.state === "ready";
+      if (now && kept) leaseEnd = Date.now() + remainingLease(now) * 1000;
+      if (now === null) console.error("warning: the state of the box could not be read, so it may have ended");
+    }
+    if (kept) {
       // Until both readers have everything, a signal or a lost reader still stops the box. So does a message nobody got.
       const taken = (stream, text) => unlessStopped(new Promise((done, fail) => stream.write(text, error => error ? fail(error) : done())));
       await taken(process.stdout, "");

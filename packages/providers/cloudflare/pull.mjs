@@ -5,7 +5,7 @@
 // What runs in a devbox may be hostile, and this side is the operator's machine.
 // Nothing here trusts the list of entries that arrives.
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { gunzipSync } from "node:zlib";
@@ -19,14 +19,24 @@ export function parsePull(args) {
   const { values: { replace }, positionals } = parseArgs({ args, allowPositionals: true, options: { replace: { type: "boolean" } } });
   const [id, source, dest] = positionals;
   if (positionals.length !== 3 || !source || !dest) throw new Error("Use pull <id> SOURCE DEST [--replace]");
-  checkDest(resolve(dest), replace); // Before anything is asked of the devbox.
-  return { id, source, dest, replace };
+  checkDest(resolve(dest), Boolean(replace)); // Before anything is asked of the devbox.
+  return { id, source, dest, replace: Boolean(replace) };
 }
 
-function checkDest(dest, replace) {
-  const found = lstatSync(dest, { throwIfNoEntry: false });
-  if (found && !replace) throw new Error(dest + " already exists" + (found.isFile() ? ". One file can replace it with --replace" : ""));
+// `replace` is undefined where the caller has no --replace.
+export function checkDest(dest, replace) {
+  // Below a file or a closed directory there is nothing to find either.
+  const entry = path => { try { return lstatSync(path); } catch { /* Not there. */ } };
+  const found = entry(dest);
+  if (found && !replace) throw new Error(dest + " already exists" + (found.isFile() && replace === false ? ". One file can replace it with --replace" : ""));
   if (found && !found.isFile()) throw new Error(dest + " is not a regular file, so --replace leaves it alone");
+  let near = dirname(dest);
+  while (!entry(near) && dirname(near) !== near) near = dirname(near);
+  try {
+    accessSync(near, constants.W_OK | constants.X_OK);
+    if (statSync(near).isDirectory()) return;
+  } catch { /* Said below. */ }
+  throw new Error("Cannot write " + dest + ": " + near + " is not a directory this user can write to");
 }
 
 // Runs in the devbox, as text. A step whose answer was lost is sent again.
@@ -140,12 +150,14 @@ export function unpack(data, tree) {
 }
 
 // Returns what arrived. DEST appears in one step, after all of it was checked.
-// `connect` and `lease` are those of push.
-export async function pull(connect, { source, dest: name, replace, lease }) {
+// `connect` and `lease` are those of push. An abort of `signal` ends the copy too.
+export async function pull(connect, { source, dest: name, replace, lease, signal }) {
   const dest = resolve(name), staging = "/tmp/.pylot-pull-" + randomUUID();
   const stop = new AbortController();
   const end = setTimeout(() => stop.abort(new Error("The lease ended")), lease * 1000);
   const interrupt = () => stop.abort(new Error("Interrupted"));
+  signal?.addEventListener("abort", interrupt);
+  if (signal?.aborted) interrupt(); // Then the event is over.
   process.once("SIGINT", interrupt).once("SIGTERM", interrupt); // A second signal ends the client at once.
   const step = (signal, ...args) => overConnection(() => runStep(connect, signal, GUEST, ...args.map(String)));
   let work;
@@ -182,6 +194,7 @@ export async function pull(connect, { source, dest: name, replace, lease }) {
   } finally {
     clearTimeout(end);
     process.off("SIGINT", interrupt).off("SIGTERM", interrupt);
+    signal?.removeEventListener("abort", interrupt);
     if (work) rmSync(work, { recursive: true, force: true });
     await step(AbortSignal.timeout(20_000), "drop", staging).catch(() => {}); // It ends with the box.
   }
