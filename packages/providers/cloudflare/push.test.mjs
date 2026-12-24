@@ -25,20 +25,22 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { ExecRegistry } from "${dist("runtime/dist/exec.js")}";
 import { createRuntimeServer } from "${dist("runtime/dist/server.js")}";
-const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed } = JSON.parse(process.env.SCRIPT);
+const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed, up = 202, unstopped, signal } = JSON.parse(process.env.SCRIPT);
+let { drop = 0 } = JSON.parse(process.env.SCRIPT), running;
 const env = { PATH: process.env.PATH, HOME: process.env.GUEST };
 const log = line => appendFileSync(process.env.CALLS, line + "\\n");
 const execs = new ExecRegistry();
-const start = argv => execs.start({ argv, cwd: process.env.GUEST, timeoutMs: 50000, env });
+const start = (argv, timeoutMs = 50000) => execs.start({ argv, cwd: process.env.GUEST, timeoutMs, env });
 let parts = 0, interrupted = false;
 function interruptOnce() {
   if (!interrupted) process.kill(process.pid, "SIGINT");
   interrupted = true;
 }
 const runtime = {
-  exec({ argv }) {
+  exec({ argv, timeoutSeconds = 50 }) {
     const step = argv[4] ?? ""; // Only the commands of push name a step.
     log(step);
+    if (argv[3] === "run" && signal) setTimeout(() => process.kill(process.pid, signal), 500);
     if (step === "part") parts++;
     if ((step === "part" && parts === fail) || (down && parts >= down)) throw new Error("scripted failure");
     if (step === "part" && damage) argv[7] = "A".repeat(argv[7].length);
@@ -46,7 +48,8 @@ const runtime = {
     if (step === "close" && appear) writeFileSync(join(process.env.GUEST, "copy"), "theirs\\n");
     if (step === "close" && vanish) rmSync(argv[5], { recursive: true });
     if (step === twice) start(argv);
-    const { id: turnId, status } = start(argv);
+    const { id: turnId, status } = start(argv, timeoutSeconds * 1000);
+    if (argv[3] === "run") running = turnId;
     if (step === lost) throw new Error("the answer is lost");
     return { turnId, status };
   },
@@ -74,13 +77,35 @@ globalThis.fetch = async (url, init) => {
       return real(silent + pathname, init);
     }
     const answer = await real(local + pathname, { ...init, headers: { ...init.headers, authorization: "Bearer fixture" } });
+    if (kind === "events" && running && pathname.includes(running) && drop-- > 0) {
+      const reader = answer.body.getReader();
+      let sent = 0;
+      return new Response(new ReadableStream({ async pull(to) {
+        const { value } = await reader.read();
+        if (++sent <= 3) return to.enqueue(value);
+        log("dropped");
+        await reader.cancel();
+        to.error(Object.assign(new TypeError("terminated"), { cause: Object.assign(new Error(), { code: "UND_ERR_SOCKET" }) }));
+      } }), { status: answer.status, headers: answer.headers });
+    }
     // The request was carried out and its answer is lost.
     if (cut[kind]-- > 0) throw new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNRESET" }) });
     return answer;
   }
+  const route = pathname.split("/").at(-1);
+  if (route === "up") {
+    log("up " + JSON.parse(init.body).label);
+    return Response.json(up === 202 ? { id: JSON.parse(init.body).id, running: true, label: JSON.parse(init.body).label } : { error: "Refused" }, { status: up });
+  }
+  if (route === "down") {
+    log("down");
+    if (unstopped) return new Response(null, { status: 500 });
+    states.splice(0, states.length, { state: "terminated", endReason: "operator_stop" });
+    return Response.json({ id: JSON.parse(init.body).id, running: false });
+  }
   log("status");
   const state = states.length > 1 ? states.shift() : states[0];
-  return Response.json({ devbox: { id: "${id}", recipe: "web", profile: "fixture", port: 8080, remainingSeconds: 600,
+  return Response.json({ devbox: { id: new URL(url).searchParams.get("id") ?? "${id}", recipe: "web", profile: "fixture", port: 8080, remainingSeconds: 600,
     expiresAt: new Date(Date.now() + 600000).toISOString(), ...state } });
 };`);
 
@@ -367,6 +392,56 @@ test("a source over a limit or too long for the lease is refused before anything
   // The Worker counts the seconds. A clock that is wrong here changes nothing.
   const late = push(source, "copy", { states: [{ state: "ready", remainingSeconds: 600, expiresAt: "2020-01-01T00:00:00.000Z" }] });
   assert.deepEqual([late.status, late.stderr], [0, ""]);
+});
+
+// In a guest whose checkout is a repository of its own, as in a real box.
+function runInBox(source, argv, { flags = [], ...script } = {}) {
+  const guest = join(fresh("box"), "checkout");
+  mkdirSync(guest);
+  return run(["run", "web", source, ...flags, "--", ...argv], { guest, ...script });
+}
+
+test("run sends a project, runs a command there, passes on its output and exit code, and stops the box", () => {
+  const source = write(fresh("source"), { "a.txt": "a\n", ".gitignore": "secret\n", "secret": "s\n" });
+  git(source, "init", "-q");
+  const done = runInBox(source, ["sh", "-c", 'pwd; ls -A; echo "$1" >&2; exit 7', "x", "two words"], { flags: ["--label", "mine"] });
+  assert.deepEqual([done.status, done.stdout], [7, join(done.guest, "../project") + "\n.gitignore\na.txt\n"], done.stderr);
+  assert.match(done.stderr, /^Starting \S{36}\nSent 2 files, .*\nTurn \S+\ntwo words\n$/);
+  assert.deepEqual([done.calls[0], done.calls.at(-1)], ["up mine", "down"]);
+  assert.equal(runInBox(source, ["true"]).status, 0);
+  assert.equal(runInBox(source, ["no-such-command"]).status, 127);
+  const late = runInBox(source, ["sleep", "20"], { flags: ["--seconds", "1"] });
+  assert.deepEqual([late.status, late.calls.at(-1)], [124, "down"], late.stderr);
+});
+
+test("run stops its box after every kind of failure, and says so", () => {
+  const source = write(fresh("source"), { "a.txt": "a\n" });
+  for (const [script, status, words] of [
+    [{ signal: "SIGINT" }, 130, /\nerror: Interrupted\. Devbox ID: \S{36}\. It has now been stopped\.\n$/],
+    [{ signal: "SIGTERM" }, 143, /\nerror: Interrupted\. .* It has now been stopped\.\n$/],
+    [{ interrupt: "part" }, 130, /\nerror: Interrupted\. .* It has now been stopped\.\n$/],
+    [{ fail: 1 }, 1, /\nerror: .*HTTP 500.* DEST was not changed\. .*It has now been stopped\.\n$/],
+    [{ states: [{ state: "failed", failure: "clone" }] }, 1, /\nerror: .*failed to boot \(stage: clone\).* It has now been stopped\.\n$/],
+  ]) {
+    const result = runInBox(source, ["sleep", "20"], script);
+    assert.deepEqual([result.status, result.stdout, result.calls.filter(call => call === "down").length], [status, "", 1], result.stderr);
+    assert.match(result.stderr, words);
+  }
+  // A command that worked keeps its exit code. The box that may still run is not hidden.
+  const left = runInBox(source, ["true"], { unstopped: true });
+  assert.equal(left.status, 0);
+  assert.match(left.stderr, /\nwarning: Stopping it was not confirmed\. Check it with: pylot-cloudflare devbox status \S{36}\n$/);
+  // Nothing starts for a request that cannot work.
+  for (const args of [["run", "web", join(source, "a.txt"), "--", "true"], ["run", "web", join(source, "none"), "--", "true"], ["run", "web", fresh("empty"), "--", "true"],
+    ["run", "web", source], ["run", "web", source, "--"], ["run", "web", source, "--seconds", "0", "--", "true"], ["run", "web", source, "--label", "a b", "--", "true"]])
+    assert.deepEqual(refused(run(args), /^error: /).calls, [], args.join(" "));
+});
+
+test("run survives a lost output stream and prints nothing twice", () => {
+  const source = write(fresh("source"), { "a.txt": "a\n" });
+  const result = runInBox(source, ["sh", "-c", "for i in 1 2 3 4 5 6; do echo $i; sleep 0.5; done; exit 3"], { drop: 1 });
+  assert.deepEqual([result.status, result.stdout], [3, "1\n2\n3\n4\n5\n6\n"], result.stderr);
+  assert.ok(result.calls.includes("dropped"), result.calls.join());
 });
 
 test("push waits for a booting box and fails at once on a stopped one", () => {

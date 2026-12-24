@@ -124,6 +124,11 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   `stoppedAt` and `endReason` (`operator_stop`, `lease_expired`,
   `container_exited` or `start_failed`), `readyAt` if it was seen ready, and
   `failure` if its container exited in a known boot stage.
+- **Tests of a local project in one step:
+  `run workspace . -- sh -c 'npm ci && npm test'`** (a client at 2.14.0 or
+  newer). Starts a box, copies the directory, runs the command in it, passes on
+  its output and exit code, and always stops the box. `--seconds N` for more
+  than 600 seconds. Nothing in the box is kept.
 - **Your local files in the box: `push ID SOURCE DEST`** (a client at
   2.12.0 or newer). Do not pack and encode files into `exec` arguments yourself. From a
   git repository it sends tracked and untracked files and leaves ignored ones
