@@ -407,6 +407,17 @@ the Durable Object around a running container. No request extends the lease.
 Check `remainingSeconds` with `status --json` or `ls --json` on a matching
 Worker. Older versions may show only `expiresAt`.
 
+**Command output.** On a client newer than 2.12.0, `exec` and `wait` pass a
+command's UTF-8 output on unchanged: stdout to stdout and stderr to stderr.
+`exec` starts in the recipe's checkout, so `exec "$id" -- git diff > my.patch`
+gives a patch that applies. Up to 2.12.0 both went to stdout, and every chunk
+of output had its trailing blank space replaced by one line break. Encode
+binary files and text in any other encoding, for example with `base64`. The
+runtime keeps the first 1 MiB of a command's output, stdout and stderr
+together. It drops the rest without changing the exit code, and a newer client
+then prints a `warning:` line on stderr. Check for that line before you use a
+saved file.
+
 **Long commands.** The runtime cleans up the process group when an exec
 turn finishes. A shell that backgrounds a build and exits will lose that
 build even if the box is healthy. With the source companion, submit the
