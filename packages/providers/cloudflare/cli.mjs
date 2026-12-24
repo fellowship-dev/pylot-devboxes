@@ -216,7 +216,17 @@ async function runTurn(config, provider, box, command, args) {
   if (command === "submit-exec") {
     return console.log((await client.exec({ argv: args.slice(2), timeoutSeconds: Number(args[0]) })).turnId);
   }
-  if (command === "cancel") return console.log(JSON.stringify(await client.abort(args[0])));
+  if (command === "cancel") {
+    let turn = await client.abort(args[0]);
+    // The runtime answers before the turn has ended.
+    for (let tries = 20; ["queued", "running"].includes(turn.status) && tries > 0; tries--) {
+      await sleep(500);
+      const { status } = await client.turn(args[0]);
+      turn = { ...turn, status };
+    }
+    if (["queued", "running"].includes(turn.status)) console.error("The turn was asked to stop and has not ended yet.");
+    return console.log(JSON.stringify(turn));
+  }
   if (command === "turns") return console.log(JSON.stringify((await client.turns()).map(shortCommand)));
   let turnId;
   if (prompt) {
@@ -231,7 +241,19 @@ async function runTurn(config, provider, box, command, args) {
     if (reason) console.error("error: " + reason);
     process.exit(code);
   });
+  // Ending this client does not end the turn.
+  onSignal(exitCode => {
+    const rest = " " + box.id + " " + turnId;
+    console.error("The turn goes on in the box. Follow it: pylot-cloudflare devbox wait" + rest + "\nEnd it: pylot-cloudflare devbox cancel" + rest);
+    process.exit(exitCode);
+  });
   await follow(client, box, turnId, AbortSignal.timeout(Math.max(1, Date.parse(box.expiresAt) - Date.now())));
+}
+
+// Calls `end` with the usual exit code when a signal asks this client to end. A
+// second one ends it at once. But a terminal that closes sends SIGHUP more than once.
+function onSignal(end) {
+  process.on("SIGHUP", () => end(129)).once("SIGINT", () => end(130)).once("SIGTERM", () => end(143));
 }
 
 // A reader such as `head` may close the pipe early. End then as other commands do, with SIGPIPE's
@@ -358,12 +380,10 @@ async function runProject(config, provider, { recipe, label, seconds, argv, ...a
   let code;
   const end = (exitCode, reason = "Interrupted") => { code ??= exitCode; stop.abort(new Error(reason)); };
   onLostOutput(end);
-  const interrupt = exitCode => () => {
+  onSignal(exitCode => {
     console.error("Stopping " + id + ". If you interrupt again, it may run until its lease ends.");
     end(exitCode);
-  };
-  // A second signal ends the client at once, as usual. But a terminal that closes sends SIGHUP more than once.
-  process.on("SIGHUP", interrupt(129)).once("SIGINT", interrupt(130)).once("SIGTERM", interrupt(143));
+  });
   const unlessStopped = work => Promise.race([work, stopped]);
   console.error("Starting " + id);
   let failure;

@@ -451,6 +451,11 @@ say goes to stderr.
   and `exec` when you want to look around afterwards.
 - `--label`, `--ref` and `--commit` work as in `up` and `push`.
 
+**Ctrl-C** on `exec`, `prompt` or `wait` ends only the client. The turn goes on
+in the box. A client newer than 2.14.0 says so and prints the `wait` and
+`cancel` commands for it, and its `cancel` waits up to 10 seconds for the turn
+to end before it prints the turn's status.
+
 If the connection drops while a command runs, `run`, `exec`, `prompt` and
 `wait` open the stream again up to three times and go on where it stopped.
 

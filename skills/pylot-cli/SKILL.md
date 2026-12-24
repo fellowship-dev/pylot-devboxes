@@ -202,8 +202,11 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   instead: the runtime cleans up the process group when the exec ends.
 - **`wait ID TURN`** follows one turn until it ends or the lease does. For a
   command it exits with the command's exit code; for a model turn 0 when done,
-  1 otherwise. If the stream closes early it says so: run it again.
-  `cancel ID TURN` asks the runtime to abort a turn and leaves the box running.
+  1 otherwise. If the stream closes early it says so: run it again. Each `wait`
+  prints the output from the start. Ctrl-C on `exec`, `prompt` or `wait` does
+  not end the turn. `cancel ID TURN` ends it and leaves the box running. On a
+  client newer than 2.14.0 it prints the turn after it ended; an older one can
+  still show `running`.
 - **`turns ID`** works only while the box runs. On a stopped box it exits 1
   and, with a client at 2.12.0 or newer, names `usage --turns`, which has model
   turns without their text and nothing about commands. Read results before

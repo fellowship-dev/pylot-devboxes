@@ -26,7 +26,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { ExecRegistry } from "${dist("runtime/dist/exec.js")}";
 import { createRuntimeServer } from "${dist("runtime/dist/server.js")}";
-const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed, full, unstopped, signal, again, after = 3, slow = 0 } = JSON.parse(process.env.SCRIPT);
+const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0 } = JSON.parse(process.env.SCRIPT);
 let { drop = 0, refuse = 0 } = JSON.parse(process.env.SCRIPT), running;
 // Sends the scripted signal, and a second one if the script has \`again\`.
 function interruptIn(ms) {
@@ -47,10 +47,11 @@ const runtime = {
   exec({ argv, timeoutSeconds = 50 }) {
     const step = argv[4] ?? ""; // Only the commands of push name a step.
     log(step);
-    if (argv[3] === "run" && !drop) interruptIn(500);
+    if ((argv[3] === "run" && !drop) || argv[3] === "alone") interruptIn(500);
     if (step === "part") parts++;
     if ((step === "part" && parts === fail) || (down && parts >= down)) throw new Error("scripted failure");
     if (step === "part" && damage) argv[7] = "A".repeat(argv[7].length);
+    if (step === "part" && moved) argv[6] = "0"; // A pull gets other bytes of the same length.
     if (step === interrupt) interruptOnce();
     if (step === "close" && appear) writeFileSync(join(process.env.GUEST, "copy"), "theirs\\n");
     if (step === "close" && vanish) rmSync(argv[5], { recursive: true });
@@ -60,9 +61,10 @@ const runtime = {
     if (step === lost) throw new Error("the answer is lost");
     return { turnId, status };
   },
-  turn: id => execs.get(id), turns: () => execs.list(), subscribe: (id, listener) => execs.subscribe(id, listener),
+  abort: id => execs.abort(id), turn: id => execs.get(id), turns: () => execs.list(), subscribe: (id, listener) => execs.subscribe(id, listener),
 };
-if (seed) start(seed);
+// A test that needs the turn of \`seed\` names it \`seeded\`.
+const first = seed && start(seed).id;
 async function listen(server) {
   server.on("connection", socket => socket.unref());
   await new Promise(done => server.listen(0, "127.0.0.1", done));
@@ -76,7 +78,7 @@ const later = globalThis.setTimeout, limit = AbortSignal.timeout;
 globalThis.setTimeout = (done, ms, ...rest) => later(done, limits[ms] ?? ms, ...rest);
 AbortSignal.timeout = ms => limit.call(AbortSignal, limits[ms] ?? ms);
 globalThis.fetch = async (url, init) => {
-  const { pathname } = new URL(url);
+  const pathname = new URL(url).pathname.replace(seeded, first);
   if (!pathname.startsWith("/__devbox/")) {
     const kind = init.body ? JSON.parse(init.body).argv[4] : "events";
     if (hang[kind]-- > 0) {
@@ -563,6 +565,8 @@ test("pull replaces one file only when asked, and changes nothing when it fails"
   received(pull("report.txt", dest, { guest, flags: ["--replace"], cut: { part: 1 }, twice: "open" }), /^Received 1 file, 4 bytes/);
   assert.equal(readFileSync(dest, "utf8"), "new\n");
   assert.deepEqual(snapshot(place), snapshot(write(fresh("place"), { "report.txt": "new\n", "kept/b.txt": "b\n" })));
+  writeFileSync(join(guest, "random"), randomBytes(1_000_000));
+  refused(pull("random", join(place, "random"), { guest, moved: true }), /The bytes that arrived are not the ones sent\. DEST was not changed\.\n$/);
   truncateSync(join(guest, "report.txt"), 101 * 1024 * 1024);
   refused(pull("report.txt", join(place, "big"), { guest }), /more than 100 MiB of files, the limit of one pull/);
   nothingLeft(place);
@@ -595,4 +599,19 @@ test("exec warns when its output was not text", () => {
   assert.equal(binary.status, 0, binary.stderr);
   assert.match(binary.stderr, /\nwarning: some output was not UTF-8 text and is damaged\. To copy a binary file, use pull\.\n$/);
   assert.doesNotMatch(run(["exec", id, "--", "sh", "-c", "printf 'áé'"]).stderr, /warning/);
+});
+
+test("exec says after a signal that the command goes on, and how to end it", () => {
+  for (const [signal, status] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) {
+    const result = run(["exec", id, "--", "sh", "-c", "sleep 20", "alone"], { signal });
+    assert.equal(result.status, status, result.stderr);
+    assert.match(result.stderr, /^Turn (\S+)\nThe turn goes on in the box\. Follow it: pylot-cloudflare devbox wait \S{36} \1\nEnd it: pylot-cloudflare devbox cancel \S{36} \1\n$/);
+  }
+});
+
+test("cancel prints the turn as it ended", () => {
+  const turn = "11111111-1111-4111-8111-111111111111";
+  const { status, stdout, stderr } = run(["cancel", id, turn], { seeded: turn, seed: ["sh", "-c", "trap 'sleep 1; exit' TERM; sleep 30 & wait"] });
+  assert.equal(status, 0, stderr);
+  assert.deepEqual([JSON.parse(stdout).status, stderr], ["aborted", ""]);
 });
