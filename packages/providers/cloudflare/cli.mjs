@@ -2,6 +2,7 @@
 import { parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
+import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,6 +10,11 @@ import { execRequest, failedBuild, parseBuildCommand, runBuildCommand, verifyRel
 import { operatorAccess } from "./operators.mjs";
 import { CloudflareProvider, DEFAULT_WAIT_SECONDS, protectForward } from "./provider.mjs";
 import { skillExport } from "./skills.mjs";
+
+// Node drops a connection attempt after 250 ms when a host has several addresses.
+// A slow network needs longer, and then every request fails with ETIMEDOUT within
+// a second. Keep a longer limit the operator set. packages/cli/src/bin.ts does the same.
+setDefaultAutoSelectFamilyAttemptTimeout(Math.max(2_500, getDefaultAutoSelectFamilyAttemptTimeout()));
 
 const usage = `pylot-cloudflare devbox <command>
   build RECIPE [--check | --refresh] [--wait]  Inspect freshness or prepare a candidate

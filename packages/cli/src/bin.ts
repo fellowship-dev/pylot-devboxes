@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -23,6 +24,10 @@ import { defaultSourceFetcherFactory } from "./sources.js";
 import { httpRuntimeClient } from "./runtime-client.js";
 import { EXIT } from "./exit-codes.js";
 import { defaultStateDir, onceResolved, runMcpServer } from "./mcp/server.js";
+
+// Node drops a connection attempt after 250 ms when a host has several addresses, too soon
+// on a slow network. Keep a longer limit the operator set. The Cloudflare client does the same.
+setDefaultAutoSelectFamilyAttemptTimeout(Math.max(2_500, getDefaultAutoSelectFamilyAttemptTimeout()));
 
 /** Root of the installed @pylot-devboxes/runtime package (its main is dist/index.js). */
 function installedRuntimeDir(): string | undefined {
