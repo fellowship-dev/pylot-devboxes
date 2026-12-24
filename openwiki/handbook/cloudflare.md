@@ -491,6 +491,12 @@ longer lists `pony` or `runtime-probe`. To keep other recipes, merge the
 entries you want into your own JSON file and load that file instead. Keep
 the file under Cloudflare's 5 KB limit per variable.
 
+On a Worker newer than 2.12.0, a longer map continues in `PYLOT_CONFIG_2` to
+`PYLOT_CONFIG_9`, set the same way. They hold `recipes` and `templates` only.
+A name may appear once in all of them, and a recipe may use a template from
+any of them. Without `PYLOT_CONFIG`, they add to the default map, so one
+extra recipe does not have to repeat the others.
+
 Choose the account label once. After the first Claude prompt records usage,
 a missing or changed label blocks new prompts, as described under
 [Export model turns from a source build](#export-model-turns-from-a-source-build).
@@ -566,7 +572,7 @@ bindings.
   operator code: it can reach this devbox's broker session, so pin every
   installer version it fetches.
 
-`PYLOT_CONFIG` is limited to about 5 KB. For many similar recipes, put shared
+Each variable is limited to about 5 KB. For many similar recipes, put shared
 fields in a top-level `templates` map and name one with `"template"` in each
 recipe; the recipe's own fields win:
 
@@ -574,6 +580,25 @@ recipe; the recipe's own fields win:
 { "templates": { "site": { "kind": "runtime", "profile": "claude", "githubApp": true } },
   "recipes": { "site-a": { "template": "site", "repo": "example-org/site-a", "ref": "<commit>" } } }
 ```
+
+A recipe does not have to name your project. This one starts from an almost
+empty public repository, and `push` brings in the project you are working on:
+
+```json
+{ "recipes": { "workspace": { "kind": "runtime", "profile": "claude", "leaseSeconds": 2400,
+  "repo": "octocat/Hello-World", "ref": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
+  "rootSetup": "apt-get install -y -qq --no-install-recommends python3 curl jq ripgrep make unzip" } } }
+```
+
+```sh
+id=$(pylot devbox --provider cloudflare up workspace)
+pylot devbox --provider cloudflare push "$id" . app --commit
+pylot devbox --provider cloudflare prompt "$id" 'Work in app/. Fix the failing test and show the diff.'
+```
+
+`app` lands inside the agent's working directory, so the agent can work there
+and finds the project's own `CLAUDE.md`. Take the result out with
+`exec "$id" -- git -C app diff` before the lease ends.
 
 Set each value with `wrangler secret put RECIPE_SITE_DEPLOY`, one secret at a
 time. `up` refuses a recipe with a missing secret or App binding and names the

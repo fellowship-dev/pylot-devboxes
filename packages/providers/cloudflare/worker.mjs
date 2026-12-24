@@ -1,6 +1,6 @@
 import { handleInference, inferenceReceipt } from "./inference.mjs";
 import { DurableObject } from "cloudflare:workers";
-import { defaultConfig, parseConfig, recipeBindings, recipeInstance, recipeLease } from "./recipes.mjs";
+import { recipeBindings, recipeInstance, recipeLease, workerConfig } from "./recipes.mjs";
 import { SkillLedger, SKILL_BODY_LIMIT, skillRecords, validSkillPage, skillCaptureEnabled } from "./skills.mjs";
 import { UsageLedger, normalizeTurn, validAccount, validTurnId, validWindow } from "./usage.mjs";
 
@@ -152,10 +152,6 @@ export async function openPull(recipe, body, token) {
   return pullError("upstream", "GitHub refused the pull request (HTTP " + created.status + ")", 502);
 }
 
-function config(env) {
-  return parseConfig(env.PYLOT_CONFIG ?? defaultConfig);
-}
-
 function inventory(env) {
   return env.REGISTRY.getByName("inventory");
 }
@@ -264,16 +260,16 @@ export class DevboxRegistry extends DurableObject {
   }
 
   async bake(action, payload) {
-    const options = config(this.env);
+    const options = workerConfig(this.env);
     const input = await inputs(this.env, options, payload.recipe);
     if (!input) return { error: "Recipe requires an isolated bake configuration" };
     return operation(this.ctx.storage, action, payload, input, options);
   }
 
-  async alarm() { await tick(this.ctx.storage, this.env, config(this.env)); }
+  async alarm() { await tick(this.ctx.storage, this.env, workerConfig(this.env)); }
 
   async claim(id, recipe, limit, leaseSeconds, requested, caller) {
-    const options = config(this.env);
+    const options = workerConfig(this.env);
     const input = await inputs(this.env, options, recipe);
     if (options.recipes[recipe]?.bake && !input) return { conflict: "Incomplete bake configuration" };
     return this.ctx.storage.transaction(async (txn) => {
@@ -723,7 +719,7 @@ export default {
       const action = url.pathname.slice(CONTROL.length);
       if (action === "lifecycle" && request.method === "GET") {
         const recipe = url.searchParams.get("recipe");
-        const options = config(env);
+        const options = workerConfig(env);
         const input = await inputs(env, options, recipe);
         if (!input) return missing();
         return json(await registry.bake("lifecycle", { recipe }));
@@ -752,7 +748,7 @@ export default {
         return json(await registry.usage("read", query));
       }
       if (url.pathname === CONTROL + "recipes" && request.method === "GET") {
-        const options = config(env);
+        const options = workerConfig(env);
         const { recipes } = options;
         if (url.searchParams.has("secrets")) {
           const names = url.searchParams.getAll("secrets");
@@ -808,7 +804,7 @@ export default {
         return json({ id: payload.id, running: !stopped });
       }
       if (url.pathname !== CONTROL + "up") return missing();
-      const options = config(env);
+      const options = workerConfig(env);
       if (!Object.hasOwn(options.recipes, payload.recipe)) return json({ error: "unknown recipe" }, 400);
       if (payload.label !== undefined && !validAccount(payload.label)) return json({ error: "Invalid label" }, 400);
       const recipe = options.recipes[payload.recipe];
