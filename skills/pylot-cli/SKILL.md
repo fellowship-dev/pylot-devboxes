@@ -93,6 +93,10 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   retry; report it. With a client newer than 2.11.0, "No Cloudflare devbox
   matches that ID" means the token was accepted and the id is wrong or too old
   to be listed. An older client can say it for a refused token too: run `ls`.
+- **"The connection to the Worker failed (CODE)"** (a client newer than 2.11.0)
+  is this machine's network, not the Worker. Reads and `push` have already been
+  tried three times. `up` and `down` were sent once and may have been carried
+  out: run `status` or `ls` before repeating them.
 - **No retry loop while a box boots.** `exec`, `prompt`, `submit`,
   `submit-once`, `submit-exec`, `push`, `turns`, `wait`, `cancel` and `forward` wait
   for a booting box, and fail at once with the state on a `failed`,

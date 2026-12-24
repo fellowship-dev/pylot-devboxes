@@ -267,6 +267,8 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
 - **Failure.** DEST appears only after the size and SHA-256 of what arrived
   match, so a failed or interrupted push leaves no part of it, exits 1 and
   removes its temporary files. The error says when it could not confirm that.
+  While the connection fails, each request is sent up to three times. That is
+  safe for the last step too: one copy does the work and the others wait for it.
 
 The bytes travel as arguments of ordinary commands. The runtime keeps the last
 50 command records, and the largest push adds about 30, so read the result of
@@ -304,6 +306,15 @@ as `HTTP 404`, or as an unknown ID. `usage`, `export`, `lifecycle`,
 `inference-receipt`, `recipes --secrets` and the baked-image commands (`build`,
 `builds`, `verify`, `promote`, `rollback`) keep their own errors for a refused
 token. To test the token, run `ls`.
+
+**When the connection drops.** After 2.11.0, a request that only reads (`ls`,
+`status`, `recipes`, `usage` and the like, and the status check before `exec`)
+is sent up to three times while the connection fails. If it still fails, the
+error says "The connection to the Worker failed" with the code, such as
+`ETIMEDOUT`: look at your own network first. `up`, `down`, `exec`, `prompt`
+and the other requests that change something are sent once, so check the box
+before repeating them. Only `push` repeats its own. An HTTP error from the
+Worker is never retried.
 
 **While a box boots.** After 2.11.0, `exec` and the other commands that
 need a ready box wait for one that is booting: 180 seconds by default, never

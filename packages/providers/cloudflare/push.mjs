@@ -2,11 +2,12 @@
 // command there has no stdin, so the bytes travel as base64 arguments. Both
 // ends run on Node, which the runtime itself needs, so no tar is involved.
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
+import { overConnection } from "./provider.mjs";
 
 const MiB = 1024 * 1024;
 const MAX_BYTES = 100 * MiB, MAX_PACKED = 20 * MiB;
@@ -135,7 +136,8 @@ export function pack({ source, ref, commit }) {
 }
 
 // Runs in the devbox, as text. Every value arrives as an argument, so no shell
-// or script source ever contains a name.
+// or script source ever contains a name. A step whose answer was lost is sent
+// again, so two copies of any step may run, even at the same time.
 function pylotPush(step, ...args) {
   const fs = require("node:fs"), path = require("node:path");
   const absent = dest => {
@@ -144,54 +146,76 @@ function pylotPush(step, ...args) {
   const steps = {
     // Work beside DEST, or in its nearest parent that exists, so that the last
     // step is a rename within one filesystem.
-    open(name) {
+    open(name, staging) {
       const dest = path.resolve(name);
       absent(dest);
       let near = path.dirname(dest);
       while (!fs.existsSync(near)) near = path.dirname(near);
-      console.log(JSON.stringify({ dest, staging: fs.mkdtempSync(path.join(near, ".pylot-push-")) }));
+      staging = path.join(near, staging);
+      fs.mkdirSync(staging, { recursive: true, mode: 0o700 });
+      console.log(JSON.stringify({ dest, staging }));
     },
     part(staging, index, ...chunks) {
-      fs.writeFileSync(path.join(staging, index), Buffer.from(chunks.join(""), "base64"));
+      const file = path.join(staging, index), own = file + "." + process.pid;
+      fs.writeFileSync(own, Buffer.from(chunks.join(""), "base64"));
+      fs.renameSync(own, file);
     },
-    close(staging, dest, parts, size, sha256, commit) {
-      const packed = Buffer.concat(Array.from({ length: Number(parts) }, (_, i) => fs.readFileSync(path.join(staging, String(i)))));
-      if (packed.length !== Number(size) || require("node:crypto").createHash("sha256").update(packed).digest("hex") !== sha256) {
-        throw new Error("The bytes that arrived are not the ones sent");
+    // The rename lets exactly one copy of this step do the work. The others wait
+    // for it and report what became of DEST. It also puts the work out of reach
+    // of a late part or drop.
+    close(staging, dest, ...rest) {
+      const work = staging + "-work";
+      try {
+        fs.renameSync(staging, work);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+        while (fs.existsSync(work)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+        if (fs.lstatSync(dest, { throwIfNoEntry: false })) return;
+        throw new Error("The copy was not completed");
       }
-      const data = require("node:zlib").gunzipSync(packed);
-      const tree = path.join(staging, "tree");
-      let at = data.indexOf(10) + 1;
-      for (const entry of JSON.parse(data.toString("utf8", 0, at))) {
-        const file = path.join(tree, entry.path);
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        if (entry.link !== undefined) fs.symlinkSync(entry.link, file);
-        else if (entry.size === undefined) fs.mkdirSync(file, { recursive: true });
-        else {
-          fs.writeFileSync(file, data.subarray(at, at += entry.size));
-          fs.chmodSync(file, entry.mode);
-        }
+      try {
+        place(work, dest, ...rest);
+      } finally {
+        fs.rmSync(work, { recursive: true, force: true });
       }
-      if (commit) {
-        // No automatic gc: it would keep working in the tree while it moves.
-        const git = (...words) => require("node:child_process").execFileSync("git", ["-C", tree,
-          "-c", "user.name=pylot", "-c", "user.email=pylot@localhost", "-c", "commit.gpgSign=false",
-          "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", ...words], { stdio: ["ignore", "ignore", "pipe"] });
-        git("init", "-q", "-b", "main");
-        git("add", "--all", "--force");
-        git("commit", "-q", "-m", "Files copied by pylot push");
-      }
-      absent(dest);
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      // Neither call replaces a file or a directory with something in it.
-      if (fs.statSync(tree).isDirectory()) fs.renameSync(tree, dest);
-      else fs.linkSync(tree, dest);
-      fs.rmSync(staging, { recursive: true, force: true });
     },
-    drop(staging) {
-      fs.rmSync(staging, { recursive: true, force: true, maxRetries: 5 });
+    drop(...paths) {
+      for (const each of paths) fs.rmSync(each, { recursive: true, force: true, maxRetries: 5 });
     },
   };
+  function place(work, dest, parts, size, sha256, commit) {
+    const packed = Buffer.concat(Array.from({ length: Number(parts) }, (_, i) => fs.readFileSync(path.join(work, String(i)))));
+    if (packed.length !== Number(size) || require("node:crypto").createHash("sha256").update(packed).digest("hex") !== sha256) {
+      throw new Error("The bytes that arrived are not the ones sent");
+    }
+    const data = require("node:zlib").gunzipSync(packed);
+    const tree = path.join(work, "tree");
+    let at = data.indexOf(10) + 1;
+    for (const entry of JSON.parse(data.toString("utf8", 0, at))) {
+      const file = path.join(tree, entry.path);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      if (entry.link !== undefined) fs.symlinkSync(entry.link, file);
+      else if (entry.size === undefined) fs.mkdirSync(file, { recursive: true });
+      else {
+        fs.writeFileSync(file, data.subarray(at, at += entry.size));
+        fs.chmodSync(file, entry.mode);
+      }
+    }
+    if (commit) {
+      // No automatic gc: it would keep working in the tree while it moves.
+      const git = (...words) => require("node:child_process").execFileSync("git", ["-C", tree,
+        "-c", "user.name=pylot", "-c", "user.email=pylot@localhost", "-c", "commit.gpgSign=false",
+        "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", ...words], { stdio: ["ignore", "ignore", "pipe"] });
+      git("init", "-q", "-b", "main");
+      git("add", "--all", "--force");
+      git("commit", "-q", "-m", "Files copied by pylot push");
+    }
+    absent(dest);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    // Neither call replaces a file or a directory with something in it.
+    if (fs.statSync(tree).isDirectory()) fs.renameSync(tree, dest);
+    else fs.linkSync(tree, dest);
+  }
   try {
     steps[step](...args);
   } catch (error) {
@@ -218,19 +242,21 @@ async function run(client, signal, ...args) {
     if (exitCode === 0) return output.stdout;
     throw Object.assign(new Error(output.stderr.trim() || end.error || "The copy step exited with " + exitCode), { answered: true });
   }
-  throw new Error("The connection to the devbox closed");
+  throw new Error("The output of the copy step ended early", { cause: { code: "STREAM_CLOSED" } });
 }
 
-// Sends each request once. Returns the absolute DEST in the devbox.
+// Returns the absolute DEST in the devbox. Every step is safe to send again.
 export async function push(client, { data, parts }, { dest, commit, expiresAt }) {
   const stop = new AbortController();
   const lease = setTimeout(() => stop.abort(new Error("The lease ended")), Math.max(1, Date.parse(expiresAt) - Date.now()));
   // A second signal ends the client at once, as usual.
   const interrupt = () => stop.abort(new Error("Interrupted"));
   process.once("SIGINT", interrupt).once("SIGTERM", interrupt);
+  const step = (signal, ...args) => overConnection(() => run(client, signal, ...args));
+  const name = ".pylot-push-" + randomUUID();
   let staging, closing = false;
   try {
-    const opened = JSON.parse(await run(client, stop.signal, "open", dest));
+    const opened = JSON.parse(await step(stop.signal, "open", dest, name));
     ({ staging } = opened);
     let next = 0;
     await Promise.all(Array.from({ length: PARALLEL }, async () => {
@@ -239,7 +265,7 @@ export async function push(client, { data, parts }, { dest, commit, expiresAt })
           const index = next++;
           const encoded = data.subarray(index * PART_BYTES, (index + 1) * PART_BYTES).toString("base64");
           const chunks = Array.from({ length: Math.ceil(encoded.length / ARGUMENT) }, (_, i) => encoded.slice(i * ARGUMENT, (i + 1) * ARGUMENT));
-          await run(client, stop.signal, "part", staging, String(index), ...chunks);
+          await step(stop.signal, "part", staging, String(index), ...chunks);
         }
       } catch (error) {
         stop.abort(error); // The first reason is the one kept.
@@ -247,14 +273,17 @@ export async function push(client, { data, parts }, { dest, commit, expiresAt })
     }));
     stop.signal.throwIfAborted();
     closing = true;
-    await run(client, stop.signal, "close", staging, opened.dest, String(parts), String(data.length),
+    await step(stop.signal, "close", staging, opened.dest, String(parts), String(data.length),
       createHash("sha256").update(data).digest("hex"), commit ? "commit" : "");
     return opened.dest;
   } catch (error) {
-    const left = staging && await run(client, AbortSignal.timeout(20_000), "drop", staging).then(() => "",
-      () => " Temporary files may remain in " + staging + " until the devbox stops.");
+    // A last step that did not answer may still be at work, and cleans up itself.
+    const left = staging
+      ? await step(AbortSignal.timeout(20_000), "drop", staging, ...(error.answered ? [staging + "-work"] : [])).then(() => "",
+        () => " Temporary files may remain in " + staging + " until the devbox stops.")
+      : error.connection ? " An empty directory " + name + " may remain near DEST." : "";
     throw new Error(error.message.replace(/\.?$/, ".") + (closing && !error.answered
-      ? " The last step was not confirmed: check whether DEST exists before pushing again." : " DEST was not changed.") + (left || ""));
+      ? " The last step was not confirmed: check whether DEST exists before pushing again." : " DEST was not changed.") + left);
   } finally {
     clearTimeout(lease);
   }

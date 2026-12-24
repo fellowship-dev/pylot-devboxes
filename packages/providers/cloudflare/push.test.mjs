@@ -22,12 +22,12 @@ writeFileSync(file("control.mjs"), `
 import { appendFileSync } from "node:fs";
 import { ExecRegistry } from "${dist("runtime/dist/exec.js")}";
 import { createRuntimeServer } from "${dist("runtime/dist/server.js")}";
-const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, seed } = JSON.parse(process.env.SCRIPT);
+const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, seed } = JSON.parse(process.env.SCRIPT);
 const env = { PATH: process.env.PATH, HOME: process.env.GUEST };
 const log = line => appendFileSync(process.env.CALLS, line + "\\n");
 const execs = new ExecRegistry();
 const start = argv => execs.start({ argv, cwd: process.env.GUEST, timeoutMs: 60000, env });
-let parts = 0;
+let parts = 0, interrupted = false;
 const runtime = {
   exec({ argv }) {
     const step = argv[4];
@@ -35,7 +35,11 @@ const runtime = {
     if (step === "part") parts++;
     if ((step === "part" && parts === fail) || (down && parts >= down)) throw new Error("scripted failure");
     if (step === "part" && damage) argv[7] = "A".repeat(argv[7].length);
-    if (step === interrupt && parts === 1) process.kill(process.pid, "SIGINT");
+    if (step === interrupt && !interrupted) {
+      interrupted = true;
+      process.kill(process.pid, "SIGINT");
+    }
+    if (step === twice) start(argv);
     const { id: turnId, status } = start(argv);
     if (step === lost) throw new Error("the answer is lost");
     return { turnId, status };
@@ -50,7 +54,13 @@ server.unref();
 const local = "http://127.0.0.1:" + server.address().port, real = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   const { pathname } = new URL(url);
-  if (!pathname.startsWith("/__devbox/")) return real(local + pathname, { ...init, headers: { ...init.headers, authorization: "Bearer fixture" } });
+  if (!pathname.startsWith("/__devbox/")) {
+    const kind = init.body ? JSON.parse(init.body).argv[4] : "events";
+    const answer = await real(local + pathname, { ...init, headers: { ...init.headers, authorization: "Bearer fixture" } });
+    // The request was carried out and its answer is lost.
+    if (cut[kind]-- > 0) throw new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNRESET" }) });
+    return answer;
+  }
   log("status");
   const state = states.length > 1 ? states.shift() : states[0];
   return Response.json({ devbox: { id: "${id}", recipe: "web", profile: "fixture", port: 8080, remainingSeconds: 600,
@@ -197,7 +207,24 @@ test("a push that fails halfway leaves no DEST and no temporary files", () => {
   }
   const gone = refused(push(source, "copy", { down: 2 }), /DEST was not changed\. Temporary files may remain in \S+\.pylot-push-\S+ until the devbox stops/);
   assert.ok(!existsSync(join(gone.guest, "copy")));
-  refused(push(source, "copy", { lost: "close" }), /last step was not confirmed: check whether DEST exists/);
+  // Nobody waits for the last step here. It ends by itself, whole or not at all.
+  for (const script of [{ lost: "close" }, { interrupt: "close" }, { cut: { close: 9 } }]) {
+    const { guest } = refused(push(source, "copy", script), /last step was not confirmed: check whether DEST exists/);
+    if (readdirSync(guest).length) assert.deepEqual([readdirSync(guest), snapshot(join(guest, "copy"))], [["copy"], snapshot(source)], JSON.stringify(script));
+  }
+});
+
+test("a step whose answer is lost is sent again without harm", () => {
+  const source = write(fresh("source"), { "big.bin": randomBytes(2_000_000), "a.txt": "a\n" });
+  for (const script of [{ cut: { open: 2, part: 2, close: 2 } }, { cut: { events: 2 } }, { twice: "part" }, { twice: "close" }]) {
+    const { status, stderr, guest } = push(source, "copy", script);
+    assert.deepEqual([status, stderr], [0, ""], JSON.stringify(script));
+    assert.deepEqual([readdirSync(guest), snapshot(join(guest, "copy"))], [["copy"], snapshot(source)], JSON.stringify(script));
+  }
+  const { guest, calls } = refused(push(source, "copy", { cut: { part: 99 } }), /failed \(ECONNRESET\)\. This is not an answer from the Worker\. DEST was not changed\.\n$/);
+  assert.deepEqual(readdirSync(guest), []);
+  assert.ok(calls.filter(step => step === "part").length <= 9);
+  assert.match(refused(push(source, "copy", { cut: { open: 3 } }), /DEST was not changed\. An empty directory \.pylot-push-\S+ may remain near DEST/).calls.join(), /open,open,open$/);
 });
 
 test("a source over a limit or too long for the lease is refused before anything is sent", () => {

@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { CloudflareProvider } from "./provider.mjs";
 
 // The real command against a scripted Worker. Each status read takes the next
 // entry of `states`, and the last one repeats until `down`.
@@ -45,7 +46,7 @@ globalThis.fetch = async (url, { body }) => {
     return Response.json({ id: payload.id, running: false }); }
   const next = states.length > 1 ? states.shift() : states[0];
   if (!next) return new Response(null, { status: 404 });
-  if (next === "lost") throw new Error("connection reset");
+  if (next === "lost") throw new TypeError("fetch failed", { cause: Object.assign(new Error("private detail"), { code: "ECONNRESET" }) });
   return Response.json({ devbox: box(searchParams.get("id"), next) });
 };`);
 
@@ -129,7 +130,7 @@ test("a failed up --wait says which case it was and whether the box still runs",
   assert.match(slow.error, /still booting after 1 seconds\. It is still running/);
   // The ID is there even when the reason is not about the box itself.
   assert.match(failedUp({ states: ["lost"] }).error,
-    /control request failed.*may still be running until its lease ends\. Stop it with: .* down \S{36}$/);
+    /connection to the Worker failed \(ECONNRESET\)\. This is not an answer from the Worker\. .*may still be running until its lease ends\. Stop it with: .* down \S{36}$/);
   assert.match(failedUp({ states: [], up: 409 }).error, /^Refused\. Devbox ID: \S{36}\. If it started.* devbox status \S{36}$/);
 });
 
@@ -138,6 +139,43 @@ test("a dropped status read does not end the wait or stop a healthy box", () => 
   assert.deepEqual([result.status, result.calls.includes("down")], [0, false], result.stderr);
   const gone = failedUp({ states: ["lost"] });
   assert.equal(gone.calls.filter(call => call === "status").length, 3);
+});
+
+test("only a read is sent again after a lost connection, and never after an HTTP answer", async t => {
+  const outage = cause => new TypeError("fetch failed", { cause });
+  const refusedTo = { code: "UND_ERR_CONNECT_TIMEOUT", message: "https://fixture.invalid" };
+  let answers, pauses, sent;
+  t.mock.method(globalThis, "fetch", async () => {
+    sent++;
+    const answer = answers.length > 1 ? answers.shift() : answers[0];
+    if (answer instanceof Error) throw answer;
+    return answer;
+  });
+  const provider = new CloudflareProvider({ origin: "https://fixture.invalid", access: "a".repeat(64), pause: async () => { pauses++; } });
+  const ask = async (call, ...script) => {
+    [answers, pauses, sent] = [script, 0, 0];
+    const result = await call().catch(error => error);
+    return [result, sent, pauses];
+  };
+  const lost = outage(refusedTo), timeout = new DOMException("late", "TimeoutError");
+  for (const [call, body] of [[() => provider.list(), { devboxes: [] }], [() => provider.recipes(), { recipes: {} }],
+    [() => provider.get(id), { devbox: { id } }], [() => provider.lifecycle("web"), { attempts: [] }]]) {
+    const [result, ...counts] = await ask(call, lost, timeout, Response.json(body));
+    assert.deepEqual([result, counts], [Object.values(body)[0], [3, 2]]);
+    const [error, ...failed] = await ask(call, lost);
+    assert.deepEqual([error.message, failed], ["The connection to the Worker failed (UND_ERR_CONNECT_TIMEOUT). This is not an answer from the Worker.", [3, 2]]);
+  }
+  assert.match((await ask(() => provider.recipeSecrets("web"), lost))[0].message, /UND_ERR_CONNECT_TIMEOUT/);
+  assert.match((await ask(() => provider.list(), timeout))[0].message, /\(TIMEOUT\)/);
+  // An answer, a refused redirect and every POST get one send.
+  const [failed, ...once] = await ask(() => provider.list(), new Response(null, { status: 500 }));
+  assert.deepEqual([failed.message, once], ["Cloudflare status returned HTTP 500", [1, 0]]);
+  assert.deepEqual((await ask(() => provider.list(), outage(new Error("unexpected redirect")))).slice(1), [1, 0]);
+  for (const call of [() => provider.create({ devboxId: id, recipe: "web" }), () => provider.terminate(id), () => provider.submit(id, id, "task")]) {
+    const [error, ...counts] = await ask(call, lost);
+    assert.match(error.message, /\(UND_ERR_CONNECT_TIMEOUT\).* Inspect the devbox before retrying\.$/);
+    assert.deepEqual(counts, [1, 0]);
+  }
 });
 
 test("--down-on-failure stops only a box that is left, and needs --wait", () => {

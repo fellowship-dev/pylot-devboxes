@@ -43,6 +43,22 @@ export const CAPABILITIES = Object.freeze({
 export const DEFAULT_WAIT_SECONDS = 180;
 const POLL_MS = 1500;
 
+// Sends a request that is safe to repeat up to `tries` times while the
+// connection fails. Any HTTP answer, and any other error, ends it. The error
+// names only the code: a cause can hold addresses.
+export async function overConnection(send, { tries = 3, pause = sleep } = {}) {
+  for (;;) {
+    try {
+      return await send();
+    } catch (error) {
+      const code = error?.name === "TimeoutError" ? "TIMEOUT" : /^[A-Z][A-Z0-9_]{2,63}$/.exec(error?.cause?.code)?.[0];
+      if (!code) throw error;
+      if (--tries > 0) await pause(POLL_MS);
+      else throw Object.assign(new Error("The connection to the Worker failed (" + code + "). This is not an answer from the Worker."), { connection: true });
+    }
+  }
+}
+
 // These routes exist on every Worker, so a 404 from one of them is about the
 // operator token or the origin.
 const ALWAYS_SERVED = new Set(["status", "status?all=1", "recipes", "up"]);
@@ -101,7 +117,8 @@ export class CloudflareProvider {
     }
     let response;
     try {
-      response = await fetch(this.#origin + "/__devbox/" + route, {
+      // Only a read is sent again. A lost POST may have been carried out.
+      response = await overConnection(() => fetch(this.#origin + "/__devbox/" + route, {
         method: payload ? "POST" : "GET",
         headers: {
           "content-type": "application/json",
@@ -112,9 +129,10 @@ export class CloudflareProvider {
         body: payload ? JSON.stringify(payload) : undefined,
         redirect: "error",
         signal: AbortSignal.timeout(20_000),
-      });
-    } catch {
-      throw new Error("The Cloudflare control request failed. Inspect the devbox before retrying.");
+      }), { tries: payload ? 1 : 3, pause: this.#pause });
+    } catch (error) {
+      throw Object.assign(new Error((error.connection ? error.message : "The Cloudflare control request failed.") +
+        (payload ? " Inspect the devbox before retrying." : "")), { connection: error.connection });
     }
     if (operator) {
       if (!response.ok) throw new Error("Cloudflare build control returned HTTP " + response.status);
@@ -205,7 +223,10 @@ export class CloudflareProvider {
   async recipeSecrets(recipe) {
     if (!/^[a-z][a-z0-9-]{0,47}$/.test(recipe)) throw new Error("Expected a recipe name");
     const result = await this.#control("recipes?" + new URLSearchParams({ secrets: recipe }))
-      .catch(() => null); // Never echo an upstream error body for binding checks.
+      .catch(error => {
+        if (error.connection) throw error;
+        return null; // Never echo an upstream error body for binding checks.
+      });
     // Older Workers ignore query parameters and return the entire catalog.
     const bindings = result?.bindings;
     if (result?.recipe !== recipe || !bindings || typeof bindings !== "object" || Array.isArray(bindings) ||
@@ -228,21 +249,15 @@ export class CloudflareProvider {
 
   // Waits only while the devbox boots, up to the limit and never past its
   // lease. Every other state fails at once. `check` can refuse a box early.
-  // One dropped status read must not end a long wait; three in a row do.
+  // A dropped status read does not end a long wait: #control sends it again.
   async waitUntilReady(id, { started = false, stopHint = true, check } = {}) {
     const begun = Date.now();
     let booting = started;
-    let lost = 0;
     for (;;) {
       let box;
       try {
         box = await this.get(id);
-        lost = 0;
       } catch (error) {
-        if (++lost < 3 && Date.now() - begun < this.#waitSeconds * 1000) {
-          await this.#pause(POLL_MS);
-          continue;
-        }
         throw new Error(error.message.replace(/\.?$/, ".") + " The Cloudflare devbox " + id +
           " may still be running until its lease ends." + (stopHint ? " Stop it with: pylot-cloudflare devbox down " + id : ""));
       }
