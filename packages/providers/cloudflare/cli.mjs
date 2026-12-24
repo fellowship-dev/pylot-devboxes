@@ -33,7 +33,7 @@ const usage = `pylot-cloudflare devbox <command>
   up pony [--wait]           Start the pinned Pony app on Cloudflare
   up runtime-probe [--wait] Exercise a Pylot runtime with a test broker
   up claude-pony [--wait]   Start a private Claude devbox for public Pony
-  ls [--all]                 List active devboxes or include recent stops
+  ls [--all]                 List active devboxes, or stopped ones too
                              (also: list)
   usage --turns --account ALIAS --since ISO --until ISO --json
   export --all --format json --limit N --from ISO --to ISO [--allow-partial]

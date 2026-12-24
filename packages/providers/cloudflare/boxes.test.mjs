@@ -46,9 +46,10 @@ test("the earlier list moves on first use, once, and stays for a rollback", asyn
   storage.kv.put("boxes", old);
   let registry = restart();
   assert.deepEqual(await registry.list(), old);
-  await registry.stop(old[0].id, "lease_expired");
   const id = await up();
   await down(id);
+  // A stop recorded late does not move the box up the list.
+  await registry.stop(old[0].id, "lease_expired");
   // Another object sees the changes since the move, not the earlier list again.
   registry = restart();
   const moved = await registry.list();

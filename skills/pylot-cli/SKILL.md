@@ -193,7 +193,7 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   `inference-receipt` takes the full id only.
 - **Stopping.** `down` stops that one box and fails unless the Worker confirms
   it. Then prove it: `status` shows `terminated`, plain `ls` no longer lists
-  the id, and `ls --all` shows it among recent stops. Stop only ids you
+  the id, and `ls --all` still shows it. Stop only ids you
   started and recorded.
 - **Exit codes** are 0, or 1 with `error: <reason>` on stderr, plus the
   command's own code from `exec` and `wait`. On a client at 2.13.0 or newer,
