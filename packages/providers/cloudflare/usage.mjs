@@ -36,8 +36,8 @@ export function normalizeTurn(record, body, harness = "claude") {
   };
 }
 
-// Lives in the SQLite-backed registry, independent of its capped "boxes"
-// index. Each method runs synchronously in a Durable Object transaction.
+// Lives in the SQLite-backed registry, independent of its box rows and their
+// retention. Each method runs synchronously in a Durable Object transaction.
 export class UsageLedger {
   static source(sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS usage_source (singleton INTEGER PRIMARY KEY, account TEXT, retained TEXT)");

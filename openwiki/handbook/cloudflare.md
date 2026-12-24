@@ -16,6 +16,7 @@ sources:
   - resource: repo://packages/providers/cloudflare/usage.mjs
   - resource: repo://packages/providers/cloudflare/skills.mjs
   - resource: repo://packages/providers/cloudflare/bakes.mjs
+  - resource: repo://packages/providers/cloudflare/boxes.mjs
   - resource: repo://packages/providers/cloudflare/guest.mjs
   - resource: repo://packages/providers/cloudflare/fixture/hook.sh
   - resource: repo://packages/providers/cloudflare/build-cli.mjs
@@ -354,6 +355,14 @@ grep '"origin"' "$HOME/.config/pylot-cloudflare/profile.json"
    across a change to `migrations` in `wrangler.json`. That list has been
    the same since 2.10.0.
 
+   **From 2.14.0 or newer back to 2.13.0 or older, stop your boxes first**,
+   and stop them again before you return to the newer release. Each side keeps
+   its own list of boxes. A box started under the other release keeps running
+   until its lease ends, but `ls`, `status` and `down` do not find it, and it
+   does not count towards the limit. A box that was running at the upgrade to
+   2.14.0 still counts towards the limit after the rollback until `ls` or
+   `status` checks it, or its lease ends.
+
 **Boxes that are running.** In our tests a running command and booting boxes
 survived a code upload and a settings change. A model turn during an upload
 has not been tested.
@@ -363,7 +372,10 @@ still be answered by the previous code, `version` and `recipes` included. About
 5 seconds after a rollback in our test, `version` still printed the newer
 release. The parts that keep state, which are the registry and each box's own
 object, took about a minute in our test and can take up to five by Wrangler's
-default. Wait and check again before you act on the answer.
+default. Wait and check again before you act on the answer. During the
+upgrade to 2.14.0 or newer, `ls`, `status` and `down` can answer HTTP 500 in
+that time, while `up` still starts boxes. Start none for five minutes after the
+deploy.
 
 ## Private skill telemetry
 
@@ -401,7 +413,7 @@ existing Pylot. Without the variable nothing changes, and selectors from
 2.10.1 and earlier ignore it. Quote the prompt text as one argument; unquoted words
 `--provider`, `--region` or `--` are read as options.
 
-Run `ls` to find active boxes or `ls --all` for recent stops. Full IDs and
+Run `ls` to find active boxes or `ls --all` for stopped ones too. Full IDs and
 unambiguous prefixes work with `status`, `exec <id> -- <argv...>`, and
 `wait <id> <turn-id>`. The `pylot-cloudflare devbox` command accepts the same
 verbs. Use `up pony --wait` and `forward <id> 8787` for the standalone app.
@@ -1008,9 +1020,10 @@ each box before continuing. A lost acknowledgement, changed generation or
 unconfirmed teardown fails verification. Use the returned IDs to reconcile.
 
 `pylot-cloudflare devbox lifecycle rails` returns JSON Lines for baked
-consumers in the recent box inventory. Save it before the 200-entry history
-rotates. Join on provider, account, namespace, application, recipe, build ID
-and box ID. Readiness records the first successful status observation.
+consumers in the box inventory. The inventory keeps a box for 90 days after it
+stopped, so save older history before then. A Worker at 2.13.0 or older keeps
+only the last 200 boxes. Join on provider, account, namespace, application,
+recipe, build ID and box ID. Readiness records the first successful status observation.
 Unobserved launches stay distinct from failures. Use the existing usage
 export for model turns. Synthetic walks have no model charges recorded.
 
