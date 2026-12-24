@@ -636,7 +636,7 @@ test("pull writes nothing outside DEST, whatever a devbox sends", () => {
     [[root, { path: "l", link: "." }, file("l/a")], /not in a directory it sent/], [[root, { path: "d" }, { path: "d", link: "." }], /EEXIST/], [[root, file("a"), file("a")], /EEXIST/],
     [[root, { path: ".git" }], /git on this machine/], [[root, { path: "d" }, { path: "d/.GIT" }], /git on this machine/], [[root, file(".g\u200cit")], /git on this machine/],
     [[root, { path: "a", size: 5 }], /wrong size/, "x"], [[root, { path: "a", size: -1 }], /wrong size/, "x"], [[root], /belong to no file/, "x"], [[file("a")], /not a list of files/],
-    [[root, file("HEAD"), { path: "objects" }, { path: "refs" }], /could take for a repository/], [[root, { path: "d" }, { path: "d/HEAD", link: "x" }, { path: "d/objects" }], /could take for a repository/],
+    [[root, file("HEAD"), { path: "objects" }, { path: "refs" }], /sent "\.", which git on this machine could take for a repository/], [[root, { path: "d" }, { path: "d/HEAD", link: "x" }, { path: "d/objects" }], /could take for a repository/],
     [[root, file("HEAD"), file("commondir")], /could take for a repository/], [[root, ...Array.from({ length: 100_000 }, (_, at) => ({ path: "d" + at }))], /more than 100000 entries/],
     [[root, { path: "l", link: "x".repeat(33 * 1024 * 1024) }], /a list of files that is too long/],
   ]) {

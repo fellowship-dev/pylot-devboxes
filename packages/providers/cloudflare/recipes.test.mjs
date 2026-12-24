@@ -187,6 +187,9 @@ test("broker credentials are devbox scoped and the operator reads only the confi
 test("private runtime uses a pinned archive and rejects malformed configuration", async () => {
   const { runtimeBoot, PonyDevbox } = await loadWorker();
   assert.match(runtimeBoot(), /pylot-cli@2\.8\.0/);
+  // An init reaps what the runtime does not.
+  assert.match(runtimeBoot(), /\n.*apt-get install .* tini\n/);
+  assert.match(runtimeBoot(), /\nexec tini -- node main\.js$/);
   assert.throws(() => runtimeBoot("not-a-checksum"));
   const script = runtimeBoot("a".repeat(64));
   assert.match(script, /checksum mismatch/);

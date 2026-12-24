@@ -431,9 +431,9 @@ pylot devbox --provider cloudflare run workspace . -- sh -c 'npm ci && npm test'
 
 `workspace` stands for a recipe your Worker has. `run` waits for a free slot,
 starts a box from the recipe, copies DIR to
-`/workspace/project` (`/workspace/local-project` if there is already a
-`project`, for example the recipe's own checkout) by the rules of `push` below, runs the command there and
-stops the box. The command's output arrives as it is written, stdout and stderr
+`/workspace/project` by the rules of `push` below, runs the command there and
+stops the box. If there is already a `project`, for example the recipe's own
+checkout, a client at 2.15.0 or newer copies to `/workspace/local-project`. The command's output arrives as it is written, stdout and stderr
 apart, and its exit code is the exit code of `run`. What `run` itself has to
 say goes to stderr.
 
@@ -446,8 +446,8 @@ say goes to stderr.
   129, 130 or 143 after a hangup, Ctrl-C or `kill`, and 141 when the reader of
   its output closed the pipe.
 - **`--seconds N`** limits the command: 600 unless given, 3600 at most, and
-  never past 15 seconds before the lease ends: stderr says so if that leaves
-  less. Starting the box and copying are not counted.
+  never past the lease. A client at 2.15.0 or newer ends it 15 seconds before
+  the lease does, and stderr says so if that leaves less. Starting the box and copying are not counted.
 - **Files made in the box are lost.** Print what you need, or use `up`, `push`
   and `exec` when you want to look around afterwards.
 - **`--keep`** (a client at 2.15.0 or newer) leaves the box running when the
@@ -647,7 +647,9 @@ after an `exec`.
 turn finishes. A shell that backgrounds a build and exits will lose that
 build even if the box is healthy. If the build still held the command's output,
 a client at 2.13.0 or newer prints a `warning:` line about it. If its output was
-redirected, the runtime reports nothing. With the source companion, submit the
+redirected, only a runtime newer than 2.15.0 names it in such a line. A Worker
+without `PYLOT_RUNTIME_SHA256` runs 2.8.0 in its boxes, which reports nothing.
+No runtime ends or names a process in a session of its own (`setsid`). With the source companion, submit the
 foreground command as a tracked turn instead. Give it a timeout in whole
 seconds within the remaining lease. The CLI exits with a turn ID.
 The default `runtime-probe` recipe in this example has a 720-second lease.

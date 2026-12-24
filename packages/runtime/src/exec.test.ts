@@ -136,6 +136,26 @@ describe("ExecRegistry", () => {
     expect(t.events.some((e) => e.type === "warning" && /still open/.test(e.message))).toBe(true);
   });
 
+  it.skipIf(process.platform !== "linux")("names the background processes it kills when their output was redirected", async () => {
+    const { r } = registry({ killGraceMs: 1_000 });
+    const warnings = (t: Turn) => t.events.flatMap((e) => (e.type === "warning" ? [e.message] : []));
+    const run = async (command: string, timeoutMs = 5_000) => settle(r, r.start({ argv: ["sh", "-c", command], cwd: "/tmp", timeoutMs, env }).id);
+    const left = await run("sleep 30 >/dev/null 2>&1 & sleep 31 >/dev/null 2>&1 & echo started");
+    expect(left).toMatchObject({ status: "done", exec: { exitCode: 0, truncated: false } });
+    expect(warnings(left)).toEqual([expect.stringMatching(/still ran, and they were killed: sleep\. /)]);
+    // By the program's name, without arguments, and never as anything but text.
+    expect(warnings(await run(`${process.execPath} -e 'setTimeout(() => {}, 30000)' secret >/dev/null 2>&1 & sleep 0.6`))).toEqual([expect.stringMatching(/killed: node\. /)]);
+    const odd = String.raw`for i in 1 2 3 4 5 6 7; do bash -c 'exec -a "$(printf "\033[31mp$0")" sleep 30' $i >/dev/null 2>&1 & done; sleep 0.6`;
+    expect(warnings(await run(odd))).toEqual([expect.stringMatching(/killed: (\?\[31mp\d, ){4}\?\[31mp\d and 2 more\. /)]);
+    // The limit is for the program, not for the look at what it left.
+    expect(await run("sleep 30 >/dev/null 2>&1 & sleep 0.2", 300)).toMatchObject({ status: "done", exec: { exitCode: 0 } });
+    // One that ends in time, one that has ended and nobody reaped, one with a session of its own, and a limit that has its own message.
+    expect(warnings(await run("sleep 0.1 >/dev/null 2>&1 & echo started"))).toEqual([]);
+    expect(warnings(await run("(sleep 0.05 >/dev/null 2>&1 &) ; sleep 0.3"))).toEqual([]);
+    expect(warnings(await run("setsid sleep 1 >/dev/null 2>&1 & sleep 0.2"))).toEqual([]);
+    expect(warnings(await run("trap '' TERM; sleep 30 >/dev/null 2>&1 & trap - TERM; sleep 30 >/dev/null 2>&1", 300))).toEqual([]);
+  });
+
   it("kills the process group when an exec finishes normally: no background child survives", async () => {
     const { r } = registry({ drainMs: 200 });
     const t0 = r.start({ argv: ["sh", "-c", "sleep 30 & echo hi"], cwd: "/tmp", timeoutMs: 10_000, env });

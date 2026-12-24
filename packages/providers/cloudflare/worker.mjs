@@ -71,7 +71,7 @@ export function runtimeBoot(digest, rootSetup, profile, browser) {
   ]),
   // Two lines: "set -e" does not see a failure on the left of "&&".
   "timeout 300 apt-get update -qq",
-  "timeout 300 apt-get install -y -qq --no-install-recommends git ca-certificates",
+  "timeout 300 apt-get install -y -qq --no-install-recommends git ca-certificates tini",
   ...(browser === "chromium" ? [
     "timeout 300 apt-get install -y -qq --no-install-recommends chromium fontconfig fonts-liberation fonts-noto-core fonts-noto-cjk",
   ] : []),
@@ -95,7 +95,9 @@ export function runtimeBoot(digest, rootSetup, profile, browser) {
   "chmod -R a+rX /opt/pylot/node_modules/pylot-cli",
   "cd /opt/pylot/node_modules/pylot-cli/node_modules/@pylot-devboxes/runtime/dist",
   "node -e \"const fs=require('node:fs'); const pkg=JSON.parse(fs.readFileSync('../../../../package.json')); fs.writeFileSync('build-info.json',JSON.stringify({version:pkg.version}));\"",
-  "exec node main.js",
+  // The first process of a box inherits every process whose parent has ended.
+  // Node would leave them as zombies when they end too.
+  "exec tini -- node main.js",
 ].join("\n");
 
 }
