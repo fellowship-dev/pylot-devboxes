@@ -26,7 +26,7 @@ import { join } from "node:path";
 import { ExecRegistry } from "${dist("runtime/dist/exec.js")}";
 import { createRuntimeServer } from "${dist("runtime/dist/server.js")}";
 const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed, full, unstopped, signal, again, after = 3, slow = 0 } = JSON.parse(process.env.SCRIPT);
-let { drop = 0 } = JSON.parse(process.env.SCRIPT), running;
+let { drop = 0, refuse = 0 } = JSON.parse(process.env.SCRIPT), running;
 // Sends the scripted signal, and a second one if the script has \`again\`.
 function interruptIn(ms) {
   if (!signal) return;
@@ -83,6 +83,7 @@ globalThis.fetch = async (url, init) => {
       return real(silent + pathname, init);
     }
     const answer = await real(local + pathname, { ...init, headers: { ...init.headers, authorization: "Bearer fixture" } });
+    if (kind === "events" && running && pathname.includes(running) && refuse-- > 0) return new Response("busy", { status: 503 });
     if (kind === "events" && running && pathname.includes(running) && drop-- > 0) {
       const reader = answer.body.getReader();
       let sent = 0;
@@ -122,13 +123,15 @@ globalThis.fetch = async (url, init) => {
 
 const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
 const fresh = name => realpathSync(mkdtempSync(file(name + "-")));
-function run(args, { guest = fresh("guest"), stdio, ...script } = {}) {
+function run(args, { guest = fresh("guest"), stdio, reader, ...script } = {}) {
   writeFileSync(file("calls"), "");
-  const { status, signal, stdout, stderr } = spawnSync(process.execPath, ["--import", pathToFileURL(file("control.mjs")).href, cli, "devbox", ...args],
+  const { status, signal, stdout, stderr } = spawnSync(...pipe(reader, [process.execPath, "--import", pathToFileURL(file("control.mjs")).href, cli, "devbox", ...args]),
     { encoding: "utf8", timeout: 60_000, stdio, env: { PATH: process.env.PATH, HOME: home, PYLOT_CLOUDFLARE_CONFIG: file("profile.json"),
       SCRIPT: JSON.stringify(script), CALLS: file("calls"), GUEST: guest } });
   return { status, signal, stdout, stderr, guest, calls: readFileSync(file("calls"), "utf8").split("\n").filter(Boolean) };
 }
+// A command line, or one whose output goes through a pipe to `reader`.
+const pipe = (reader, [command, ...args]) => reader ? ["sh", ["-c", '"$@" | ' + reader, "sh", command, ...args]] : [command, args];
 const push = (source, dest, { flags = [], ...script } = {}) => run(["push", id, source, dest, ...flags], script);
 const sentNothing = ({ calls }) => assert.ok(!calls.includes("open"), calls.join());
 function refused(result, words) {
@@ -406,8 +409,8 @@ test("a source over a limit or too long for the lease is refused before anything
 });
 
 // In a guest whose checkout is a repository of its own, as in a real box.
-function runInBox(source, argv, { flags = [], ...script } = {}) {
-  const guest = join(fresh("box"), "checkout");
+function runInBox(source, argv, { flags = [], checkout = "checkout", ...script } = {}) {
+  const guest = join(fresh("box"), checkout);
   mkdirSync(guest);
   return run(["run", "web", source, ...flags, "--", ...argv], { guest, ...script });
 }
@@ -423,6 +426,15 @@ test("run sends a project, runs a command there, passes on its output and exit c
   assert.equal(runInBox(source, ["no-such-command"]).status, 127);
   const late = runInBox(source, ["sleep", "20"], { flags: ["--seconds", "1"] });
   assert.deepEqual([late.status, late.calls.at(-1)], [124, "down"], late.stderr);
+});
+
+test("run works beside a checkout called project, and ends a command before the lease does", () => {
+  const source = write(fresh("source"), { "a.txt": "a\n" });
+  const beside = runInBox(source, ["sh", "-c", "pwd; ls"], { checkout: "project" });
+  assert.deepEqual([beside.status, beside.stdout], [0, join(beside.guest, "../local-project") + "\na.txt\n"], beside.stderr);
+  const late = runInBox(source, ["sleep", "8"], { states: [{ state: "ready", remainingSeconds: 17 }], flags: ["--seconds", "600"] });
+  assert.deepEqual([late.status, late.calls.at(-1)], [124, "down"], late.stderr);
+  assert.match(refused(run(["run", "web", "-d", "--", "true"]), /Unknown option '-d'/).stderr, /'-d'\. Write a DIR that starts with - as \.\/-name\.\n$/);
 });
 
 test("run stops its box after every kind of failure, and says so", () => {
@@ -444,6 +456,9 @@ test("run stops its box after every kind of failure, and says so", () => {
   const left = runInBox(source, ["true"], { unstopped: true });
   assert.equal(left.status, 0);
   assert.match(left.stderr, /\nwarning: Stopping it was not confirmed\. Check it with: pylot-cloudflare devbox status \S{36}\n$/);
+  // What has arrived still reaches a reader that is slow.
+  const slow = runInBox(source, ["sh", "-c", "head -c 900000 /dev/zero; sleep 20"], { signal: "SIGTERM", reader: "(sleep 2.5; wc -c)" });
+  assert.equal(slow.stdout.trim(), "900000", slow.stderr);
   // A second signal ends the client at once. The first one said what that means.
   const twice = runInBox(source, ["sleep", "20"], { signal: "SIGINT", again: true, slow: 5000 });
   assert.deepEqual([twice.signal, twice.calls.at(-1)], ["SIGINT", "down"], twice.stderr);
@@ -482,6 +497,8 @@ test("run survives a lost output stream and prints nothing twice", () => {
   assert.ok(result.calls.includes("dropped"), result.calls.join());
   // It opens the stream again three times when that brings nothing new.
   assert.equal(runInBox(source, ["true"], { drop: 3, after: 0 }).status, 0);
+  const busy = runInBox(source, ["true"], { refuse: 2 });
+  assert.equal(busy.status, 0, busy.stderr);
   const lost = runInBox(source, ["true"], { drop: 4, after: 0 });
   assert.deepEqual([lost.status, lost.calls.at(-1)], [1, "down"], lost.stderr);
 });
