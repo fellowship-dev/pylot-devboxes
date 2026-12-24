@@ -2,6 +2,7 @@
 import { parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
+import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,6 +10,12 @@ import { execRequest, failedBuild, parseBuildCommand, runBuildCommand, verifyRel
 import { operatorAccess } from "./operators.mjs";
 import { CloudflareProvider, DEFAULT_WAIT_SECONDS, protectForward } from "./provider.mjs";
 import { skillExport } from "./skills.mjs";
+
+// When a host has several addresses, Node 22 and 24 give each one but the last 250 ms to
+// connect. On a slow network that can drop every usable address, and the request fails with
+// ETIMEDOUT within a second. 2.5 s still leaves time for a fourth address within fetch's 10 s
+// connect limit. Keep a longer limit the operator set. packages/cli/src/bin.ts does the same.
+setDefaultAutoSelectFamilyAttemptTimeout(Math.max(2_500, getDefaultAutoSelectFamilyAttemptTimeout()));
 
 const usage = `pylot-cloudflare devbox <command>
   build RECIPE [--check | --refresh] [--wait]  Inspect freshness or prepare a candidate

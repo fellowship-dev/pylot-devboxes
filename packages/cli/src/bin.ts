@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -23,6 +24,11 @@ import { defaultSourceFetcherFactory } from "./sources.js";
 import { httpRuntimeClient } from "./runtime-client.js";
 import { EXIT } from "./exit-codes.js";
 import { defaultStateDir, onceResolved, runMcpServer } from "./mcp/server.js";
+
+// When a host has several addresses, Node 22 and 24 give each one but the last 250 ms to connect,
+// too short on a slow network. 2.5 s still leaves time for a fourth address within fetch's 10 s
+// connect limit. Keep a longer limit the operator set. The Cloudflare client does the same.
+setDefaultAutoSelectFamilyAttemptTimeout(Math.max(2_500, getDefaultAutoSelectFamilyAttemptTimeout()));
 
 /** Root of the installed @pylot-devboxes/runtime package (its main is dist/index.js). */
 function installedRuntimeDir(): string | undefined {
