@@ -239,7 +239,7 @@ async function follow(client, box, turnId, signal) {
     try {
       if (await printTurn(client, turnId, signal, state)) return;
     } catch (error) {
-      if (signal.aborted || !error.cause?.code) throw error;
+      if (signal.aborted || !(error.cause?.code || error.status >= 500)) throw error;
       lost = error;
     }
     if (state.lastEventId !== before) tries = 3;
@@ -305,10 +305,20 @@ async function startInFreeSlot(provider, request, stopHint) {
   }
 }
 
+// Ends a command that would outlast the lease while the box can still report it.
+const LEASE_MARGIN_SECONDS = 15;
+
 function parseRun(args) {
   const end = args.indexOf("--");
-  const { values: { seconds = "600", label, ref, commit }, positionals } = parseArgs({ args: args.slice(0, end < 0 ? undefined : end),
-    allowPositionals: true, options: { seconds: { type: "string" }, label: { type: "string" }, ref: { type: "string" }, commit: { type: "boolean" } } });
+  let parsed;
+  try {
+    parsed = parseArgs({ args: args.slice(0, end < 0 ? undefined : end), allowPositionals: true,
+      options: { seconds: { type: "string" }, label: { type: "string" }, ref: { type: "string" }, commit: { type: "boolean" } } });
+  } catch (error) {
+    // Node advises to put such a DIR after "--", but here the words after it are the command.
+    throw new Error(error.message.replace(/ To specify a positional argument.*/s, " Write a DIR that starts with - as ./-name."));
+  }
+  const { values: { seconds = "600", label, ref, commit }, positionals } = parsed;
   const [recipe, source] = positionals, argv = end < 0 ? [] : args.slice(end + 1);
   if (positionals.length !== 2 || !/^[a-z][a-z0-9-]{0,47}$/.test(recipe) || !source || ref === "" || ref?.startsWith("-") || !argv.length) {
     throw new Error("Use run RECIPE DIR [--seconds N] [--label TEXT] [--ref REF] [--commit] -- <argv...>");
@@ -346,10 +356,17 @@ async function runProject(config, provider, { recipe, label, seconds, argv, ...a
       { say: line => console.error(line), signal: stop.signal });
     let box = await unlessStopped(provider.waitUntilReady(id, { started: true, stopHint: false, seconds: bootSeconds }));
     // Beside the checkout, so that git in the project does not find the checkout's repository.
-    const dest = await unlessStopped(runPush(config, provider, box, { ...args, dest: "../project" }, { packed, say: console.error }));
+    const send = dest => unlessStopped(runPush(config, provider, box, { ...args, dest }, { packed, say: console.error }));
+    const dest = await send("../project").catch(error => {
+      // Mostly the checkout itself is called project. Never after a part was sent.
+      if (!error.unsent || !/ already exists/.test(error.message)) throw error;
+      return send("../local-project");
+    });
     const client = await unlessStopped(runtimeClient(config, provider, id, seen => { box = seen; }));
+    const allowed = Math.max(1, Math.min(seconds, remainingLease(box) - LEASE_MARGIN_SECONDS));
+    if (allowed < seconds) console.error("The lease leaves " + allowed + " seconds for the command, not " + seconds);
     const { turnId } = await unlessStopped(client.exec({ argv: ["sh", "-c", 'cd "$1" && shift && exec "$@"', "run", dest, ...argv],
-      timeoutSeconds: Math.max(1, Math.min(seconds, remainingLease(box))) }));
+      timeoutSeconds: allowed }));
     await unlessStopped(follow(client, box, turnId, stop.signal));
   } catch (error) {
     if (error.refused) throw Object.assign(error, { exitCode: code }); // Nothing started, so there is no box to stop.
@@ -360,7 +377,11 @@ async function runProject(config, provider, { recipe, label, seconds, argv, ...a
   if (failure && code !== 141) console.error("error: " + failure.message.replace(/\.?$/, "") + (failure.cause?.code ? " (" + failure.cause.code + ")." : ".") +
     (failure.message.includes(id) ? "" : " Devbox ID: " + id + ".") + outcome);
   else if (/not confirmed/.test(outcome)) console.error("warning:" + outcome);
-  if (failure) process.exit(code ?? 1); // The work that was given up may still hold connections.
+  if (!failure) return;
+  // Let a slow reader have the output that is still here, but not wait for one that has stopped reading.
+  const taken = [process.stdout, process.stderr].map(stream => new Promise(done => stream.write("", done)));
+  await Promise.race([Promise.all(taken), sleep(2000)]);
+  process.exit(code ?? 1); // The work that was given up may still hold connections.
 }
 
 async function main([group, command, ...args]) {
