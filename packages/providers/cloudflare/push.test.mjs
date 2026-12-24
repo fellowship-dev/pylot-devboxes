@@ -38,7 +38,7 @@ function interruptIn(ms) {
 // The client is busy unpacking and cannot see the signal yet.
 if (unpacking) {
   const { mkdtempSync } = fs;
-  fs.mkdtempSync = (...args) => (process.kill(process.pid, "SIGINT"), mkdtempSync(...args));
+  fs.mkdtempSync = (...args) => (process.kill(process.pid, signal ?? "SIGINT"), mkdtempSync(...args));
   syncBuiltinESMExports();
 }
 const env = { PATH: process.env.PATH, HOME: process.env.GUEST };
@@ -481,6 +481,45 @@ test("run --keep leaves the box running only when the command itself failed or r
     if (status !== undefined) assert.equal(result.status, status, result.stderr);
     assert.equal(result.calls.at(-1), "down", result.stderr);
     assert.doesNotMatch(result.stderr, /Kept/);
+  }
+});
+
+test("run --pull brings files home before the box stops, whatever the command's exit code", () => {
+  const source = write(fresh("source"), { "a.txt": "a\n" }), home = fresh("home");
+  const pulled = (argv, pulls, { flags = [], ...script } = {}) => runInBox(source, argv, { ...script,
+    flags: [...flags, ...pulls.flatMap(([from, to]) => ["--pull", from + ":" + join(home, to)])] });
+  const failed = pulled(["sh", "-c", "mkdir -p out/deep; echo shot > out/deep/b; echo log > run.log; exit 7"], [["out", "one/out"], ["run.log", "one.log"]]);
+  assert.deepEqual([failed.status, failed.stdout, failed.calls.at(-1)], [7, "", "down"], failed.stderr);
+  assert.match(failed.stderr, /\nReceived 1 file, 5 bytes in \S+ s to \S+\/one\/out\nReceived 1 file, 4 bytes in \S+ s to \S+\/one\.log\n$/);
+  assert.deepEqual([snapshot(join(home, "one/out")), readFileSync(join(home, "one.log"), "utf8")], [snapshot(write(fresh("same"), { "deep/b": "shot\n" })), "log\n"]);
+  assert.equal(pulled(["sh", "-c", "echo x > x; sleep 20"], [["x", "late"]], { flags: ["--seconds", "2"] }).status, 124);
+  assert.equal(readFileSync(join(home, "late"), "utf8"), "x\n");
+
+  // One that is not there costs neither the others nor the command's own exit code.
+  for (const [argv, status] of [[["sh", "-c", "echo y > y"], 1], [["sh", "-c", "echo y > y; exit 9"], 9]]) {
+    const result = pulled(argv, [["none", "none"], ["y", "y" + status]]);
+    assert.deepEqual([result.status, result.calls.at(-1)], [status, "down"], result.stderr);
+    assert.match(result.stderr, /\nerror: none was not copied: .*DEST was not changed\.\nReceived 1 file/);
+    assert.equal(readFileSync(join(home, "y" + status), "utf8"), "y\n");
+  }
+  const kept = pulled(["true"], [["none", "none"]], { flags: ["--keep"] });
+  assert.deepEqual([kept.status, kept.calls.includes("down")], [1, false], kept.stderr);
+  assert.match(kept.stderr, /\nKept /);
+
+  const stopped = pulled(["sh", "-c", "echo z > z; sleep 20"], [["z", "z"]], { signal: "SIGINT" });
+  assert.deepEqual([stopped.status, stopped.calls.at(-1)], [130, "down"], stopped.stderr);
+  const copying = pulled(["sh", "-c", "echo z > z; exit 7"], [["z", "z"], ["z", "z2"]], { unpacking: true, signal: "SIGHUP", flags: ["--keep"] });
+  assert.deepEqual([copying.status, copying.calls.at(-1)], [129, "down"], copying.stderr);
+  assert.match(copying.stderr, /\nerror: Interrupted\. .* It has now been stopped\.\n$/);
+  assert.doesNotMatch(copying.stderr, /not copied|Kept/);
+  // In use, what this copy left in /tmp ends with the box.
+  for (const name of readdirSync("/tmp")) if (name.startsWith(".pylot-pull-")) rmSync("/tmp/" + name);
+  assert.deepEqual(readdirSync(home).sort(), ["late", "one", "one.log", "y1", "y9"]);
+
+  // What can be refused here costs no box.
+  for (const [pulls, words] of [[["a.txt:" + join(home, "late")], /already exists/], [["a.txt"], /must be SOURCE:DEST/], [["a:" + join(home, "n"), "b:" + join(home, "n")], /its own DEST/]]) {
+    const result = refused(run(["run", "web", source, ...pulls.flatMap(pull => ["--pull", pull]), "--", "true"]), words);
+    assert.doesNotMatch(result.stderr, /Starting/);
   }
 });
 

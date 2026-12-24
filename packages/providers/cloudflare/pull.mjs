@@ -23,7 +23,7 @@ export function parsePull(args) {
   return { id, source, dest, replace };
 }
 
-function checkDest(dest, replace) {
+export function checkDest(dest, replace) {
   const found = lstatSync(dest, { throwIfNoEntry: false });
   if (found && !replace) throw new Error(dest + " already exists" + (found.isFile() ? ". One file can replace it with --replace" : ""));
   if (found && !found.isFile()) throw new Error(dest + " is not a regular file, so --replace leaves it alone");
@@ -140,12 +140,13 @@ export function unpack(data, tree) {
 }
 
 // Returns what arrived. DEST appears in one step, after all of it was checked.
-// `connect` and `lease` are those of push.
-export async function pull(connect, { source, dest: name, replace, lease }) {
+// `connect` and `lease` are those of push. An abort of `signal` ends the copy too.
+export async function pull(connect, { source, dest: name, replace, lease, signal }) {
   const dest = resolve(name), staging = "/tmp/.pylot-pull-" + randomUUID();
   const stop = new AbortController();
   const end = setTimeout(() => stop.abort(new Error("The lease ended")), lease * 1000);
   const interrupt = () => stop.abort(new Error("Interrupted"));
+  signal?.addEventListener("abort", interrupt, { once: true });
   process.once("SIGINT", interrupt).once("SIGTERM", interrupt); // A second signal ends the client at once.
   const step = (signal, ...args) => overConnection(() => runStep(connect, signal, GUEST, ...args.map(String)));
   let work;

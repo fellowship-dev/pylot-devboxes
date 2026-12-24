@@ -448,10 +448,18 @@ say goes to stderr.
 - **`--seconds N`** limits the command: 600 unless given, 3600 at most, and
   never past the lease. A client at 2.15.0 or newer ends it 15 seconds before
   the lease does, and stderr says so if that leaves less. Starting the box and copying are not counted.
-- **Files made in the box are lost.** Print what you need, or use `up`, `push`
-  and `exec` when you want to look around afterwards.
+- **Files made in the box are lost** unless `--pull SOURCE:DEST` (a client newer
+  than 2.15.0) names them, for example
+  `--pull test-results:/tmp/results-1`. SOURCE is relative to the project in the
+  box. DEST is a path here that must not exist yet, which is checked before a box
+  starts. The copy follows the rules of `pull` below and is made after the
+  command ended by itself or at its time limit, not after a signal. Repeat the
+  option for more. If a copy fails, stderr says so, the others are still made,
+  and the exit code is the command's, or 1 if the command worked. The command
+  then has to end 60 seconds before the lease does, not 15.
 - **`--keep`** (a client at 2.15.0 or newer) leaves the box running when the
-  command itself exits with a code other than 0 or reaches its time limit.
+  command itself exits with a code other than 0 or reaches its time limit, or
+  when a `--pull` failed.
   stderr then has the box ID, the seconds left on the lease, and the `exec` and
   `down` commands. The exit code stays the command's. After a command that
   worked, a signal, a reader that closed the pipe, or a failure before the
