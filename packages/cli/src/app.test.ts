@@ -1669,6 +1669,12 @@ describe("resilient turn streaming (U3)", () => {
     const t = setup();
     expect(await t.run("devbox", "wait", "aaaa", "--bogus")).toBe(2);
     expect(t.stderr()).toContain("unknown option");
+    expect(t.stderr()).not.toContain("Cloudflare");
+    for (const args of [["--provider", "cloudflare", "recipes"], ["ls", "--provider=cloudflare"]]) {
+      const cf = setup();
+      expect(await cf.run("devbox", ...args)).toBe(2);
+      expect(cf.stderr()).toMatch(/unknown option '--provider[^]*\n--provider cloudflare needs the Cloudflare selector first on PATH: https:\S+cloudflare\.md#setup\n$/);
+    }
     expect(await t.run("devbox", "wait")).toBe(2);
     expect(await t.run("devbox", "wait", "--help")).toBe(0);
   });

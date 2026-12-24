@@ -16,6 +16,10 @@ const companion = join(bin, "pylot-cloudflare");
 const profile = join(homedir(), ".config", "pylot-cloudflare", "profile.json");
 const usage = "Usage: node install.mjs [--origin https://pylot-cloudflare.your-account.workers.dev] [--operator NAME]";
 const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  console.log(usage);
+  process.exit(0);
+}
 const flags = {};
 for (let i = 0; i < args.length; i += 2) {
   if (!["--origin", "--operator"].includes(args[i]) || !args[i + 1] || args[i] in flags) throw new Error(usage);

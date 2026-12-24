@@ -7,6 +7,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { gunzipSync } from "node:zlib";
 
 // The real command, HTTP client, runtime server and exec registry. Only the
 // Worker is scripted, and the devbox is a temporary directory, so every step
@@ -36,7 +37,7 @@ function interruptOnce() {
 }
 const runtime = {
   exec({ argv }) {
-    const step = argv[4];
+    const step = argv[4] ?? ""; // Only the commands of push name a step.
     log(step);
     if (step === "part") parts++;
     if ((step === "part" && parts === fail) || (down && parts >= down)) throw new Error("scripted failure");
@@ -192,6 +193,32 @@ test("--ref sends the files of a commit below SOURCE, and --commit makes DEST a 
   sentNothing(refused(push(root, "copy", { flags: ["--ref", "absent"] }), /git rev-parse: /));
   sentNothing(refused(push(join(root, "app/tool"), "copy", { flags: ["--ref", "HEAD"] }), /--ref needs a directory/));
   sentNothing(refused(push(join(root, "app/tool"), "copy", { flags: ["--commit"] }), /--commit needs a directory/));
+});
+
+test("the command in the skill brings back everything since the push, amended commits included", () => {
+  const root = fresh("source"), source = write(join(root, "app"), { "kept.txt": "one\n", "gone.txt": "gone\n", "photo.bin": randomBytes(3000), ".gitignore": "*.log\n" });
+  git(root, "init", "-q");
+  const { status, stderr, guest } = push(source, "mine", { flags: ["--commit"] });
+  assert.equal(status, 0, stderr);
+  const work = join(guest, "mine");
+  write(work, { "kept.txt": "two\n" });
+  git(work, "commit", "-q", "--amend", "-am", "rewritten");
+  git(work, "rm", "-q", "gone.txt");
+  git(work, "commit", "-qm", "second");
+  // Not committed: text that is not UTF-8, spaces at the end of a line, and binary files.
+  write(work, { "new/latin.txt": Buffer.from("caf\xe9  \r\n\n", "latin1"), "photo.bin": randomBytes(3000), "new.bin": randomBytes(200_000), "debug.log": "ignored\n" });
+
+  const skill = readFileSync(new URL("../../../skills/pylot-cli/SKILL.md", import.meta.url), "utf8");
+  const command = /exec "\$id" -- bash -c '([^']*git reflog[^']*)' \| base64 --decode \| gunzip/.exec(skill)[1];
+  const read = run(["exec", id, "--", "bash", "-c", command.replace("/workspace/mine", "mine")], { guest });
+  assert.equal(read.status, 0, read.stdout + read.stderr);
+  assert.match(read.stderr, /^Turn \S+\n$/);
+  writeFileSync(file("changes.patch"), gunzipSync(Buffer.from(read.stdout, "base64")));
+  assert.match(skill, /git apply --directory="\$\(git rev-parse --show-prefix\)" /);
+  git(source, "apply", "--directory=" + git(source, "rev-parse", "--show-prefix"), file("changes.patch"));
+  const expected = snapshot(work);
+  delete expected["debug.log"];
+  assert.deepEqual(snapshot(source), expected);
 });
 
 test("a directory outside git is sent whole, and refused when it holds private names", () => {
