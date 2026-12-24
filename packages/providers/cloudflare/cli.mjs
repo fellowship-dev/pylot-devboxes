@@ -396,12 +396,15 @@ async function runProject(config, provider, { recipe, label, seconds, argv, ...a
     // Beside the checkout, so that git in the project does not find the checkout's repository.
     const send = dest => unlessStopped(runPush(config, provider, box, { ...args, dest }, { packed, say: console.error }));
     const dest = await send("../project").catch(error => {
-      if (!/ already exists/.test(error.message)) throw error;
-      return send("../local-project"); // The checkout itself is called project.
+      // Mostly the checkout itself is called project. Never after a part was sent.
+      if (!error.unsent || !/ already exists/.test(error.message)) throw error;
+      return send("../local-project");
     });
     const client = await unlessStopped(runtimeClient(config, provider, id, seen => { box = seen; }));
+    const allowed = Math.max(1, Math.min(seconds, remainingLease(box) - LEASE_MARGIN_SECONDS));
+    if (allowed < seconds) console.error("The lease leaves " + allowed + " seconds for the command, not " + seconds);
     const { turnId } = await unlessStopped(client.exec({ argv: ["sh", "-c", 'cd "$1" && shift && exec "$@"', "run", dest, ...argv],
-      timeoutSeconds: Math.max(1, Math.min(seconds, remainingLease(box) - LEASE_MARGIN_SECONDS)) }));
+      timeoutSeconds: allowed }));
     await unlessStopped(follow(client, box, turnId, stop.signal));
   } catch (error) {
     if (error.refused) throw Object.assign(error, { exitCode: code }); // Nothing started, so there is no box to stop.
@@ -414,7 +417,8 @@ async function runProject(config, provider, { recipe, label, seconds, argv, ...a
   else if (/not confirmed/.test(outcome)) console.error("warning:" + outcome);
   if (!failure) return;
   // Let a slow reader have the output that is still here, but not wait for one that has stopped reading.
-  await Promise.race([new Promise(done => process.stdout.write("", done)), sleep(2000)]);
+  const taken = [process.stdout, process.stderr].map(stream => new Promise(done => stream.write("", done)));
+  await Promise.race([Promise.all(taken), sleep(2000)]);
   process.exit(code ?? 1); // The work that was given up may still hold connections.
 }
 
