@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { access, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile, chmod } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import { OPERATOR_NAME } from "./operators.mjs";
 
@@ -44,9 +45,12 @@ if (await exists(launcher)) {
 if (await exists(companion) && !(await lstat(companion)).isSymbolicLink()) {
   throw new Error("Existing companion executable is outside this installer");
 }
+// The package this installer came in goes first, so installing from a newer
+// package never leaves the CLI of an earlier one in use. A source checkout has
+// no such file and falls back to the earlier link, then PATH.
 const candidates = process.env.PYLOT_UPSTREAM
   ? [process.env.PYLOT_UPSTREAM]
-  : [upstreamLink, ...(process.env.PATH ?? "").split(delimiter).filter(Boolean).map((dir) => join(dir, "pylot"))];
+  : [fileURLToPath(new URL("../dist/bin.js", import.meta.url)), upstreamLink, ...(process.env.PATH ?? "").split(delimiter).filter(Boolean).map((dir) => join(dir, "pylot"))];
 let upstream;
 for (const candidate of candidates) {
   if (candidate === launcher) continue;
@@ -62,7 +66,9 @@ for (const candidate of candidates) {
   }
 }
 if (!upstream) throw new Error("No pylot-cli executable found. Install pylot-cli first, or set PYLOT_UPSTREAM to its executable");
+const pylotCliDir = dirname(dirname(upstream));
 const directory = dirname(profile);
+let previous;
 const fresh = !(await exists(profile));
 if (fresh) {
   if (!normalizedOrigin) throw new Error("Provide --origin for a fresh Cloudflare profile");
@@ -71,7 +77,7 @@ if (fresh) {
   }
 } else {
   if (operator) throw new Error("--operator names the token of a fresh profile only");
-  const previous = JSON.parse(await readFile(profile, "utf8"));
+  previous = JSON.parse(await readFile(profile, "utf8"));
   if (normalizedOrigin && previous.origin !== normalizedOrigin) throw new Error("Profile already exists for another origin");
   const file = previous.bindingsFile && await exists(previous.bindingsFile) && await lstat(previous.bindingsFile);
   if (!file || !file.isFile() || (file.mode & 0o077)) {
@@ -107,11 +113,21 @@ if (fresh) {
   await mkdir(dirname(directory), { recursive: true, mode: 0o700 });
   const staging = await mkdtemp(directory + ".pending-");
   const bindingsFile = join(directory, "operator.json");
-  const config = { origin: normalizedOrigin, bindingsFile, pylotCliDir: dirname(dirname(upstream)) };
+  const config = { origin: normalizedOrigin, bindingsFile, pylotCliDir };
   const options = { flag: "wx", mode: 0o600 };
   await writeFile(join(staging, "profile.json"), JSON.stringify(config, null, 2) + "\n", options);
   await writeFile(join(staging, "operator.json"), JSON.stringify({ [operator ? "DEVBOX_ACCESS_" + operator : "DEVBOX_ACCESS"]: randomBytes(32).toString("hex") }) + "\n", options);
   await rename(staging, directory);
   process.stdout.write("Import the generated operator binding from " + bindingsFile + " with Wrangler secret bulk.\n");
+} else if (previous.pylotCliDir !== pylotCliDir) {
+  // The client loads its runtime code from this directory. The origin and the
+  // operator binding stay as they were.
+  const pending = profile + "." + randomBytes(6).toString("hex");
+  await writeFile(pending, JSON.stringify({ ...previous, pylotCliDir }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  await rename(pending, profile);
 }
+// Same rule as pylot --version: a source checkout keeps its release version in pylotPublish.
+const { version, pylotPublish } = JSON.parse(await readFile(join(pylotCliDir, "package.json"), "utf8").catch(() => "{}"));
+process.stdout.write("Using pylot-cli " + (pylotPublish?.version ?? version ?? "without a stated version") + " from " + pylotCliDir +
+  (previous && previous.pylotCliDir !== pylotCliDir ? ", was " + previous.pylotCliDir : "") + ".\n");
 process.stdout.write("Installed. Stay in this shell and run pylot devbox --provider cloudflare recipes. If pylot is not found or rejects --provider, run hash -r (Bash) or rehash (zsh) first.\n");
