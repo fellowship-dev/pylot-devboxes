@@ -27,8 +27,12 @@ export const httpRuntimeClient = () => ({
 writeFileSync(file("package.json"), '{"type":"module"}');
 writeFileSync(file("control.mjs"), `
 import { appendFileSync, writeFileSync } from "node:fs";
-const { states, up = 202, down = 200, labels = true, unknownToken, version, interrupt } = JSON.parse(process.env.SCRIPT);
+const { states, up = 202, down = 200, labels = true, unknownToken, version, interrupt, signal = "SIGINT", skip } = JSON.parse(process.env.SCRIPT);
 let { full = 0 } = JSON.parse(process.env.SCRIPT);
+// "skip" moves the clock on: by that many seconds at a refused up, and by 61 at each status read.
+let later = 0;
+const clock = Date.now;
+if (skip) Date.now = () => clock() + later;
 const box = (id, state) => ({ id, recipe: "web", profile: "claude", port: 8080, remainingSeconds: 600,
   expiresAt: new Date(Date.now() + 600000).toISOString(), ...state });
 globalThis.fetch = async (url, { body }) => {
@@ -39,12 +43,13 @@ globalThis.fetch = async (url, { body }) => {
   if (route === "recipes") return Response.json({ version, recipes: {} });
   if (route === "status" && !searchParams.has("id"))
     return Response.json({ devboxes: states.map(state => box("${id}", state)) });
-  if (route === "up" && interrupt === "asleep") setTimeout(() => process.kill(process.pid, "SIGINT"), 300);
-  if (route === "up" && full-- > 0) return Response.json({ error: "The configured concurrent devbox limit has been reached" }, { status: 409 });
+  if (route === "up" && interrupt === "asleep") setTimeout(() => process.kill(process.pid, signal), 300);
   if (route === "up" && interrupt === "asking") {
-    process.kill(process.pid, "SIGINT");
+    process.kill(process.pid, signal);
     await new Promise(done => setTimeout(done, 100));
   }
+  if (route === "up" && full > 0 && skip) later += skip * 1000;
+  if (route === "up" && full-- > 0) return Response.json({ error: "The configured concurrent devbox limit has been reached" }, { status: 409 });
   if (route === "up") return Response.json(up === 202 ? { id: payload.id, running: true, ...(labels && { label: payload.label }) } : { error: "Refused" }, { status: up });
   if (route === "submit") {
     writeFileSync(process.env.SENT, JSON.stringify(payload.prompt));
@@ -53,6 +58,11 @@ globalThis.fetch = async (url, { body }) => {
   if (route === "down" && down !== 200) return new Response(null, { status: down });
   if (route === "down") { states.splice(0, states.length, { state: "terminated", endReason: "operator_stop" });
     return Response.json({ id: payload.id, running: false }); }
+  if (interrupt === "booting") {
+    process.kill(process.pid, signal);
+    await new Promise(done => setTimeout(done, 100));
+  }
+  if (skip) later += 61_000;
   const next = states.length > 1 ? states.shift() : states[0];
   if (!next) return new Response(null, { status: 404 });
   if (next === "lost") throw new TypeError("fetch failed", { cause: Object.assign(new Error("private detail"), { code: "ECONNRESET" }) });
@@ -66,12 +76,12 @@ function run(script, args, env = {}) {
   writeFileSync(file("calls"), "");
   writeFileSync(file("sent"), "null");
   const begun = Date.now();
-  const { status, stdout, stderr } = spawnSync(process.execPath,
+  const { status, signal, stdout, stderr } = spawnSync(process.execPath,
     ["--import", pathToFileURL(file("control.mjs")).href, cli,
       ...(args[0].startsWith("-") ? [] : ["devbox"]), ...args], { encoding: "utf8", env: {
       PATH: process.env.PATH, HOME: home, PYLOT_CLOUDFLARE_CONFIG: file("profile.json"),
       SCRIPT: JSON.stringify(script), CALLS: file("calls"), SENT: file("sent"), ...env } });
-  return { status, stdout, stderr, ms: Date.now() - begun, calls: readFileSync(file("calls"), "utf8").trim().split("\n"),
+  return { status, signal, stdout, stderr, ms: Date.now() - begun, calls: readFileSync(file("calls"), "utf8").trim().split("\n"),
     sent: JSON.parse(readFileSync(file("sent"), "utf8")) };
 }
 // The full ID of a new box is on stderr first and must be in the error too.
@@ -155,6 +165,9 @@ test("up at the limit names --wait, and up --wait waits on stderr and prints onl
   assert.deepEqual(won.calls, ["up", "status", "up", "status"]);
   const never = run({ states: [ready], full: 99 }, ["up", "web", "--wait", "--down-on-failure"], { PYLOT_CLOUDFLARE_WAIT_SECONDS: "1" });
   assert.deepEqual([never.status, never.stdout, never.calls], [1, "", ["up", "status", "up"]]);
+  // Won with 2 of 180 seconds left: the boot gets 60, not 180 more.
+  const late = run({ states: [booting], full: 1, skip: 178 }, ["up", "web", "--wait"]);
+  assert.match(late.stderr, /still booting after 6\d seconds/);
   assert.match(never.stderr, /\nerror: No devbox slot became free in 1 seconds\. No devbox was started, so there is nothing to stop\.\n$/);
 });
 
@@ -163,6 +176,14 @@ test("Ctrl-C ends the wait for a slot, and names a box that started meanwhile", 
   assert.deepEqual([asleep.status, asleep.stdout, asleep.calls], [1, "", ["up", "status"]]);
   assert.match(asleep.stderr, /\nerror: Interrupted while waiting for a free devbox slot\. No devbox was started\.\n$/);
   assert.ok(asleep.ms < 4000, String(asleep.ms));
+  const terminated = run({ states: [ready], full: 99, interrupt: "asleep", signal: "SIGTERM" }, ["up", "web", "--wait"]);
+  assert.deepEqual([terminated.status, terminated.signal, terminated.stderr], [1, null, asleep.stderr.replace(/\S{36}/, terminated.stderr.match(/\S{36}/)[0])]);
+  // No second question to the Worker once the user has ended the wait.
+  const refused = run({ states: [ready], full: 99, interrupt: "asking" }, ["up", "web", "--wait"]);
+  assert.deepEqual([refused.status, refused.calls], [1, ["up"]], refused.stderr);
+  // Once the box has started, a signal ends the client as usual.
+  const boot = run({ states: [booting], interrupt: "booting" }, ["up", "web", "--wait"]);
+  assert.deepEqual([boot.signal, boot.calls], ["SIGINT", ["up", "status"]]);
   const asking = failedUp({ states: [ready], interrupt: "asking" });
   assert.match(asking.error, /^Interrupted, but the Cloudflare devbox \S{36} had just started\. .* Stop it with: pylot-cloudflare devbox down \S{36}$/);
   const stopped = failedUp({ states: [ready], interrupt: "asking" }, ["--down-on-failure"]);

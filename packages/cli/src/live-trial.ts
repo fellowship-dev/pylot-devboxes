@@ -70,7 +70,7 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 export async function runLiveTrial(run: Run = companion) {
   const controller = new AbortController();
   const stop = () => controller.abort();
-  const deadline = Date.now() + 300_000;
+  const deadline = Date.now() + 360_000;
   const call = (args: string[], timeout: number) => {
     const remaining = deadline - Date.now();
     if (remaining <= 0 || controller.signal.aborted) throw new Error("Live trial interrupted or timed out.");
@@ -80,7 +80,8 @@ export async function runLiveTrial(run: Run = companion) {
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
   try {
-    const started = await call(["up", "claude-openseo", "--wait"], 190_000);
+    // The client waits up to 180 s for a slot, and then at least 60 s for the boot.
+    const started = await call(["up", "claude-openseo", "--wait"], 250_000);
     boxId = started.stderr.match(/^Starting (\S+)$/m)?.[1] ?? started.stdout;
     if (!started.ok || !uuid.test(boxId) || boxId !== started.stdout)
       throw new Error("Live trial couldn't start. Check your Cloudflare profile and claude-openseo recipe.");

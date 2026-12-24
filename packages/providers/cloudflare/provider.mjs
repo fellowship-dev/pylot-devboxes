@@ -230,7 +230,7 @@ export class CloudflareProvider {
       if (waited >= limit) {
         throw Object.assign(new Error("No devbox slot became free in " + limit + " seconds. No devbox was started, so there is nothing to stop."), { refused: true });
       }
-      if (told === undefined) {
+      if (told === undefined && !signal.aborted) {
         told = Date.now();
         say("Every devbox slot is taken. Waiting up to " + limit + " seconds for a free one.");
         const boxes = await this.list().catch(() => []);
