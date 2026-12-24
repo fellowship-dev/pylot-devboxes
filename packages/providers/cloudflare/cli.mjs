@@ -41,13 +41,13 @@ const usage = `pylot-cloudflare devbox <command>
   recipes --secrets NAME     Check declared recipe bindings by name without launching
   version                    Print the versions of this client and of the Worker
   status <id>                Check Cloudflare state and service readiness
-  push <id> SOURCE DEST [--ref REF] [--commit]
+  push <id> SOURCE DEST [--ref REF] [--commit] [--replace]
                              Copy a local file or directory into the devbox.
                              A relative DEST is below the checkout. DEST must
-                             not exist: nothing is replaced. In a git
-                             repository, ignored files are left out. --ref sends
-                             the files of a commit instead. --commit makes DEST a
-                             git repository with one commit. Limit: 100 MiB of
+                             not exist, but --replace updates one file there.
+                             In a git repository, ignored files are left out.
+                             --ref sends the files of a commit instead. --commit
+                             makes DEST a git repository with one commit. Limit: 100 MiB of
                              files, 20 MiB compressed
   forward <id> <port>        Forward Pony (8787), status (8080) or declared previewPort
   prompt <id> <text>         Run a guest model turn and wait for completion

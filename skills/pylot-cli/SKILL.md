@@ -129,8 +129,9 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   git repository it sends tracked and untracked files and leaves ignored ones
   out; `--ref REF` sends a commit instead. `--commit` makes DEST a git
   repository, for tools that need one. DEST names the copy itself, is relative
-  to the checkout and must not exist: for a new version use another DEST, or
-  remove the old one with `exec`. Limits: 100 MiB of files, 20 MiB compressed.
+  to the checkout and must not exist. After you edit a file, `push ID FILE DEST --replace`
+  updates that one file in place (2.14.0 or newer). For a new version of a
+  directory use another DEST, or remove the old one with `exec`. Limits: 100 MiB of files, 20 MiB compressed.
   A failed push exits 1 and leaves no part of DEST.
 - **The repository with its history**, for a review or a diff against main.
   Commit first: a bundle holds commits only. In a shallow clone, run
