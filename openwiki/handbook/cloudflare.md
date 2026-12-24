@@ -433,10 +433,14 @@ stops the box. The command's output arrives as it is written, stdout and stderr
 apart, and its exit code is the exit code of `run`. What `run` itself has to
 say goes to stderr.
 
-- **The box never outlives `run`.** It is stopped after a failure, Ctrl-C or
-  `kill` too. The exit code is 1 if the box could not start or the copy failed,
-  124 when the time limit ended the command, 130 or 143 after a signal. If the
-  stop was not confirmed, stderr says so and names the box.
+- **`run` stops its box** after a failure, Ctrl-C, `kill` or a closed terminal
+  too. If the stop was not confirmed, stderr says so and names the box. A client
+  ended by `kill -9`, or by a second Ctrl-C while it stops the box, may leave
+  the box running until its lease ends.
+- **Exit codes of its own:** 1 if the box could not start, the copy failed or
+  the output could not be written, 124 when the time limit ended the command,
+  129, 130 or 143 after a hangup, Ctrl-C or `kill`, and 141 when the reader of
+  its output closed the pipe.
 - **`--seconds N`** limits the command: 600 unless given, 3600 at most, and
   never past the lease. Starting the box and copying are not counted.
 - **Files made in the box are lost.** Print what you need, or use `up`, `push`

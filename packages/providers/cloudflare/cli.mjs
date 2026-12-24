@@ -213,19 +213,24 @@ async function runTurn(config, provider, box, command, args) {
   } else {
     [turnId] = args;
   }
+  onLostOutput((code, reason) => {
+    if (reason) console.error("error: " + reason);
+    process.exit(code);
+  });
   await follow(client, box, turnId, AbortSignal.timeout(Math.max(1, Date.parse(box.expiresAt) - Date.now())));
+}
+
+// A reader such as `head` may close the pipe early. End then as other commands do, with SIGPIPE's
+// code. Only for a turn's output: elsewhere a changed exit code could make a caller repeat an `up`
+// that worked.
+function onLostOutput(end) {
+  process.stdout.on("error", error => error.code === "EPIPE" ? end(141) : end(1, "The output could not be written (" + error.code + ")"));
+  process.stderr.on("error", () => {}); // There is nowhere left to say it, and stdout goes on.
 }
 
 // Prints a turn's output until it ends and takes over its exit code. A stream
 // that is lost is opened again after the last event it brought.
-async function follow(client, box, turnId, signal, closed = () => process.exit(141)) {
-  // A reader such as `head` may close the pipe early. End then as other commands do, with SIGPIPE's
-  // code. Only here: elsewhere a changed exit code could make a caller repeat an `up` that worked.
-  process.stdout.on("error", error => {
-    if (error.code !== "EPIPE") throw error;
-    closed();
-  });
-  process.stderr.on("error", error => { if (error.code !== "EPIPE") throw error; }); // stdout goes on.
+async function follow(client, box, turnId, signal) {
   console.error("Turn " + turnId);
   const state = { wroteText: false };
   for (let tries = 3; ;) {
@@ -238,8 +243,9 @@ async function follow(client, box, turnId, signal, closed = () => process.exit(1
       lost = error;
     }
     if (state.lastEventId !== before) tries = 3;
-    if (--tries <= 0) throw lost ?? new Error("Turn stream closed. Reattach using wait " + box.id + " " + turnId);
-    await sleep(1500);
+    if (tries-- <= 0) throw lost ?? new Error("Turn stream closed. Reattach using wait " + box.id + " " + turnId);
+    await sleep(1500, undefined, { signal }).catch(() => {}); // An abort ends the pause.
+    signal.throwIfAborted();
   }
 }
 
@@ -313,43 +319,47 @@ function parseRun(args) {
   return { recipe, source, seconds: Number(seconds), label, ref, commit, argv };
 }
 
-// One command on a local project, in a box that never outlives it.
+// One command on a local project, in a box that is stopped after a failure or a signal too.
 async function runProject(config, provider, { recipe, label, seconds, argv, ...args }) {
   const packed = pack(args); // Before a box starts, so that a bad DIR costs nothing.
   const id = randomUUID();
   // A signal, or a reader that closed the pipe, ends the work and then the box.
   const stop = new AbortController();
-  const stopped = new Promise((resolve, reject) => stop.signal.addEventListener("abort", () => reject(new Error("Interrupted")), { once: true }));
+  const stopped = new Promise((resolve, reject) => stop.signal.addEventListener("abort", () => reject(stop.signal.reason), { once: true }));
   stopped.catch(() => {});
   let code;
-  const end = exitCode => { code ??= exitCode; stop.abort(); };
-  const signals = { SIGINT: () => end(130), SIGTERM: () => end(143) };
+  const end = (exitCode, reason = "Interrupted") => { code ??= exitCode; stop.abort(new Error(reason)); };
+  onLostOutput(end);
   // A second signal ends the client at once, as usual.
-  for (const [name, handler] of Object.entries(signals)) process.once(name, handler);
+  for (const [name, exitCode] of [["SIGHUP", 129], ["SIGINT", 130], ["SIGTERM", 143]]) process.once(name, () => {
+    console.error("Stopping " + id + ". If you interrupt again, it may run until its lease ends.");
+    end(exitCode);
+  });
   const unlessStopped = work => Promise.race([work, stopped]);
   console.error("Starting " + id);
   let failure;
   try {
     // This one waits for the Worker's answer even after a signal: a stop sent
     // before the start has arrived would find no box.
-    const { bootSeconds } = await startInFreeSlot(provider, { devboxId: id, recipe, label }, false);
+    const { bootSeconds } = await provider.createInFreeSlot({ devboxId: id, recipe, label },
+      { say: line => console.error(line), signal: stop.signal });
     let box = await unlessStopped(provider.waitUntilReady(id, { started: true, stopHint: false, seconds: bootSeconds }));
     // Beside the checkout, so that git in the project does not find the checkout's repository.
     const dest = await unlessStopped(runPush(config, provider, box, { ...args, dest: "../project" }, { packed, say: console.error }));
     const client = await unlessStopped(runtimeClient(config, provider, id, seen => { box = seen; }));
     const { turnId } = await unlessStopped(client.exec({ argv: ["sh", "-c", 'cd "$1" && shift && exec "$@"', "run", dest, ...argv],
       timeoutSeconds: Math.max(1, Math.min(seconds, remainingLease(box))) }));
-    await unlessStopped(follow(client, box, turnId, stop.signal, () => end(141)));
+    await unlessStopped(follow(client, box, turnId, stop.signal));
   } catch (error) {
-    if (error.refused) throw error; // Nothing started, so there is no box to stop.
+    if (error.refused) throw Object.assign(error, { exitCode: code }); // Nothing started, so there is no box to stop.
     failure = error;
   }
   const outcome = await stopAfter(provider, id);
-  if (failure && code !== 141) console.error("error: " + failure.message.replace(/\.?$/, ".") +
+  if (stop.signal.aborted) failure ??= stop.signal.reason; // It may also come while the box stops.
+  if (failure && code !== 141) console.error("error: " + failure.message.replace(/\.?$/, "") + (failure.cause?.code ? " (" + failure.cause.code + ")." : ".") +
     (failure.message.includes(id) ? "" : " Devbox ID: " + id + ".") + outcome);
   else if (/not confirmed/.test(outcome)) console.error("warning:" + outcome);
   if (failure) process.exit(code ?? 1); // The work that was given up may still hold connections.
-  for (const [name, handler] of Object.entries(signals)) process.off(name, handler);
 }
 
 async function main([group, command, ...args]) {
@@ -515,5 +525,5 @@ async function main([group, command, ...args]) {
 
 main(process.argv.slice(2)).catch((error) => {
   console.error("error: " + error.message);
-  process.exitCode = 1;
+  process.exitCode = error.exitCode ?? 1;
 });
