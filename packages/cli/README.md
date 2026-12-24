@@ -8,7 +8,7 @@ working in your own checkout.
 With Node.js 22 or newer, run this from any directory.
 
 ```sh
-npx --yes pylot-cli@2.13.0 try
+npx --yes pylot-cli@2.14.0 try
 ```
 
 This local replay checks a real OpenSEO patch. Look for `SEO url api`
@@ -19,7 +19,7 @@ changing to `SEO URL API`. No new model turn runs or devbox starts.
 Check the prerequisites on this machine.
 
 ```sh
-npx --yes pylot-cli@2.13.0 doctor
+npx --yes pylot-cli@2.14.0 doctor
 ```
 
 For a live task, choose [AWS](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/handbook/aws-quickstart.md)

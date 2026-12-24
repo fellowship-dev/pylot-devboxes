@@ -134,7 +134,7 @@ only the person can do: an agent stops there, says what to do and waits.
 
    ```bash
    prefix="$HOME/.local/share/pylot-preview" &&
-   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.13.0/pylot-cli-2.13.0.tgz &&
+   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.14.0/pylot-cli-2.14.0.tgz &&
    export PATH="$HOME/.local/bin:$prefix/bin:$PATH" &&
    export PYLOT_UPSTREAM="$prefix/bin/pylot" &&
    cd "$prefix/lib/node_modules/pylot-cli/cloudflare" &&
@@ -556,7 +556,7 @@ at once and name it. When `up --wait` fails, the error says whether the box
 still runs; add `--down-on-failure` to have it stopped. Up to 2.11.0, these
 commands fail at once on a booting box.
 
-**When every slot is taken.** On a client newer than 2.13.0, `up --wait` also
+**When every slot is taken.** On a client at 2.14.0 or newer, `up --wait` also
 waits for a free slot, within the same limit. It says so on stderr, with when
 the next lease ends, and asks again every five seconds. A slot won late still
 leaves the box up to 60 seconds to boot, so the whole wait can be that much
