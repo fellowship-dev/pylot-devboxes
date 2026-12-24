@@ -1,0 +1,258 @@
+// Copies a file or directory into a devbox over the runtime's exec route. A
+// command there has no stdin, so the bytes travel as base64 arguments. Both
+// ends run on Node, which the runtime itself needs, so no tar is involved.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { parseArgs } from "node:util";
+import { gzipSync } from "node:zlib";
+
+const MiB = 1024 * 1024;
+const MAX_BYTES = 100 * MiB, MAX_PACKED = 20 * MiB;
+// Linux caps one argument at 131072 bytes with its terminator, and the runtime
+// one request at 1 MiB (MAX_BODY_BYTES). This is 983040 characters a request.
+const PART_BYTES = 720 * 1024, ARGUMENT = 131_000;
+const PARALLEL = 4;
+// Never sent from a directory outside git, where nothing says what to ignore.
+const PRIVATE = /^(?:\.env(?!\.(?:example|sample)$)(?:\..+)?|\.git|\.ssh|\.aws|\.netrc)$/;
+
+export function parsePush(args) {
+  const { values: { ref, commit }, positionals } = parseArgs({ args, allowPositionals: true,
+    options: { ref: { type: "string" }, commit: { type: "boolean" } } });
+  const [id, source, dest] = positionals;
+  if (positionals.length !== 3 || !source || !dest || ref === "" || ref?.startsWith("-")) {
+    throw new Error("Use push <id> SOURCE DEST [--ref REF] [--commit]");
+  }
+  return { id, source, dest, ref, commit };
+}
+
+function git(directory, args, input) {
+  try {
+    return execFileSync("git", ["-C", directory, ...args],
+      { input, maxBuffer: 2 * MAX_BYTES, stdio: "pipe", env: { ...process.env, LC_ALL: "C" } });
+  } catch (error) {
+    if (error.code === "ENOENT") throw new Error("push needs git on this machine to choose the files of a directory");
+    throw new Error("git " + args[0] + ": " + (error.stderr?.toString().trim() || error.message));
+  }
+}
+
+// A name that is not UTF-8 is an error here, never a file left out silently.
+const text = bytes => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+const lines = bytes => text(bytes).split("\0").filter(Boolean);
+
+// Tracked files plus the untracked ones git does not ignore, or undefined
+// outside a repository.
+function worktree(directory) {
+  let found;
+  try {
+    found = new Set(lines(git(directory, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])));
+  } catch (error) {
+    if (/not a git repository/.test(error.message)) return undefined;
+    throw error;
+  }
+  // The index still lists files below a directory that is now a file or a link.
+  const replaced = path => path !== "." && (found.has(path) || replaced(dirname(path)));
+  return [...found].filter(path => !replaced(dirname(path)));
+}
+
+function tooLarge(bytes) {
+  if (bytes > MAX_BYTES) throw new Error("SOURCE has more than " + MAX_BYTES / MiB + " MiB of files, the limit of one push");
+}
+
+function fromDisk(source) {
+  const root = realpathSync(source);
+  const tracked = lstatSync(root).isDirectory() ? worktree(root) : undefined;
+  const entries = [];
+  let bytes = 0;
+  function add(path) {
+    const file = join(root, path);
+    // A file deleted in the worktree is still in the index.
+    const found = lstatSync(file, { throwIfNoEntry: !tracked });
+    if (!found) return;
+    if (found.isSymbolicLink()) {
+      entries.push({ path, link: text(readlinkSync(file, "buffer")) });
+    } else if (found.isFile()) {
+      tooLarge(bytes += found.size);
+      entries.push({ path, mode: found.mode & 0o111 ? 0o755 : 0o644, content: readFileSync(file) });
+    } else if (found.isDirectory()) {
+      entries.push({ path });
+      // Inside a repository git names a directory only for a nested repository
+      // or a submodule. One without .git is a submodule nobody checked out.
+      const names = !tracked ? readdirSync(file) : !path ? tracked : existsSync(join(file, ".git")) ? worktree(file) : [];
+      const secret = !tracked && names.find(name => PRIVATE.test(name));
+      if (secret) {
+        throw new Error("SOURCE is not in a git repository and holds " + JSON.stringify(join(path, secret)) +
+          ", which may be private. Push a directory without it");
+      }
+      for (const name of names) add(join(path, name));
+    } else {
+      throw new Error("Cannot send " + JSON.stringify(file) + ": it is not a file, a directory or a link");
+    }
+  }
+  add("");
+  return { entries };
+}
+
+function fromCommit(source, ref) {
+  if (!lstatSync(realpathSync(source)).isDirectory()) throw new Error("--ref needs a directory as SOURCE");
+  const commit = text(git(source, ["rev-parse", "--verify", ref + "^{commit}"])).trim();
+  const rows = lines(git(source, ["ls-tree", "-r", "-l", "-z", commit]))
+    .map(row => /^(\d+) (\w+) (\w+) +(\S+)\t(.*)$/s.exec(row).slice(1));
+  const blobs = rows.filter(([, type]) => type === "blob");
+  tooLarge(blobs.reduce((sum, [, , , size]) => sum + Number(size), 0));
+  const out = git(source, ["cat-file", "--batch"], blobs.map(([, , object]) => object + "\n").join(""));
+  let at = 0;
+  const entries = rows.map(([mode, type, object, size, path]) => {
+    if (type !== "blob") return { path }; // A submodule is an empty directory.
+    const header = object + " blob " + size + "\n";
+    const start = at + header.length;
+    if (out.toString("latin1", at, start) !== header) throw new Error("git cat-file: " + object + " cannot be read");
+    at = start + Number(size) + 1;
+    const content = out.subarray(start, at - 1);
+    return mode === "120000" ? { path, link: text(content) } : { path, mode: mode === "100755" ? 0o755 : 0o644, content };
+  });
+  return { entries: [{ path: "" }, ...entries], commit };
+}
+
+// One JSON line that names every entry, then the contents in the same order.
+export function pack({ source, ref, commit }) {
+  const packed = ref ? fromCommit(source, ref) : fromDisk(source);
+  const contents = packed.entries.filter(({ content }) => content).map(({ content }) => content);
+  const files = packed.entries.filter(({ content, link }) => content || link !== undefined).length;
+  if (!files) throw new Error("SOURCE has no files to send. In a git repository, ignored files are left out");
+  if (commit && packed.entries[0].content) throw new Error("--commit needs a directory as SOURCE");
+  const list = packed.entries.map(({ content, ...entry }) => ({ ...entry, size: content?.length }));
+  const data = gzipSync(Buffer.concat([Buffer.from(JSON.stringify(list) + "\n"), ...contents]));
+  if (data.length > MAX_PACKED) {
+    throw new Error("SOURCE is " + (data.length / MiB).toFixed(1) + " MiB compressed. The limit of one push is " + MAX_PACKED / MiB + " MiB");
+  }
+  const parts = Math.ceil(data.length / PART_BYTES);
+  return { data, files, bytes: contents.reduce((sum, { length }) => sum + length, 0), parts, from: packed.commit,
+    // An allowance, not a measurement: a push that starts later than this is
+    // likely to be cut off by the end of the lease.
+    seconds: 10 + 2 * parts };
+}
+
+// Runs in the devbox, as text. Every value arrives as an argument, so no shell
+// or script source ever contains a name.
+function pylotPush(step, ...args) {
+  const fs = require("node:fs"), path = require("node:path");
+  const absent = dest => {
+    if (fs.lstatSync(dest, { throwIfNoEntry: false })) throw new Error(dest + " already exists");
+  };
+  const steps = {
+    // Work beside DEST, or in its nearest parent that exists, so that the last
+    // step is a rename within one filesystem.
+    open(name) {
+      const dest = path.resolve(name);
+      absent(dest);
+      let near = path.dirname(dest);
+      while (!fs.existsSync(near)) near = path.dirname(near);
+      console.log(JSON.stringify({ dest, staging: fs.mkdtempSync(path.join(near, ".pylot-push-")) }));
+    },
+    part(staging, index, ...chunks) {
+      fs.writeFileSync(path.join(staging, index), Buffer.from(chunks.join(""), "base64"));
+    },
+    close(staging, dest, parts, size, sha256, commit) {
+      const packed = Buffer.concat(Array.from({ length: Number(parts) }, (_, i) => fs.readFileSync(path.join(staging, String(i)))));
+      if (packed.length !== Number(size) || require("node:crypto").createHash("sha256").update(packed).digest("hex") !== sha256) {
+        throw new Error("The bytes that arrived are not the ones sent");
+      }
+      const data = require("node:zlib").gunzipSync(packed);
+      const tree = path.join(staging, "tree");
+      let at = data.indexOf(10) + 1;
+      for (const entry of JSON.parse(data.toString("utf8", 0, at))) {
+        const file = path.join(tree, entry.path);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        if (entry.link !== undefined) fs.symlinkSync(entry.link, file);
+        else if (entry.size === undefined) fs.mkdirSync(file, { recursive: true });
+        else {
+          fs.writeFileSync(file, data.subarray(at, at += entry.size));
+          fs.chmodSync(file, entry.mode);
+        }
+      }
+      if (commit) {
+        // No automatic gc: it would keep working in the tree while it moves.
+        const git = (...words) => require("node:child_process").execFileSync("git", ["-C", tree,
+          "-c", "user.name=pylot", "-c", "user.email=pylot@localhost", "-c", "commit.gpgSign=false",
+          "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", ...words], { stdio: ["ignore", "ignore", "pipe"] });
+        git("init", "-q", "-b", "main");
+        git("add", "--all", "--force");
+        git("commit", "-q", "-m", "Files copied by pylot push");
+      }
+      absent(dest);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      // Neither call replaces a file or a directory with something in it.
+      if (fs.statSync(tree).isDirectory()) fs.renameSync(tree, dest);
+      else fs.linkSync(tree, dest);
+      fs.rmSync(staging, { recursive: true, force: true });
+    },
+    drop(staging) {
+      fs.rmSync(staging, { recursive: true, force: true, maxRetries: 5 });
+    },
+  };
+  try {
+    steps[step](...args);
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}
+const GUEST = "(" + pylotPush.toString() + ")(...process.argv.slice(1))";
+
+async function run(client, signal, ...args) {
+  signal.throwIfAborted();
+  const { turnId } = await client.exec({ argv: ["node", "-e", GUEST, "--", ...args] });
+  const output = { stdout: "", stderr: "" };
+  let exitCode;
+  // Event 0 repeats the arguments. Asking for what follows it saves reading
+  // every part back.
+  for await (const { kind, event, end } of client.events(turnId, { signal, lastEventId: 0 })) {
+    if (event?.type === "tool_result") output[event.name] += event.output;
+    if (event?.type === "done") ({ exitCode } = event);
+    if (kind !== "end") continue;
+    if (exitCode === 0) return output.stdout;
+    throw Object.assign(new Error(output.stderr.trim() || end.error || "The copy step exited with " + exitCode), { answered: true });
+  }
+  throw new Error("The connection to the devbox closed");
+}
+
+// Sends each request once. Returns the absolute DEST in the devbox.
+export async function push(client, { data, parts }, { dest, commit, expiresAt }) {
+  const stop = new AbortController();
+  const lease = setTimeout(() => stop.abort(new Error("The lease ended")), Math.max(1, Date.parse(expiresAt) - Date.now()));
+  // A second signal ends the client at once, as usual.
+  const interrupt = () => stop.abort(new Error("Interrupted"));
+  process.once("SIGINT", interrupt).once("SIGTERM", interrupt);
+  let staging, closing = false;
+  try {
+    const opened = JSON.parse(await run(client, stop.signal, "open", dest));
+    ({ staging } = opened);
+    let next = 0;
+    await Promise.all(Array.from({ length: PARALLEL }, async () => {
+      try {
+        while (next < parts) {
+          const index = next++;
+          const encoded = data.subarray(index * PART_BYTES, (index + 1) * PART_BYTES).toString("base64");
+          const chunks = Array.from({ length: Math.ceil(encoded.length / ARGUMENT) }, (_, i) => encoded.slice(i * ARGUMENT, (i + 1) * ARGUMENT));
+          await run(client, stop.signal, "part", staging, String(index), ...chunks);
+        }
+      } catch (error) {
+        stop.abort(error); // The first reason is the one kept.
+      }
+    }));
+    stop.signal.throwIfAborted();
+    closing = true;
+    await run(client, stop.signal, "close", staging, opened.dest, String(parts), String(data.length),
+      createHash("sha256").update(data).digest("hex"), commit ? "commit" : "");
+    return opened.dest;
+  } catch (error) {
+    const left = staging && await run(client, AbortSignal.timeout(20_000), "drop", staging).then(() => "",
+      () => " Temporary files may remain in " + staging + " until the devbox stops.");
+    throw new Error(error.message.replace(/\.?$/, ".") + (closing && !error.answered
+      ? " The last step was not confirmed: check whether DEST exists before pushing again." : " DEST was not changed.") + (left || ""));
+  } finally {
+    clearTimeout(lease);
+  }
+}

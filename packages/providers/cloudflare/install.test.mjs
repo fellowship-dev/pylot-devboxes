@@ -98,6 +98,7 @@ test("installed selector runs the operator flow from a clean profile against sim
     return true;
   });
   assert.match(run("up", "rails", "--build", id), /^[a-f0-9-]{36}$/);
+  assert.match(run("--help"), /\n  push <id> SOURCE DEST /);
 });
 
 test("interruption before profile publication is retryable and cannot redirect an existing operator", () => {

@@ -174,7 +174,7 @@ test("help is printed for every command without a profile or a request", () => {
     assert.match(result.stdout, /^pylot-cloudflare devbox <command>\n/);
   };
   for (const command of ["build", "lifecycle", "verify", "builds", "promote", "rollback", "up", "ls", "list", "usage", "export", "recipes",
-    "status", "forward", "prompt", "submit", "submit-once", "cancel", "turns", "submit-exec", "exec", "wait", "inference-receipt",
+    "status", "push", "forward", "prompt", "submit", "submit-once", "cancel", "turns", "submit-exec", "exec", "wait", "inference-receipt",
     "revoke-inference", "down"]) help([command, "--help"]);
   for (const args of [["--help"], ["-h"], ["up", "-h"], ["up", "web", "--help"], ["status", id, "-h"], ["exec", id, "--help"],
     ["prompt", "--help", "text"]]) help(args);

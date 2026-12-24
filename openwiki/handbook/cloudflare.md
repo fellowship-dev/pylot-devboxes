@@ -20,6 +20,7 @@ sources:
   - resource: repo://packages/providers/cloudflare/fixture/hook.sh
   - resource: repo://packages/providers/cloudflare/build-cli.mjs
   - resource: repo://packages/providers/cloudflare/cli.mjs
+  - resource: repo://packages/providers/cloudflare/push.mjs
   - resource: repo://packages/providers/cloudflare/github-app.mjs
   - resource: repo://packages/core/src/usage-export.ts
 ---
@@ -236,6 +237,41 @@ unambiguous prefixes work with `status`, `exec <id> -- <argv...>`, and
 verbs. Use `up pony --wait` and `forward <id> 8787` for the standalone app.
 Port 8080 forwarding exposes read-only runtime status.
 
+**Copy local files in.** With a client newer than 2.11.0, `push` copies a
+file or a directory from your machine into a ready box, on any runtime recipe
+and with no Worker change. Use it for uncommitted work, or for a private
+repository the box has no credential for.
+
+```sh
+pylot devbox --provider cloudflare push "$id" . /workspace/mine
+pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && npm test'
+```
+
+- **What is sent.** Inside a git repository: tracked files as they are on
+  disk, plus untracked files git does not ignore. Ignored files stay out, and
+  so does `.git`. A tracked `.env` is sent. Outside a repository:
+  everything, unless it holds `.env` (or `.env.*`, except `.env.example` and
+  `.env.sample`), `.git`, `.ssh`, `.aws` or `.netrc`; then nothing is sent. A
+  single file named as SOURCE is always sent. Links stay links, executable
+  bits are kept, and empty directories arrive only from outside a repository.
+- **`--ref REF`** sends the files of a commit instead, below SOURCE and
+  without the changes on disk. Submodules arrive as empty directories.
+- **`--commit`** makes DEST a git repository with one commit, for tools that
+  need one.
+- **DEST** is the name the copy gets, not a directory to put it in. A relative
+  one starts at the recipe's checkout, `/workspace/<repository>`. It must not
+  exist: `push` replaces nothing. To send a new version, use another DEST or
+  remove the old one first with `exec`.
+- **Limits.** 100 MiB of files and 20 MiB compressed. A larger source, or a
+  lease about to end, is refused before anything is sent.
+- **Failure.** DEST appears only after the size and SHA-256 of what arrived
+  match, so a failed or interrupted push leaves no part of it, exits 1 and
+  removes its temporary files. The error says when it could not confirm that.
+
+The bytes travel as arguments of ordinary commands. The runtime keeps the last
+50 command records, and the largest push adds about 30, so read the result of
+an earlier command first. `turns` shortens the text of long commands.
+
 **Help and version.** After 2.11.0, `--help` or `-h` after any command prints
 the command list, exits 0 and needs no profile or Worker. Everything after a
 `--` belongs to the guest command. After `prompt`, `submit` and `submit-once`
@@ -305,6 +341,14 @@ foreground command as a tracked turn instead. Give it a timeout in whole
 seconds within the remaining lease. The CLI exits with a turn ID.
 The default `runtime-probe` recipe in this example has a 720-second lease.
 Check that at least 650 seconds remain after setup.
+
+**Commands need no model login.** `claude-pony` is only needed for model
+turns. To run commands, use `runtime-probe`: the same checkout, boot script,
+default instance type and default lease, and it starts without the Worker's
+Claude token. It holds a placeholder login instead, refuses `prompt` and
+`submit`, and reports no model usage or skill telemetry. If your recipe map
+has replaced the default one, any recipe whose `profile` is `fixture` in
+`recipes` works this way on its own repository.
 
 ```sh
 id=$(pylot devbox --provider cloudflare up runtime-probe --wait) || exit 1

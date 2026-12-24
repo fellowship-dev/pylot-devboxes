@@ -1,6 +1,6 @@
 ---
 name: pylot-cli
-description: Operate self-hosted devboxes with pylot-cli on either route. On AWS Lambda MicroVMs, use the pylot MCP tools when the host has them and the `pylot devbox` CLI otherwise. On Cloudflare Containers, use `pylot devbox --provider cloudflare`, which is a different command set. Use to build an image, boot a devbox, prompt the coding agent inside it, read results and logs, browse an app port, open a PR, and suspend, resume or tear it down. For writing or fixing an AWS recipe, use the devbox-recipe skill.
+description: Operate self-hosted devboxes with pylot-cli on either route. On AWS Lambda MicroVMs, use the pylot MCP tools when the host has them and the `pylot devbox` CLI otherwise. On Cloudflare Containers, use `pylot devbox --provider cloudflare`, which is a different command set and copies local files into a box with `push`. Use to build an image, boot a devbox, prompt the coding agent inside it, read results and logs, browse an app port, open a PR, and suspend, resume or tear it down. For writing or fixing an AWS recipe, use the devbox-recipe skill.
 metadata:
   version: 2.11.0
 ---
@@ -55,6 +55,7 @@ With that done:
 pylot devbox --provider cloudflare recipes                    # JSON: name -> kind, port, profile (none, claude, codex, fixture), leaseSeconds
 id=$(pylot devbox --provider cloudflare up web --wait)        # `web` stands for a name from `recipes`. stdout: the id only. stderr: "Starting <id>" first
 pylot devbox --provider cloudflare status "$id" --json        # state, expiresAt, remainingSeconds
+pylot devbox --provider cloudflare push "$id" . /workspace/mine   # copy local files in, uncommitted work included; DEST must not exist
 pylot devbox --provider cloudflare exec "$id" -- git log -1   # a command, no model; waits; fixed limit 60 s
 pylot devbox --provider cloudflare prompt "$id" '<self-contained task>'   # a model turn; always waits and streams the answer
 request=$(node -p 'crypto.randomUUID()')                      # one lowercase UUID v4 per task, generated once
@@ -93,7 +94,7 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   matches that ID" means the token was accepted and the id is wrong or too old
   to be listed. An older client can say it for a refused token too: run `ls`.
 - **No retry loop while a box boots.** `exec`, `prompt`, `submit`,
-  `submit-once`, `submit-exec`, `turns`, `wait`, `cancel` and `forward` wait
+  `submit-once`, `submit-exec`, `push`, `turns`, `wait`, `cancel` and `forward` wait
   for a booting box, and fail at once with the state on a `failed`,
   `terminating` or `terminated` one. The limit, also for `up --wait`, is
   180 s and never past the lease; `PYLOT_CLOUDFLARE_WAIT_SECONDS` (0 to 3600)
@@ -106,6 +107,18 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   `stoppedAt` and `endReason` (`operator_stop`, `lease_expired`,
   `container_exited` or `start_failed`), `readyAt` if it was seen ready, and
   `failure` if its container exited in a known boot stage.
+- **Your local files in the box: `push ID SOURCE DEST`** (a client newer than
+  2.11.0). Do not pack and encode files into `exec` arguments yourself. From a
+  git repository it sends tracked and untracked files and leaves ignored ones
+  out; `--ref REF` sends a commit instead. `--commit` makes DEST a git
+  repository, for tools that need one. DEST names the copy itself, is relative
+  to the checkout and must not exist: for a new version use another DEST, or
+  remove the old one with `exec`. Limits: 100 MiB of files, 20 MiB compressed.
+  A failed push exits 1 and leaves no part of DEST.
+- **Only commands to run? Pick a recipe whose `profile` is `fixture`**, such as
+  the default `runtime-probe`. It is the same machine as `claude-pony` without
+  the model login, and refuses `prompt` and `submit`. Use a `claude` or `codex`
+  recipe only when you need model turns.
 - **`exec ID -- argv`**: the `--` is required and there are no options
   (no `--cwd`, `--json`, `--timeout`). It exits with the command's exit code,
   or 1 when the command timed out or could not run.
