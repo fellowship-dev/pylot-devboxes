@@ -9,6 +9,7 @@ import { delimiter, dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { registerHooks } from "node:module";
 import { CloudflareProvider } from "./provider.mjs";
+import { defaultConfig } from "./recipes.mjs";
 
 const hooks = registerHooks({
   resolve(name, context, next) {
@@ -51,9 +52,9 @@ function fixture(t) {
   registry.env = env;
   registry.ctx = { storage: store() };
   const send = (url, init) => worker.fetch(new Request(url, init), env);
-  const call = async (path, body) => {
+  const call = async (path, body, key = access) => {
     const response = await send(origin + "/__devbox/" + path, {
-      method: body ? "POST" : "GET", headers: { "x-devbox-access": access }, body: body && JSON.stringify(body) });
+      method: body ? "POST" : "GET", headers: { "x-devbox-access": key }, body: body && JSON.stringify(body) });
     return { http: response.status, ...await response.json().catch(() => ({})) };
   };
   const up = async () => {
@@ -62,7 +63,7 @@ function fixture(t) {
     return id;
   };
   return {
-    registry, call, up, send, box: id => env.PONY.getByName(id), container: id => env.PONY.getByName(id).ctx.container,
+    env, registry, call, up, send, box: id => env.PONY.getByName(id), container: id => env.PONY.getByName(id).ctx.container,
     tick: ms => t.mock.timers.tick(ms),
     down: async id => assert.equal((await call("down", { id })).running, false),
     status: async id => (await call("status?id=" + id)).devbox,
@@ -379,4 +380,76 @@ test("the boot script reports the stage it exited in and keeps its exit code", a
   assert.equal(await boot("npm", "true"), 9);
   assert.deepEqual(reports, ["system-packages", "root-setup", "runtime-install"]
     .map(stage => ["POST", "/box/v1/boot-exit", "Bearer session", stage]));
+});
+
+test("a box keeps the operator and label it was started with, and no token", async t => {
+  const { env, call, registry } = fixture(t);
+  const a = "1".repeat(64), b = "2".repeat(64);
+  Object.assign(env, { DEVBOX_ACCESS_A: a, DEVBOX_ACCESS_B: b });
+  const replies = [];
+  const ask = async (...args) => { const reply = await call(...args); replies.push(reply); return reply; };
+  const start = async (key, label) => {
+    const id = crypto.randomUUID();
+    assert.equal((await ask("up", { id, recipe: "runtime-probe", label }, key)).http, 202);
+    return id;
+  };
+  // The last one is what a client from before labels sends.
+  const ids = [await start(a, "run-42"), await start(b, "z".repeat(160)), await start(access)];
+  const expected = [["A", "run-42"], ["B", "z".repeat(160)], ["default", undefined]];
+  const recorded = async () => {
+    const { devboxes } = await ask("status?all=1", undefined, b);
+    const listed = ids.map(id => devboxes.find(box => box.id === id));
+    const read = [];
+    for (const id of ids) read.push((await ask("status?id=" + id)).devbox);
+    for (const boxes of [listed, read]) assert.deepEqual(boxes.map(box => [box.operator, box.label]), expected);
+    assert.equal("label" in read[2], false);
+  };
+  await recorded();
+  // Attribution is not access: B can stop what A started.
+  assert.equal((await ask("down", { id: ids[0] }, b)).running, false);
+  await recorded();
+
+  const before = (await registry.list()).length;
+  for (const label of ["", "two words", "-x", "quote\"", "line\nbreak", "a".repeat(161), 5, null]) {
+    assert.equal((await ask("up", { id: crypto.randomUUID(), recipe: "runtime-probe", label })).http, 400);
+  }
+  assert.equal((await registry.list()).length, before);
+  for (const token of [a, b, access]) assert.ok(!JSON.stringify(replies).includes(token));
+});
+
+test("recipes lists the lease a box from each recipe gets", async t => {
+  const { env, call, send } = fixture(t);
+  t.mock.method(globalThis, "fetch", send);
+  const provider = new CloudflareProvider({ origin, access });
+  const probe = defaultConfig.recipes["runtime-probe"];
+  const recipes = { long: { ...probe, leaseSeconds: 1200 }, plain: probe };
+  for (const [config, plain] of [[{ recipes }, 720], [{ recipes, leaseSeconds: 900 }, 900]]) {
+    env.PYLOT_CONFIG = config;
+    const listed = await provider.recipes();
+    assert.deepEqual([listed.long.leaseSeconds, listed.plain.leaseSeconds], [1200, plain]);
+    for (const recipe of ["long", "plain"]) {
+      const { createdAt, expiresAt } = await call("up", { id: crypto.randomUUID(), recipe });
+      assert.equal(Date.parse(expiresAt) - Date.parse(createdAt), listed[recipe].leaseSeconds * 1000);
+    }
+  }
+});
+
+test("a token the Worker does not know is not reported as an unknown box", async t => {
+  const { env, up, send } = fixture(t);
+  t.mock.method(globalThis, "fetch", send);
+  const id = await up(), unbound = "3".repeat(64);
+  const provider = new CloudflareProvider({ origin, access: unbound, bindingsFile: "/home/me/operator.json" });
+  for (const ask of [() => provider.list(), () => provider.list({ all: true }), () => provider.recipes(), () => provider.get(id),
+    () => provider.create({ devboxId: crypto.randomUUID(), recipe: "runtime-probe" })]) {
+    await assert.rejects(ask(), error => {
+      assert.match(error.message, /did not accept this operator token, or the origin is wrong.* token in \/home\/me\/operator\.json is bound/);
+      assert.doesNotMatch(error.message, /DEVBOX_ACCESS|[a-f0-9]{64}|matches/);
+      return true;
+    });
+  }
+  const accepted = new CloudflareProvider({ origin, access });
+  assert.equal(await accepted.get(crypto.randomUUID()), undefined);
+  // An unreadable recipe map does not hide that answer.
+  env.PYLOT_CONFIG = "{";
+  assert.equal(await accepted.get(crypto.randomUUID()), undefined);
 });

@@ -316,6 +316,7 @@ async function pack() {
       `${label}: second Cloudflare install preserves operator profile and binding`);
     check(sh("pylot", ["devbox", "--provider", "cloudflare", "--help"], cfOptions).includes("pylot-cloudflare devbox") &&
       sh("pylot", ["devbox", "--help"], cfOptions).includes("init"), `${label}: selector routes Cloudflare and upstream separately`);
+    check(sh("pylot-cloudflare", ["--version"], cfOptions).trim() === pub.version, `${label}: the installed Cloudflare companion states the package version`);
     log(JSON.stringify({ scope: "staged-local-install", label, node: process.version,
       os: process.platform, package: pub.name, version: pub.version, integrity: packed.integrity,
       installMs, configuredMs, reinstallAndHelpMs: elapsed(), cloudProvisioned: false }));

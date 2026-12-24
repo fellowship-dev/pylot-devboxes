@@ -1,6 +1,6 @@
 // Installs only the control client and a selector. It does not deploy Cloudflare or request credentials.
 import { constants } from "node:fs";
-import { access, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, symlink, writeFile, chmod } from "node:fs/promises";
+import { access, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile, chmod } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -85,6 +85,11 @@ for (const name of ["cli.mjs", "build-cli.mjs", "provider.mjs", "usage.mjs", "sk
   await copyFile(new URL("./" + name, import.meta.url), join(destination, name));
   await chmod(join(destination, name), name === "cli.mjs" ? 0o700 : 0o600);
 }
+// The copy cannot see the package it came from. A source checkout has no version
+// to state, and must not keep the one of an earlier install.
+const release = await readFile(new URL("../package.json", import.meta.url), "utf8").catch(() => null);
+await rm(join(destination, "version.json"), { force: true });
+if (release) await writeFile(join(destination, "version.json"), JSON.stringify({ version: JSON.parse(release).version }) + "\n");
 async function link(target, path) {
   const pending = path + "." + randomBytes(6).toString("hex");
   await symlink(target, pending);

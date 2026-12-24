@@ -114,6 +114,17 @@ test("up keeps ordinary requests unprivileged and rejects ignored pins", async t
   await assert.rejects(provider.create({ devboxId: id, recipe, buildId }), /did not confirm/);
 });
 
+test("a label is checked before anything is sent and travels with the start", async t => {
+  const id = randomUUID(), longest = "a".repeat(160);
+  const { provider, calls } = mockControl(t, [{ id, running: true, label: "run-42" }]);
+  await provider.create({ devboxId: id, ...parseBuildCommand("up", [recipe, "--label", "run-42"]) });
+  assert.deepEqual(calls[0].payload, { id, recipe, label: "run-42" });
+  assert.equal(parseBuildCommand("up", [recipe, "--label", longest]).label, longest);
+  for (const label of ["", "two words", "-x", "quote\"", "line\nbreak", longest + "a"]) {
+    assert.throws(() => parseBuildCommand("up", [recipe, "--label=" + label]), /Invalid --label/);
+  }
+});
+
 test("unsupported arguments and raw snapshot handles never reach the Worker", async t => {
   const { calls, provider, run } = mockControl(t, []);
   for (const args of [

@@ -272,7 +272,7 @@ export class DevboxRegistry extends DurableObject {
 
   async alarm() { await tick(this.ctx.storage, this.env, config(this.env)); }
 
-  async claim(id, recipe, limit, leaseSeconds, requested) {
+  async claim(id, recipe, limit, leaseSeconds, requested, caller) {
     const options = config(this.env);
     const input = await inputs(this.env, options, recipe);
     if (options.recipes[recipe]?.bake && !input) return { conflict: "Incomplete bake configuration" };
@@ -288,7 +288,7 @@ export class DevboxRegistry extends DurableObject {
       if (occupied(rows, now) + reserved(await txn.get("bakes") ?? []) >= limit) {
         return { conflict: "The configured concurrent devbox limit has been reached" };
       }
-      const row = { id, recipe, ...binding, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + leaseSeconds * 1000).toISOString() };
+      const row = { id, recipe, ...caller, ...binding, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + leaseSeconds * 1000).toISOString() };
       const retained = rows.filter((item, index) => index < 199 || (!item.stoppedAt && Date.parse(item.expiresAt) > now));
       await txn.put("boxes", [row, ...retained]);
       return { row, handle };
@@ -715,7 +715,7 @@ export default {
     }
     const access = request.headers.get("x-devbox-access");
     const operators = operatorTokens(env);
-    if (!access || !operators.includes(access)) return missing();
+    if (!access || !operators.has(access)) return missing();
     const id = request.headers.get("x-devbox-id") ?? "";
     const registry = inventory(env);
     if (url.pathname.startsWith(CONTROL)) {
@@ -729,7 +729,7 @@ export default {
         return json(await registry.bake("lifecycle", { recipe }));
       }
       if (["build", "builds", "promote", "rollback"].includes(action)) {
-        if (!/^[a-f0-9]{64}$/.test(env.BAKE_ACCESS) || operators.includes(env.BAKE_ACCESS) ||
+        if (!/^[a-f0-9]{64}$/.test(env.BAKE_ACCESS) || operators.has(env.BAKE_ACCESS) ||
             request.headers.get("x-bake-access") !== env.BAKE_ACCESS ||
             request.method !== (action === "builds" ? "GET" : "POST")) return missing();
         const body = action === "builds" ? Object.fromEntries(url.searchParams) : await request.json().catch(() => null);
@@ -752,7 +752,8 @@ export default {
         return json(await registry.usage("read", query));
       }
       if (url.pathname === CONTROL + "recipes" && request.method === "GET") {
-        const { recipes } = config(env);
+        const options = config(env);
+        const { recipes } = options;
         if (url.searchParams.has("secrets")) {
           const names = url.searchParams.getAll("secrets");
           if (names.length !== 1 || !Object.hasOwn(recipes, names[0])) return missing();
@@ -761,7 +762,8 @@ export default {
             .map(name => [name, secretValue(env, name) !== undefined]));
           return json({ recipe, bindings });
         }
-        return json({ recipes: Object.fromEntries(Object.entries(recipes).map(([name, spec]) => [name, recipeView(spec)])) });
+        return json({ recipes: Object.fromEntries(Object.entries(recipes)
+          .map(([name, spec]) => [name, { ...recipeView(spec), leaseSeconds: recipeLease(options, name) }])) });
       }
       if (url.pathname === CONTROL + "status" && request.method === "GET") {
         const wanted = url.searchParams.get("id");
@@ -808,6 +810,7 @@ export default {
       if (url.pathname !== CONTROL + "up") return missing();
       const options = config(env);
       if (!Object.hasOwn(options.recipes, payload.recipe)) return json({ error: "unknown recipe" }, 400);
+      if (payload.label !== undefined && !validAccount(payload.label)) return json({ error: "Invalid label" }, 400);
       const recipe = options.recipes[payload.recipe];
       if (recipe.turnBudget && !validAccount(env.PYLOT_USAGE_ACCOUNT)) {
         return json({ error: "Model budgets require durable usage" }, 412);
@@ -832,7 +835,8 @@ export default {
       if (absent.length) return json({ error: "Missing recipe secrets: " + absent.join(", ") }, 412);
       if (payload.buildId !== undefined && !UUID.test(payload.buildId)) return json({ error: "Invalid build ID" }, 400);
       const { row, conflict, handle } = await registry.claim(payload.id, payload.recipe, options.maxConcurrent,
-        recipeLease(options, payload.recipe), payload.buildId);
+        recipeLease(options, payload.recipe), payload.buildId,
+        { operator: operators.get(access), ...(payload.label === undefined ? {} : { label: payload.label }) });
       if (conflict) return json({ error: conflict }, 409);
       const result = await stub.start(row, recipe, url.origin, handle);
       return json(result, result.running ? 202 : 409);
