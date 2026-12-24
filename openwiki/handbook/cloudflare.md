@@ -20,6 +20,7 @@ sources:
   - resource: repo://packages/providers/cloudflare/fixture/hook.sh
   - resource: repo://packages/providers/cloudflare/build-cli.mjs
   - resource: repo://packages/providers/cloudflare/cli.mjs
+  - resource: repo://packages/providers/cloudflare/push.mjs
   - resource: repo://packages/providers/cloudflare/github-app.mjs
   - resource: repo://packages/core/src/usage-export.ts
 ---
@@ -240,12 +241,55 @@ unambiguous prefixes work with `status`, `exec <id> -- <argv...>`, and
 verbs. Use `up pony --wait` and `forward <id> 8787` for the standalone app.
 Port 8080 forwarding exposes read-only runtime status.
 
+**Copy local files in.** With a client newer than 2.11.0, `push` copies a
+file or a directory from your machine into a ready box, on any runtime recipe
+and with no Worker change. Use it for uncommitted work, or for a private
+repository the box has no credential for.
+
+```sh
+pylot devbox --provider cloudflare push "$id" . /workspace/mine
+pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && npm test'
+```
+
+- **What is sent.** Inside a git repository: tracked files as they are on
+  disk, plus untracked files git does not ignore. Ignored files stay out, and
+  so does `.git`. A tracked `.env` is sent. Outside a repository:
+  everything, unless it holds `.env` (or `.env.*`, except `.env.example` and
+  `.env.sample`), `.git`, `.ssh`, `.aws` or `.netrc`; then nothing is sent. A
+  single file named as SOURCE is always sent. Links stay links, executable
+  bits are kept, and empty directories arrive only from outside a repository.
+  A repository nested in SOURCE is sent too, under its own ignore rules.
+- **`--ref REF`** sends the files of a commit instead, below SOURCE and
+  without the changes on disk. Submodules arrive as empty directories, and
+  files kept in Git LFS as their pointers.
+- **`--commit`** makes DEST a git repository with one commit, for tools that
+  need one.
+- **DEST** is the name the copy gets, not a directory to put it in. A relative
+  one starts at the recipe's checkout, `/workspace/<repository>`. It must not
+  exist: `push` replaces nothing. To send a new version, use another DEST or
+  remove the old one first with `exec`.
+- **Limits.** 100 MiB of files and 20 MiB compressed. A larger source, or a
+  lease about to end, is refused before anything is sent.
+- **Failure.** DEST appears only after the size and SHA-256 of what arrived
+  match, so a failed or interrupted push leaves no part of it, exits 1 and
+  removes its temporary files. The error says when it could not confirm that.
+  While the connection fails, or a step is not accepted within 60 seconds, its
+  request is sent up to three times. That is safe for the last step too: one
+  copy does the work and the others wait for it. Ctrl-C stops the push at once
+  and then takes up to about 25 seconds to remove the temporary files.
+
+The bytes travel as arguments of ordinary commands. The runtime keeps the last
+50 command records, and the largest push adds about 30, so read the result of
+an earlier command first. `turns` shortens the text of long commands.
+
 **Help and version.** After 2.11.0, `--help` or `-h` after any command prints
 the command list, exits 0 and needs no profile or Worker. Everything after a
 `--` belongs to the guest command. After `prompt`, `submit` and `submit-once`
 the flag is read only as the first word; later it is prompt text.
 `pylot-cloudflare --version` prints the version of the package the client was
-installed from. Installed from a source checkout it says there is none.
+installed from. A package built with `npm run pack:cli` carries the last
+release's number even when its code is newer. Only a client installed directly
+from a source checkout says there is none.
 `list` is the same as `ls`.
 
 **Who started a box.** `ls --json` and `status <id> --json` return
@@ -266,7 +310,25 @@ that the Worker did not accept the token, or that the origin is wrong, and
 names the local bindings file to check. `No Cloudflare devbox matches that ID`
 means the token was accepted. A `DEVBOX_ACCESS_<NAME>` secret that is not 64
 lowercase hex characters counts as unknown. Up to 2.11.0, the same cause reads
-as `HTTP 404`, or as an unknown ID.
+as `HTTP 404`, or as an unknown ID. `usage`, `export`, `lifecycle`,
+`inference-receipt`, `recipes --secrets` and the baked-image commands (`build`,
+`builds`, `verify`, `promote`, `rollback`) keep their own errors for a refused
+token. To test the token, run `ls`.
+
+**When the connection drops.** After 2.11.0, a request that only reads (`ls`,
+`status`, `recipes`, `usage` and the like, and the status check before `exec`)
+is sent up to three times while the connection fails or the Worker answers
+with a 5xx error. After the last try, a 5xx error keeps its HTTP status. A
+failed connection reads "The connection to the Worker failed" with the code,
+such as `ETIMEDOUT`: look at your own network first. `up`, `down` and `push`
+repeat their requests the same way, but only when the connection fails: a
+repeated `up` finds the box that was started under its ID, and a repeated
+`down` changes nothing. `build`, `promote`, `rollback` and the commands that
+reach the runtime (`exec`, `prompt`, `submit`, `submit-exec`, `turns`, `wait`,
+`cancel`) send their own request once. Those to the runtime fail with the code
+and the box: "fetch failed (ECONNRESET). Devbox ID: ...". `turns` and `wait`
+only read, so repeat them. Before repeating another, check the box. A 4xx error
+is final at once.
 
 **While a box boots.** After 2.11.0, `exec` and the other commands that
 need a ready box wait for one that is booting: 180 seconds by default, never
@@ -305,6 +367,14 @@ seconds within the remaining lease. The CLI exits with a turn ID.
 The default `runtime-probe` recipe in this example has a 720-second lease.
 Check that at least 650 seconds remain after setup.
 
+**Commands need no model login.** `claude-pony` is only needed for model
+turns. To run commands, use `runtime-probe`: the same checkout, boot script,
+default instance type and default lease, and it starts without the Worker's
+Claude token. It holds a placeholder login instead, refuses `prompt` and
+`submit`, and reports no model usage or skill telemetry. If your recipe map
+has replaced the default one, any recipe whose `profile` is `fixture` in
+`recipes` works this way on its own repository.
+
 ```sh
 id=$(pylot devbox --provider cloudflare up runtime-probe --wait) || exit 1
 pylot devbox --provider cloudflare status "$id"
@@ -315,7 +385,8 @@ pylot devbox --provider cloudflare down "$id"
 ```
 
 An interrupted client can list `turns` before submitting more work. The list
-ends with the box: on a stopped one `turns` exits 1 and names
+ends with the box: on a stopped one `turns` exits 1 and, with a client newer
+than 2.11.0, names
 [`usage --turns`](#export-model-turns-from-a-source-build), which keeps model
 turns without their text. Commands leave no record. Use
 `cancel` to stop a tracked command. The ordinary `exec` default stays at

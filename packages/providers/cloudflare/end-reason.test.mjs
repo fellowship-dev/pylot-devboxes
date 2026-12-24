@@ -239,6 +239,43 @@ test("the client reads the end of a stopped box from status and from ls --all", 
   assert.deepEqual(await provider.list(), []);
 });
 
+test("up and down whose replies are lost act once, on one box", async t => {
+  const { env, send, tick, container, row, registry } = fixture(t);
+  // One slot: a repeat counted as a new box would be refused.
+  env.PYLOT_CONFIG = { ...defaultConfig, maxConcurrent: 1 };
+  let lose = 0;
+  const statuses = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const response = await send(url, init);
+    statuses.push(response.status);
+    if (lose-- > 0) throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
+    return response;
+  });
+  const provider = new CloudflareProvider({ origin, access, pause: async ms => tick(ms) });
+  const id = crypto.randomUUID(), stub = container(id), begun = now();
+  const start = t.mock.method(stub, "start"), destroy = t.mock.method(stub, "destroy");
+  const create = () => provider.create({ devboxId: id, recipe: "runtime-probe", label: "run-42" });
+
+  lose = 2;
+  const box = await create();
+  assert.deepEqual([box.id, box.label, box.operator, box.createdAt], [id, "run-42", "default", begun]);
+  assert.equal(Date.parse(box.expiresAt) - Date.parse(begun), LEASE);
+  assert.deepEqual([statuses, start.mock.callCount(), (await registry.list()).length], [[202, 202, 202], 1, 1]);
+
+  tick(60000);
+  const stopped = now();
+  lose = 2;
+  assert.equal((await provider.terminate(id)).verified, true);
+  assert.deepEqual([statuses.slice(3), destroy.mock.callCount()], [[200, 200, 200], 1]);
+  const { stoppedAt, endReason } = await row(id);
+  assert.deepEqual([stoppedAt, endReason], [stopped, "operator_stop"]);
+
+  // An up that arrives after the stop does not bring the box back.
+  await assert.rejects(create(), /rejected the start/);
+  assert.deepEqual([stub.running, start.mock.callCount(), (await registry.list()).length], [false, 1, 1]);
+  assert.deepEqual(await row(id), { ...await row(id), stoppedAt, endReason, label: "run-42", operator: "default" });
+});
+
 // A client whose wait moves the shared clock. `at` runs before each poll.
 function waiting(t, at = () => {}, options = {}) {
   const box = fixture(t);

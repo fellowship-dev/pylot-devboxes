@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { execRequest, failedBuild, parseBuildCommand, runBuildCommand, verifyReleases } from "./build-cli.mjs";
 import { operatorAccess } from "./operators.mjs";
 import { CloudflareProvider, DEFAULT_WAIT_SECONDS, protectForward } from "./provider.mjs";
+import { pack, parsePush, push } from "./push.mjs";
 import { skillExport } from "./skills.mjs";
 
 // When a host has several addresses, Node 22 and 24 give each one but the last 250 ms to
@@ -39,6 +40,14 @@ const usage = `pylot-cloudflare devbox <command>
   recipes                    List recipes, credential profiles and leases
   recipes --secrets NAME     Check declared recipe bindings by name without launching
   status <id>                Check Cloudflare state and service readiness
+  push <id> SOURCE DEST [--ref REF] [--commit]
+                             Copy a local file or directory into the devbox.
+                             A relative DEST is below the checkout. DEST must
+                             not exist: nothing is replaced. In a git
+                             repository, ignored files are left out. --ref sends
+                             the files of a commit instead. --commit makes DEST a
+                             git repository with one commit. Limit: 100 MiB of
+                             files, 20 MiB compressed
   forward <id> <port>        Forward Pony (8787), status (8080) or declared previewPort
   prompt <id> <text>         Run a guest model turn and wait for completion
   submit <id> <text>         Queue one guest turn and print its ID
@@ -128,6 +137,39 @@ async function forward(config, provider, box, port) {
   await handle.close();
 }
 
+// Returns a function that makes a client, around another fetch if it is given one.
+async function runtimeClients(config, provider, id, check) {
+  const entry = pathToFileURL(join(config.pylotCliDir, "dist", "runtime-client.js")).href;
+  const { httpRuntimeClient } = await import(entry);
+  const endpoint = await provider.runtimeEndpoint(id, check);
+  return fetchImpl => httpRuntimeClient(endpoint, fetchImpl);
+}
+
+const runtimeClient = async (...args) => (await runtimeClients(...args))();
+
+const remainingLease = seen => seen.remainingSeconds ?? Math.floor((Date.parse(seen.expiresAt) - Date.now()) / 1000);
+
+async function runPush(config, provider, box, args) {
+  const packed = pack(args);
+  const connect = await runtimeClients(config, provider, box.id, seen => {
+    if (!(remainingLease(seen) >= packed.seconds)) {
+      throw new Error("Nothing was sent: this push needs about " + packed.seconds + " seconds of lease and " + remainingLease(seen) + " remain");
+    }
+    box = seen;
+  });
+  const begun = Date.now();
+  const dest = await push(connect, packed, { ...args, lease: remainingLease(box) });
+  console.log("Sent " + packed.files + (packed.files === 1 ? " file, " : " files, ") + packed.bytes + " bytes in " +
+    ((Date.now() - begun) / 1000).toFixed(1) + " s to " + dest + (packed.from ? " from commit " + packed.from : ""));
+}
+
+// The record of a command repeats its arguments, up to 1 MiB for one request of
+// a push. Print the start of a long one.
+function shortCommand(turn) {
+  if (turn.kind !== "exec" || !(turn.prompt?.length > 2000)) return turn;
+  return { ...turn, prompt: turn.prompt.slice(0, 200) + "... (" + turn.prompt.length + " characters)" };
+}
+
 async function runTurn(config, provider, box, command, args) {
   const prompt = ["prompt", "submit", "submit-once"].includes(command);
   // Refuse what this box can never run before waiting for it to boot. A box
@@ -137,8 +179,7 @@ async function runTurn(config, provider, box, command, args) {
       throw new Error("Model turns require a Claude or Codex runtime with configured model access");
     }
     if (command !== "submit-exec") return;
-    const remaining = seen.remainingSeconds ?? Math.floor((Date.parse(seen.expiresAt) - Date.now()) / 1000);
-    if (!/^[1-9][0-9]{0,3}$/.test(args[0]) || !(Number(args[0]) <= Math.min(3600, remaining))) {
+    if (!/^[1-9][0-9]{0,3}$/.test(args[0]) || !(Number(args[0]) <= Math.min(3600, remainingLease(seen)))) {
       throw new Error("Choose a whole number of seconds within the remaining lease (maximum 3600)");
     }
   };
@@ -146,14 +187,12 @@ async function runTurn(config, provider, box, command, args) {
     await provider.waitUntilReady(box.id, { check });
     return console.log(await provider.submit(box.id, args[0], args.slice(1).join(" ")));
   }
-  const entry = pathToFileURL(join(config.pylotCliDir, "dist", "runtime-client.js")).href;
-  const { httpRuntimeClient } = await import(entry);
-  const client = httpRuntimeClient(await provider.runtimeEndpoint(box.id, seen => { check(seen); box = seen; }));
+  const client = await runtimeClient(config, provider, box.id, seen => { check(seen); box = seen; });
   if (command === "submit-exec") {
     return console.log((await client.exec({ argv: args.slice(2), timeoutSeconds: Number(args[0]) })).turnId);
   }
   if (command === "cancel") return console.log(JSON.stringify(await client.abort(args[0])));
-  if (command === "turns") return console.log(JSON.stringify(await client.turns()));
+  if (command === "turns") return console.log(JSON.stringify((await client.turns()).map(shortCommand)));
   let turnId;
   if (prompt) {
     ({ turnId } = await client.prompt({ prompt: args.join(" ") }));
@@ -274,13 +313,14 @@ async function main([group, command, ...args]) {
   if (json) args.pop();
   const all = command === "ls" && ["--all", "-a"].includes(args.at(-1));
   if (all) args.pop();
+  const pushArgs = command === "push" ? parsePush(args) : undefined;
   const lengths = { ls: 0, recipes: 0, status: 1, forward: 2, down: 1, "revoke-inference": 1, "inference-receipt": 1, wait: 2, cancel: 2, turns: 1 };
   const valid = ["prompt", "submit"].includes(command) ? args.length >= 2
     : command === "submit-once" ? args.length >= 3
     : command === "submit-exec" ? args.length >= 4 && args[2] === "--"
     : command === "exec" ? args.length >= 3 && args[1] === "--"
       : Object.hasOwn(lengths, command) && args.length === lengths[command];
-  if (!valid && !buildArgs) {
+  if (!valid && !buildArgs && !pushArgs) {
     throw new Error("Unsupported command or arguments. Run pylot-cloudflare devbox --help");
   }
   const { config, provider } = await openProvider();
@@ -302,6 +342,7 @@ async function main([group, command, ...args]) {
       if (box.label !== label) console.error("The Worker did not record the label. It needs a Worker newer than 2.11.0.");
       if (wait) await provider.waitUntilReady(id, { started: true, stopHint: !downOnFailure });
     } catch (error) {
+      if (error.refused) throw error; // Nothing started, so there is no box to check or stop.
       const stopped = downOnFailure ? await stopUnready(provider, id) : "";
       const message = error.message.includes(id) ? error.message : error.message.replace(/\.?$/, ".") + " Devbox ID: " + id + "." +
         (stopped ? "" : " If it started, it runs until its lease ends. Check it with: pylot-cloudflare devbox status " + id);
@@ -310,7 +351,7 @@ async function main([group, command, ...args]) {
     console.log(id);
     return;
   }
-  const boxes = command === "ls" ? await provider.list({ all }) : [await resolve(provider, args[0])];
+  const boxes = command === "ls" ? await provider.list({ all }) : [await resolve(provider, pushArgs ? pushArgs.id : args[0])];
   if (read) {
     if (json) console.log(JSON.stringify(command === "ls" ? boxes : boxes[0], null, 2));
     else for (const box of boxes) {
@@ -336,8 +377,12 @@ async function main([group, command, ...args]) {
       "pylot-cloudflare devbox usage --turns --account ALIAS --since ISO --until ISO --json");
   }
   if (boxes[0].state === "booting") console.error("Waiting for " + boxes[0].id + " to finish booting");
+  if (pushArgs) return runPush(config, provider, boxes[0], pushArgs);
   if (["prompt", "submit", "submit-once", "submit-exec", "turns", "exec", "wait", "cancel"].includes(command)) {
-    await runTurn(config, provider, boxes[0], command, args.slice(1));
+    // These requests are sent once. fetch keeps the reason of a failure in its cause.
+    await runTurn(config, provider, boxes[0], command, args.slice(1)).catch(error => {
+      throw error.cause?.code ? new Error(error.message + " (" + error.cause.code + "). Devbox ID: " + boxes[0].id) : error;
+    });
     return;
   }
   const port = [boxes[0].port, boxes[0].previewPort].find(p => p && args[1] === String(p));

@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { CloudflareProvider } from "./provider.mjs";
 
 // The real command against a scripted Worker. Each status read takes the next
 // entry of `states`, and the last one repeats until `down`.
@@ -45,7 +46,8 @@ globalThis.fetch = async (url, { body }) => {
     return Response.json({ id: payload.id, running: false }); }
   const next = states.length > 1 ? states.shift() : states[0];
   if (!next) return new Response(null, { status: 404 });
-  if (next === "lost") throw new Error("connection reset");
+  if (next === "lost") throw new TypeError("fetch failed", { cause: Object.assign(new Error("private detail"), { code: "ECONNRESET" }) });
+  if (next === "error") return new Response(null, { status: 500 });
   return Response.json({ devbox: box(searchParams.get("id"), next) });
 };`);
 
@@ -129,15 +131,69 @@ test("a failed up --wait says which case it was and whether the box still runs",
   assert.match(slow.error, /still booting after 1 seconds\. It is still running/);
   // The ID is there even when the reason is not about the box itself.
   assert.match(failedUp({ states: ["lost"] }).error,
-    /control request failed.*may still be running until its lease ends\. Stop it with: .* down \S{36}$/);
+    /connection to the Worker failed \(ECONNRESET\)\. This is not an answer from the Worker\. .*may still be running until its lease ends\. Stop it with: .* down \S{36}$/);
   assert.match(failedUp({ states: [], up: 409 }).error, /^Refused\. Devbox ID: \S{36}\. If it started.* devbox status \S{36}$/);
 });
 
-test("a dropped status read does not end the wait or stop a healthy box", () => {
-  const result = run({ states: [booting, "lost", "lost", booting, "lost", ready] }, ["up", "web", "--wait", "--down-on-failure"]);
-  assert.deepEqual([result.status, result.calls.includes("down")], [0, false], result.stderr);
-  const gone = failedUp({ states: ["lost"] });
-  assert.equal(gone.calls.filter(call => call === "status").length, 3);
+test("one or two bad status reads do not end the wait or stop a healthy box", () => {
+  for (const [bad, words] of [["lost", /failed \(ECONNRESET\)/], ["error", /^Cloudflare status\S* returned HTTP 500\. .*may still be running/]]) {
+    const result = run({ states: [booting, bad, bad, booting, bad, ready] }, ["up", "web", "--wait", "--down-on-failure"]);
+    assert.deepEqual([result.status, result.calls.includes("down")], [0, false], result.stderr);
+    const gone = failedUp({ states: [bad] });
+    assert.match(gone.error, words);
+    assert.equal(gone.calls.filter(call => call === "status").length, 3);
+  }
+});
+
+test("a lost connection repeats reads, up and down, and a 5xx answer repeats only reads", async t => {
+  const outage = cause => new TypeError("fetch failed", { cause });
+  const refusedTo = { code: "UND_ERR_CONNECT_TIMEOUT", message: "https://fixture.invalid" };
+  let answers, pauses, sent;
+  t.mock.method(globalThis, "fetch", async () => {
+    sent++;
+    const answer = answers.length > 1 ? answers.shift() : answers[0];
+    if (answer instanceof Error) throw answer;
+    return answer;
+  });
+  const provider = new CloudflareProvider({ origin: "https://fixture.invalid", access: "a".repeat(64), pause: async () => { pauses++; } });
+  const ask = async (call, ...script) => {
+    [answers, pauses, sent] = [script, 0, 0];
+    const result = await call().catch(error => error);
+    return [result, sent, pauses];
+  };
+  const lost = outage(refusedTo), timeout = new DOMException("late", "TimeoutError");
+  // The headers arrive and the rest does not.
+  const cutOff = () => new Response(new ReadableStream({ start: body =>
+    body.error(Object.assign(new TypeError("terminated"), { cause: { code: "UND_ERR_SOCKET" } })) }));
+  for (const [call, body] of [[() => provider.list(), { devboxes: [] }], [() => provider.recipes(), { recipes: {} }],
+    [() => provider.get(id), { devbox: { id } }], [() => provider.lifecycle("web"), { attempts: [] }]]) {
+    for (const bad of [[lost, timeout], [cutOff(), cutOff()], [new Response(null, { status: 500 }), new Response("busy", { status: 503 })], [lost, new Response(null, { status: 502 })]]) {
+      const [result, ...counts] = await ask(call, ...bad, Response.json(body));
+      assert.deepEqual([result, counts], [Object.values(body)[0], [3, 2]]);
+    }
+    const [error, ...failed] = await ask(call, lost);
+    assert.deepEqual([error.message, failed], ["The connection to the Worker failed (UND_ERR_CONNECT_TIMEOUT). This is not an answer from the Worker.", [3, 2]]);
+  }
+  assert.match((await ask(() => provider.recipeSecrets("web"), lost))[0].message, /UND_ERR_CONNECT_TIMEOUT/);
+  assert.match((await ask(() => provider.list(), timeout))[0].message, /\(TIMEOUT\)/);
+  const [failed, ...tried] = await ask(() => provider.list(), new Response(null, { status: 500 }));
+  assert.deepEqual([failed.message, tried], ["Cloudflare status returned HTTP 500", [3, 2]]);
+  assert.deepEqual((await ask(() => provider.terminate(id), cutOff(), Response.json({ id, running: false }))), [{ verified: true, state: "terminated" }, 2, 1]);
+  const [unread, ...single] = await ask(() => provider.submit(id, id, "task"), cutOff());
+  assert.match(unread.message, /\(UND_ERR_SOCKET\).* Inspect the devbox before retrying\.$/);
+  assert.deepEqual(single, [1, 0]);
+  // A 4xx and a refused redirect are final at once.
+  for (const status of [400, 404, 409, 429]) assert.deepEqual((await ask(() => provider.list(), new Response(null, { status }))).slice(1), [1, 0]);
+  assert.deepEqual((await ask(() => provider.list(), outage(new Error("unexpected redirect")))).slice(1), [1, 0]);
+  for (const [call, ...expected] of [[() => provider.create({ devboxId: id, recipe: "web" }), 3, 2], [() => provider.terminate(id), 3, 2],
+    [() => provider.submit(id, id, "task"), 1, 0], [() => provider.revokeInference(id), 1, 0]]) {
+    const [error, ...counts] = await ask(call, lost);
+    assert.match(error.message, /\(UND_ERR_CONNECT_TIMEOUT\).* Inspect the devbox before retrying\.$/);
+    assert.deepEqual(counts, expected);
+    const [answered, ...posted] = await ask(call, new Response(null, { status: 500 }));
+    assert.match(answered.message, /returned HTTP 500$/);
+    assert.deepEqual(posted, [1, 0]);
+  }
 });
 
 test("--down-on-failure stops only a box that is left, and needs --wait", () => {
@@ -174,7 +230,7 @@ test("help is printed for every command without a profile or a request", () => {
     assert.match(result.stdout, /^pylot-cloudflare devbox <command>\n/);
   };
   for (const command of ["build", "lifecycle", "verify", "builds", "promote", "rollback", "up", "ls", "list", "usage", "export", "recipes",
-    "status", "forward", "prompt", "submit", "submit-once", "cancel", "turns", "submit-exec", "exec", "wait", "inference-receipt",
+    "status", "push", "forward", "prompt", "submit", "submit-once", "cancel", "turns", "submit-exec", "exec", "wait", "inference-receipt",
     "revoke-inference", "down"]) help([command, "--help"]);
   for (const args of [["--help"], ["-h"], ["up", "-h"], ["up", "web", "--help"], ["status", id, "-h"], ["exec", id, "--help"],
     ["prompt", "--help", "text"]]) help(args);
@@ -238,6 +294,14 @@ test("ls, recipes and status name the token, and only a real unknown ID is calle
   for (const input of [id, id.slice(0, 8)]) {
     const result = run({ states: [] }, ["status", input]);
     assert.deepEqual([result.status, result.stderr], [1, "error: No Cloudflare devbox matches that ID\n"]);
+  }
+});
+
+test("up with a refused token says so and claims no box", () => {
+  for (const args of [[], ["--wait"], ["--wait", "--down-on-failure"]]) {
+    const { status, stdout, stderr, calls } = run({ states: [], unknownToken: true }, ["up", "web", ...args]);
+    assert.deepEqual([status, stdout, calls], [1, "", ["up"]]);
+    assert.match(stderr, /^Starting \S{36}\nerror: The Worker did not accept this operator token.* is bound on the Worker\.\n$/);
   }
 });
 

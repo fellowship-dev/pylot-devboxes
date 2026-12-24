@@ -43,6 +43,25 @@ export const CAPABILITIES = Object.freeze({
 export const DEFAULT_WAIT_SECONDS = 180;
 const POLL_MS = 1500;
 
+// Sends a request that is safe to repeat up to `tries` times while the
+// connection fails, and for a read also while the answer is a 5xx. The last 5xx
+// is returned as it is. Any other answer or error ends it. The error names only
+// the code: a cause can hold addresses.
+export async function overConnection(send, { tries = 3, read = false, pause = sleep } = {}) {
+  for (;;) {
+    try {
+      const answer = await send();
+      if (!read || answer.status < 500 || --tries <= 0) return answer;
+      await pause(POLL_MS);
+    } catch (error) {
+      const code = error?.name === "TimeoutError" ? "TIMEOUT" : /^[A-Z][A-Z0-9_]{2,63}$/.exec(error?.cause?.code)?.[0];
+      if (!code) throw error;
+      if (--tries > 0) await pause(POLL_MS);
+      else throw Object.assign(new Error("The connection to the Worker failed (" + code + "). This is not an answer from the Worker."), { connection: true });
+    }
+  }
+}
+
 // These routes exist on every Worker, so a 404 from one of them is about the
 // operator token or the origin.
 const ALWAYS_SERVED = new Set(["status", "status?all=1", "recipes", "up"]);
@@ -95,26 +114,34 @@ export class CloudflareProvider {
     this.#pause = pause;
   }
 
-  async #control(route, payload, { allowMissing = false, operator = false } = {}) {
+  async #control(route, payload, { allowMissing = false, operator = false, repeatable = !payload } = {}) {
     if (operator && (!/^[a-f0-9]{64}$/.test(this.#bakeAccess) || this.#bakeAccess === this.#access)) {
       throw new Error("Set PYLOT_CLOUDFLARE_BAKE_ACCESS to a separate 64-hex operator binding");
     }
     let response;
     try {
-      response = await fetch(this.#origin + "/__devbox/" + route, {
-        method: payload ? "POST" : "GET",
-        headers: {
-          "content-type": "application/json",
-          "user-agent": "Pylot-Cloudflare/0.1 (Node.js)",
-          "x-devbox-access": this.#access,
-          ...(operator ? { "x-bake-access": this.#bakeAccess } : {}),
-        },
-        body: payload ? JSON.stringify(payload) : undefined,
-        redirect: "error",
-        signal: AbortSignal.timeout(20_000),
-      });
-    } catch {
-      throw new Error("The Cloudflare control request failed. Inspect the devbox before retrying.");
+      // A lost POST may have been carried out, so only a read or a request the
+      // caller marks as repeatable is sent again.
+      response = await overConnection(async () => {
+        const answer = await fetch(this.#origin + "/__devbox/" + route, {
+          method: payload ? "POST" : "GET",
+          headers: {
+            "content-type": "application/json",
+            "user-agent": "Pylot-Cloudflare/0.1 (Node.js)",
+            "x-devbox-access": this.#access,
+            ...(operator ? { "x-bake-access": this.#bakeAccess } : {}),
+          },
+          body: payload ? JSON.stringify(payload) : undefined,
+          redirect: "error",
+          signal: AbortSignal.timeout(20_000),
+        });
+        // Read here, so that a connection lost after the headers counts as lost.
+        const text = await answer.text();
+        return { ok: answer.ok, status: answer.status, json: async () => JSON.parse(text) };
+      }, { tries: repeatable ? 3 : 1, read: !payload, pause: this.#pause });
+    } catch (error) {
+      throw Object.assign(new Error((error.connection ? error.message : "The Cloudflare control request failed.") +
+        (payload ? " Inspect the devbox before retrying." : "")), { connection: error.connection });
     }
     if (operator) {
       if (!response.ok) throw new Error("Cloudflare build control returned HTTP " + response.status);
@@ -126,8 +153,8 @@ export class CloudflareProvider {
     }
     if (response.status === 404 && allowMissing) return undefined;
     if (response.status === 404 && ALWAYS_SERVED.has(route)) {
-      throw new Error("The Worker did not accept this operator token, or the origin is wrong. Check the origin in the profile, and that the token in " +
-        (this.#bindingsFile ?? "the bindings file") + " is bound on the Worker.");
+      throw Object.assign(new Error("The Worker did not accept this operator token, or the origin is wrong. Check the origin in the profile, and that the token in " +
+        (this.#bindingsFile ?? "the bindings file") + " is bound on the Worker."), { refused: true });
     }
     if (response.status === 409) throw new Error((await response.json().catch(() => ({}))).error ?? "Cloudflare rejected the start. Inspect the devbox with ls --all.");
     if (response.status === 412) {
@@ -168,7 +195,9 @@ export class CloudflareProvider {
 
   async create({ devboxId, recipe, buildId, label }) {
     if (buildId !== undefined && !uuidPattern.test(buildId)) throw new Error("Invalid build ID");
-    const response = await this.#control("up", { id: devboxId, recipe, buildId, label });
+    // Repeatable because the caller chose the ID: the Worker keeps one row and
+    // one container per ID, and never starts one that has stopped.
+    const response = await this.#control("up", { id: devboxId, recipe, buildId, label }, { repeatable: true });
     if (response.id !== devboxId || !response.running || (buildId && response.buildId !== buildId)) {
       throw new Error("Cloudflare did not confirm the requested devbox start");
     }
@@ -205,7 +234,10 @@ export class CloudflareProvider {
   async recipeSecrets(recipe) {
     if (!/^[a-z][a-z0-9-]{0,47}$/.test(recipe)) throw new Error("Expected a recipe name");
     const result = await this.#control("recipes?" + new URLSearchParams({ secrets: recipe }))
-      .catch(() => null); // Never echo an upstream error body for binding checks.
+      .catch(error => {
+        if (error.connection) throw error;
+        return null; // Never echo an upstream error body for binding checks.
+      });
     // Older Workers ignore query parameters and return the entire catalog.
     const bindings = result?.bindings;
     if (result?.recipe !== recipe || !bindings || typeof bindings !== "object" || Array.isArray(bindings) ||
@@ -228,21 +260,16 @@ export class CloudflareProvider {
 
   // Waits only while the devbox boots, up to the limit and never past its
   // lease. Every other state fails at once. `check` can refuse a box early.
-  // One dropped status read must not end a long wait; three in a row do.
+  // One or two bad status reads, dropped or answered with a 5xx, do not end a
+  // long wait: #control sends them again.
   async waitUntilReady(id, { started = false, stopHint = true, check } = {}) {
     const begun = Date.now();
     let booting = started;
-    let lost = 0;
     for (;;) {
       let box;
       try {
         box = await this.get(id);
-        lost = 0;
       } catch (error) {
-        if (++lost < 3 && Date.now() - begun < this.#waitSeconds * 1000) {
-          await this.#pause(POLL_MS);
-          continue;
-        }
         throw new Error(error.message.replace(/\.?$/, ".") + " The Cloudflare devbox " + id +
           " may still be running until its lease ends." + (stopHint ? " Stop it with: pylot-cloudflare devbox down " + id : ""));
       }
@@ -291,7 +318,8 @@ export class CloudflareProvider {
   }
 
   async terminate(id) {
-    const result = await this.#control("down", { id }, { allowMissing: true });
+    // Repeatable: the Worker keeps the time and the reason of the first stop.
+    const result = await this.#control("down", { id }, { allowMissing: true, repeatable: true });
     if (!result) throw new Error("Cloudflare rejected this devbox ID or access binding");
     if (result.id !== id || result.running !== false) {
       throw new Error("Cloudflare did not confirm shutdown of this devbox");

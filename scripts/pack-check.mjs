@@ -190,7 +190,7 @@ async function pack() {
   // Ship only the companion and the Worker modules explicitly named by Wrangler.
   const cloudflare = join(ROOT, "packages/providers/cloudflare");
   const config = readJson(join(cloudflare, "wrangler.json"));
-  const cfFiles = ["wrangler.json", "install.mjs", "pylot", "cli.mjs", "build-cli.mjs", "provider.mjs",
+  const cfFiles = ["wrangler.json", "install.mjs", "pylot", "cli.mjs", "build-cli.mjs", "provider.mjs", "push.mjs",
     "check-recipe.mjs", "check-public-recipe.mjs", config.main, ...config.rules.flatMap(rule => rule.globs)];
   for (const file of cfFiles) {
     if (!/^[a-z][a-z0-9-]*(?:\.mjs|\.json)?$/.test(file)) throw new Error("Expected a literal Cloudflare filename: " + file);
