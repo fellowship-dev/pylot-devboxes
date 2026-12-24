@@ -132,7 +132,7 @@ only the person can do: an agent stops there, says what to do and waits.
 
    ```bash
    prefix="$HOME/.local/share/pylot-preview" &&
-   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.12.0/pylot-cli-2.12.0.tgz &&
+   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.13.0/pylot-cli-2.13.0.tgz &&
    export PATH="$HOME/.local/bin:$prefix/bin:$PATH" &&
    export PYLOT_UPSTREAM="$prefix/bin/pylot" &&
    cd "$prefix/lib/node_modules/pylot-cli/cloudflare" &&
@@ -422,7 +422,7 @@ the Durable Object around a running container. No request extends the lease.
 Check `remainingSeconds` with `status --json` or `ls --json` on a matching
 Worker. Older versions may show only `expiresAt`.
 
-**Command output.** On a client newer than 2.12.0, `exec` and `wait` pass a
+**Command output.** On a client at 2.13.0 or newer, `exec` and `wait` pass a
 command's UTF-8 output on unchanged: stdout to stdout and stderr to stderr.
 `exec` starts in the recipe's checkout, so `exec "$id" -- git diff > my.patch`
 gives a patch that applies. Up to 2.12.0 both went to stdout, and every chunk
@@ -518,7 +518,7 @@ is 120 through 3,600 seconds. Other recipes continue to use the Worker default.
 On a Worker at 2.12.0 or newer, `recipes` lists the `leaseSeconds` each recipe
 gets, so you can check that a job fits before starting a box. Startup time
 comes out of it.
-On December 24, 2026, single boxes on a Worker newer than 2.12.0 were ready
+On December 24, 2026, single boxes on a Worker at 2.13.0 or newer were ready
 after about 14 seconds with the `fixture` profile and about 30 with `claude`.
 A `fixture` box took 46 before. `rootSetup` and `setup` add their own time.
 For memory-heavy builds, `instanceType` selects a named type from
@@ -529,7 +529,7 @@ For memory-heavy builds, `instanceType` selects a named type from
 | --- | --- | --- |
 | `none` | `kind: "pony"` | Starts the isolated app with generated fixture keys |
 | `claude` | `kind: "runtime"` | Direct OAuth by default, or the experimental scoped grant below |
-| `fixture` | `kind: "runtime"` | Synthetic credential for operator exec tests. Model turns are denied. On a Worker newer than 2.12.0 the agent's CLI is not installed, so the box is ready sooner. |
+| `fixture` | `kind: "runtime"` | Synthetic credential for operator exec tests. Model turns are denied. On a Worker at 2.13.0 or newer the agent's CLI is not installed, so the box is ready sooner. |
 
 Each operator token controls all devboxes on this Worker. The Worker only
 hands the Claude credential, the `CLAUDE_DEVBOX_OAUTH` secret, to the runtime
@@ -571,7 +571,7 @@ longer lists `pony` or `runtime-probe`. To keep other recipes, merge the
 entries you want into your own JSON file and load that file instead. Keep
 the file under Cloudflare's 5 KB limit per variable.
 
-On a Worker newer than 2.12.0, a longer map continues in `PYLOT_CONFIG_2` to
+On a Worker at 2.13.0 or newer, a longer map continues in `PYLOT_CONFIG_2` to
 `PYLOT_CONFIG_9`, set the same way. They hold `recipes` and `templates` only.
 A name may appear once in all of them, and a recipe may use a template from
 any of them. Without `PYLOT_CONFIG`, they add to the default map, so one

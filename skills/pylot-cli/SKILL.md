@@ -2,7 +2,7 @@
 name: pylot-cli
 description: Operate self-hosted devboxes with pylot-cli on either route. On AWS Lambda MicroVMs, use the pylot MCP tools when the host has them and the `pylot devbox` CLI otherwise. On Cloudflare Containers, use `pylot devbox --provider cloudflare`, which is a different command set and copies local files into a box with `push`. Use to build an image, boot a devbox, prompt the coding agent inside it, read results and logs, browse an app port, open a PR, and suspend, resume or tear it down. For writing or fixing an AWS recipe, use the devbox-recipe skill.
 metadata:
-  version: 2.12.0
+  version: 2.13.0
 ---
 
 # pylot-cli: operating devboxes
@@ -126,6 +126,14 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   to the checkout and must not exist: for a new version use another DEST, or
   remove the old one with `exec`. Limits: 100 MiB of files, 20 MiB compressed.
   A failed push exits 1 and leaves no part of DEST.
+- **The repository with its history**, for a review or a diff against main.
+  Commit first: a bundle holds commits only.
+
+  ```sh
+  git bundle create ../app.bundle HEAD refs/remotes/origin/main
+  pylot devbox --provider cloudflare push "$id" ../app.bundle /tmp/app.bundle
+  pylot devbox --provider cloudflare exec "$id" -- sh -c 'git clone -q /tmp/app.bundle app && cd app && git fetch -q origin refs/remotes/origin/main:base && git diff --stat base...HEAD'
+  ```
 - **The changes back out.** For a DEST made with `--commit`, this writes one
   patch with everything since the push: commits, uncommitted edits, new and
   binary files, deletions. Files git ignores are left out,
@@ -153,7 +161,7 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
 - **`exec ID -- argv`**: the `--` is required and there are no options
   (no `--cwd`, `--json`, `--timeout`). It exits with the command's exit code,
   or 1 when the command timed out or could not run.
-  On a client newer than 2.12.0 the command's stdout and stderr stay apart
+  On a client at 2.13.0 or newer the command's stdout and stderr stay apart
   and unchanged. Output past 1 MiB is dropped with a `warning:` on stderr,
   and the exit code does not change.
 - **`prompt ID text` and `submit ID text`** need a recipe whose profile is
@@ -184,7 +192,7 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   the id, and `ls --all` shows it among recent stops. Stop only ids you
   started and recorded.
 - **Exit codes** are 0, or 1 with `error: <reason>` on stderr, plus the
-  command's own code from `exec` and `wait`. On a client newer than 2.12.0,
+  command's own code from `exec` and `wait`. On a client at 2.13.0 or newer,
   `exec`, `wait` and `prompt` exit 141 when the reader of their output, such as
   `head`, closes the pipe first. The AWS exit-code list below does not apply.
 - **Not in this command set:** `prompt --wait`, `--out`, `turn`, `logs`,
