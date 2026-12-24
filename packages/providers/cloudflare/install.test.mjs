@@ -211,6 +211,7 @@ test("installing from a newer package in another directory moves the link and th
 
   // A repeated install changes nothing, and PYLOT_UPSTREAM still decides when set.
   assert.doesNotMatch(install(newer), /was /);
-  install(newer, { PYLOT_UPSTREAM: join(older, "dist/bin.js") });
+  writeFileSync(join(older, "package.json"), JSON.stringify({ version: "0.1.0", pylotPublish: { version: "1.0.0" } }));
+  assert.match(install(newer, { PYLOT_UPSTREAM: join(older, "dist/bin.js") }), /Using pylot-cli 1\.0\.0 from /);
   assert.deepEqual(state(), { profile: { ...before.profile, kept: true }, link: join(older, "dist/bin.js") });
 });

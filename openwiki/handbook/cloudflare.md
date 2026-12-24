@@ -155,12 +155,14 @@ Use Node.js 22 or newer, npm and Wrangler 4.172.1 or newer for this setup.
    The installer generates one operator token and writes it to an owner-only
    file. The public Worker URL answers only requests with that token or an
    expiring devbox session token. The installer uses an opt-in selector and
-   delegates ordinary commands to a `pylot-cli` executable. It uses the
-   package the installer came in, then the one linked by an earlier install,
-   then `PATH`; `PYLOT_UPSTREAM` overrides all three. It prints the version
-   and directory it chose, and updates `pylotCliDir` in an existing profile.
-   The 2.11.0 installer prefers the earlier link and leaves `pylotCliDir`
-   alone, so upgrading with it into another directory can keep the old CLI. If
+   delegates ordinary commands to a `pylot-cli` executable.
+   `PYLOT_UPSTREAM`, which step 1 sets, decides which one. Without it, the
+   2.11.0 installer takes the one linked by an earlier install, then `PATH`.
+   After 2.11.0, the installer tries the package it came in before those two,
+   prints the version and directory it chose, and updates `pylotCliDir` in an
+   existing profile. The 2.11.0 installer leaves `pylotCliDir` alone, so after
+   an upgrade into another directory the client still loads its runtime code
+   from the old one. If
    your shell cached the previous executable, stay in this shell and run
    `hash -r` in Bash or `rehash` in zsh.
 

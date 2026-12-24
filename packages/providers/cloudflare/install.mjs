@@ -126,7 +126,8 @@ if (fresh) {
   await writeFile(pending, JSON.stringify({ ...previous, pylotCliDir }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
   await rename(pending, profile);
 }
-const manifest = await readFile(join(pylotCliDir, "package.json"), "utf8").catch(() => null);
-process.stdout.write("Using pylot-cli " + (manifest ? JSON.parse(manifest).version : "without a stated version") + " from " + pylotCliDir +
+// Same rule as pylot --version: a source checkout keeps its release version in pylotPublish.
+const { version, pylotPublish } = JSON.parse(await readFile(join(pylotCliDir, "package.json"), "utf8").catch(() => "{}"));
+process.stdout.write("Using pylot-cli " + (pylotPublish?.version ?? version ?? "without a stated version") + " from " + pylotCliDir +
   (previous && previous.pylotCliDir !== pylotCliDir ? ", was " + previous.pylotCliDir : "") + ".\n");
 process.stdout.write("Installed. Stay in this shell and run pylot devbox --provider cloudflare recipes. If pylot is not found or rejects --provider, run hash -r (Bash) or rehash (zsh) first.\n");
