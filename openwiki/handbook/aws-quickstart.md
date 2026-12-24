@@ -9,9 +9,9 @@ About 20 minutes, most of it waiting for AWS. Prefer to let your coding agent do
 You need:
 
 - an AWS account in a region with [Lambda MicroVMs](https://docs.aws.amazon.com/lambda/latest/dg/microvms-launching.html) (`us-east-1` is the tested one);
-- a temporary administrator for setup: an IAM user with `AdministratorAccess` and one access key, in an AWS profile of its own (`aws configure --profile pylot-bootstrap`). Setup ends by deactivating that key. Never use root access keys;
+- a temporary administrator for setup: an [IAM user](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_users_create.html) with `AdministratorAccess` and one [access key](https://docs.aws.amazon.com/IAM/latest/UserGuide/access-keys-admin-managed.html), in an AWS profile of its own (`aws configure --profile pylot-bootstrap`). Setup ends by deactivating that key. Never use root access keys;
 - an independent way back into the account that can create a fresh administrator access key later (the AWS console as the account owner, or an SSO or console administrator). Setup deactivates the key it runs with, and every later administration task needs a new one;
-- Node.js 22+ and the AWS CLI v2;
+- Node.js 22+ and the [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html);
 - a GitHub account or organization where you can install apps;
 - a Claude subscription with Claude Code installed (for Claude Code devboxes) and/or a ChatGPT login with the Codex CLI installed (for Codex devboxes).
 
@@ -95,7 +95,7 @@ The agent inside the devbox signs in with your own subscription; API keys are no
 
 **Regions are independent.** Each region has its own stack and its own logins, so run init once per region ([second region](../guides/second-region.md)). Give each region its own Codex device login: one login refreshed from two places breaks both.
 
-Re-run `pylot devbox init --region us-east-1` at any time: it shows what is done and what is left, and it writes the config file (`~/.config/pylot-devboxes/config.yaml`). Every ✗ comes with a next action. Without a terminal (CI, agents) or with `--no-input`, it never prompts and only checks. Init backs up an existing config and keeps keys it does not manage, such as `recipesDir`.
+Re-run `pylot devbox init --region us-east-1` at any time: it shows what is done and what is left. Once the stack exists, it also writes the config file (`~/.config/pylot-devboxes/config.yaml`) and registers the recipes in `recipesDir`, replacing the registered set, so run it where your recipes are. Every ✗ comes with a next action. Without a terminal (CI, agents) or with `--no-input`, it never prompts, and does the rest the same. `--dry-run` writes and registers nothing. Init backs up an existing config and keeps keys it does not manage, such as `recipesDir`.
 
 **Then switch to the operator** in every shell and before starting your coding agent, and check it:
 
@@ -218,6 +218,8 @@ A 2 GiB devbox costs about $0.13 per running hour and a 4 GiB one about $0.25 (u
 pylot devbox ls                                  # down every live devbox first
 aws cloudformation delete-stack --region us-east-1 --stack-name pylot-devboxes   # a temporary administrator
 ```
+
+Before `delete-stack`, detach the stack's `OperatorPolicy` from `pylot-devboxes-operator` and anyone else who holds it: AWS [refuses to delete an attached policy](https://docs.aws.amazon.com/IAM/latest/APIReference/API_DeletePolicy.html), so the stack deletion would fail.
 
 From a clone, `cd packages/infra && npx cdk destroy -c namespace=<ns>` does the same.
 

@@ -151,6 +151,8 @@ test("a named operator install writes only that host's token", () => {
   const env = { PATH: process.env.PATH, HOME: home, PYLOT_UPSTREAM: bin };
   const install = (...args) => execFileSync(process.execPath,
     [fileURLToPath(new URL("./install.mjs", import.meta.url)), ...args], { env, stdio: "pipe" });
+  for (const flag of ["--help", "-h"]) assert.match(String(install(flag)), /^Usage: node install\.mjs .*\n$/);
+  assert.ok(!existsSync(join(home, ".config")) && !existsSync(join(home, ".local")));
   for (const name of ["workstation", "WORK-STATION", ""])
     assert.throws(() => install("--origin", "https://fixture.invalid", "--operator", name));
   install("--origin", "https://fixture.invalid", "--operator", "WORKSTATION");

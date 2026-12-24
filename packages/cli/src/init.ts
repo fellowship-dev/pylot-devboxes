@@ -238,7 +238,7 @@ export async function runInit(opts: InitOptions, loaded: LoadedConfig, ie: InitE
     const next =
       id.code === "InvalidClientTokenId"
         ? `AWS rejects the key ${source}, for example a retired bootstrap key. Select the operator explicitly: ${selectOperator(namespace)}`
-        : "configure AWS credentials (AWS_PROFILE, aws sso login, …)";
+        : "select an AWS identity. New setup: a temporary administrator's access key, because the operator handoff refuses SSO (aws configure --profile pylot-bootstrap, then export AWS_PROFILE=pylot-bootstrap). Existing operator: export AWS_PROFILE=<operator-profile>, and run aws sso login if it uses SSO";
     add({ mark: "fail", label: "AWS credentials", detail: `${id.code}: ${id.message}`, next });
     return finish(checks, out);
   }

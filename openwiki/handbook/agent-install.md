@@ -113,9 +113,14 @@ what cost, and wait for a yes. An earlier yes does not cover a later step.
 
 - **Provider, account, region and repositories.** Never guess what they
   would choose.
+- **Signing in to Cloudflare.** `wrangler login` opens the person's browser,
+  and they approve there. They also confirm which account ID from
+  `wrangler whoami` to use
+  ([Cloudflare setup](cloudflare.md#setup), step 2).
 - **Creating cloud resources.** On Cloudflare, `wrangler deploy` creates a
   Worker that uses paid Containers. On AWS, `pylot devbox init --deploy`
-  creates the stack, and its `--yes` approves IAM changes: pass it only
+  creates the stack, which [costs a few dollars a month](aws-quickstart.md#cost)
+  even with no devbox running. Its `--yes` approves IAM changes: pass it only
   when the person tells you to
   ([step 3](#3-deploy-the-stack-path-b-only)).
 - **Creating an IAM user and access key.** On AWS,
@@ -184,7 +189,7 @@ These steps set up AWS Lambda MicroVM devboxes in the person's own account, or c
 **Rules for the agent:**
 
 - Steps marked **HUMAN STEP** need the person. Stop, tell them exactly what to do, and wait for them to say it is done. Never guess what they would choose (AWS account, region, GitHub owner, repositories).
-- Never ask for a secret in chat, never put one in a command argument, and never print one. The person writes secrets to private files and you pass the path (`--claude-token-file`, `--github-token-file`); never `cat` them. Don't use the CLI's hidden-prompt input: your shell has no terminal for it. Without a terminal, `pylot devbox init` never prompts: it only does the steps whose flags you pass.
+- Never ask for a secret in chat, never put one in a command argument, and never print one. The person writes secrets to private files and you pass the path (`--claude-token-file`, `--github-token-file`) or redirect the file (`wrangler secret put NAME < file`); never `cat` them. Don't use the CLI's hidden-prompt input: your shell has no terminal for it. Without a terminal, `pylot devbox init` never prompts: it only does the steps whose flags you pass.
 - Before anything that creates or changes AWS resources (`init --deploy`, stored credentials, quota requests), say what will happen and get a yes.
 - If a step fails, read its error, look under **If it fails**, and report to the person with the exact message before trying something else.
 - Checks are safe to re-run. Steps that create something say what to do when it already exists.
@@ -216,7 +221,7 @@ Follow [Quickstart: install the CLI](aws-quickstart.md#2-install-the-cli). Relea
 
 Verify `pylot secrets --help` and `pylot devbox init --help` include `list`, `set`, `--operator` and `--retire-bootstrap-key`. If `pylot` is not found, the install step's `$prefix/bin` is not on `PATH` in this shell: repeat its `export PATH` line.
 
-Path B: run the checklist once, from the directory where the person keeps recipes (`recipesDir`, default `./recipes`; an empty directory is fine). It changes nothing and lists what is missing, each with the command that fixes it:
+Path B: run the checklist once, from the directory where the person keeps recipes (`recipesDir`, default `./recipes`; an empty directory is fine). It lists what is missing, each with the command that fixes it. Before the stack exists it changes nothing. Once the stack exists, the same command also writes the config file and registers the recipes in `recipesDir`, replacing the registered set; `--dry-run` prevents both:
 
 ```sh
 mkdir -p recipes
@@ -340,7 +345,7 @@ pylot devbox init --region <region> --operator --retire-bootstrap-key <key id>
 
 Expect `✓ bootstrap key <key id>  inactive: AWS rejects it, and the operator still works`. It deactivates nothing while any step fails.
 
-Then (both paths) switch to the operator and confirm. Keys left in `AWS_ACCESS_KEY_ID` are used whenever `AWS_PROFILE` is unset, so unset them (in every command, if your shell does not keep state):
+Then (both paths) switch to the operator and confirm, from the directory where the person keeps recipes: `init` registers what it finds in `recipesDir`. Keys left in `AWS_ACCESS_KEY_ID` are used whenever `AWS_PROFILE` is unset, so unset them (in every command, if your shell does not keep state):
 
 ```sh
 unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
@@ -432,8 +437,10 @@ A custom namespace: pull the clone, rebuild, `cdk diff`, get approval, `cdk depl
 ## Uninstalling
 
 ```sh
-pylot devbox ls                      # down every live devbox first
-aws cloudformation delete-stack --stack-name pylot-devboxes   # in each region; a clone can run `npx cdk destroy -c namespace=<ns>` instead
+pylot devbox ls                      # as the operator: down every live devbox first
+AWS_PROFILE=pylot-bootstrap aws cloudformation delete-stack --region <region> --stack-name pylot-devboxes   # in each region; a clone can run `npx cdk destroy -c namespace=<ns>` instead
 ```
+
+The operator cannot delete the stack: it takes a temporary administrator. **HUMAN STEP:** the person approves the deletion, creates a new access key for the bootstrap user and saves it in the `pylot-bootstrap` profile, as for [updating](#updating). They delete that key afterwards. Before `delete-stack`, they detach the stack's `OperatorPolicy` from `<ns>-operator` and anyone else who holds it: AWS [refuses to delete an attached policy](https://docs.aws.amazon.com/IAM/latest/APIReference/API_DeletePolicy.html), so the stack deletion would fail.
 
 The bucket and the stack's three secrets (`<ns>/broker/signing-keys`, `<ns>/broker/fingerprint-key`, and `<ns>/github-app`, which holds the App's private key) are retained by design; delete them by hand if wanted. Secrets the person created (`<ns>/harness/*`, `<ns>/github-token`, `<ns>/workloads/recipes/*`) are not stack resources either, nor are the IAM users `<ns>-operator` and the bootstrap user. Remove the `pylot` entry from `~/.claude.json` or `~/.codex/config.toml`, keeping the backup `install` wrote.
