@@ -15,6 +15,7 @@ export class BoxLedger {
     sql.exec(`CREATE TABLE IF NOT EXISTS boxes (
       seq INTEGER PRIMARY KEY, id TEXT UNIQUE, expires TEXT, stopped TEXT, payload TEXT)`);
     sql.exec("CREATE INDEX IF NOT EXISTS boxes_end ON boxes(COALESCE(stopped,expires))");
+    sql.exec("CREATE INDEX IF NOT EXISTS boxes_open ON boxes(seq) WHERE stopped IS NULL");
     sql.exec("CREATE TABLE IF NOT EXISTS boxes_moved (singleton INTEGER PRIMARY KEY)");
     if ([...sql.exec("SELECT 1 FROM boxes_moved")].length) return;
     for (const row of earlierList().toReversed()) this.save(row);
@@ -27,8 +28,8 @@ export class BoxLedger {
 
   find(id) { return this.rows("WHERE id=?", id)[0]; }
 
-  // Newest first.
-  list() { return this.rows("ORDER BY seq DESC"); }
+  // Newest first: every kept box, or only those with no recorded stop.
+  list({ open = false } = {}) { return this.rows((open ? "WHERE stopped IS NULL " : "") + "ORDER BY seq DESC"); }
 
   live(now) { return this.rows("WHERE COALESCE(stopped,expires)>? AND stopped IS NULL", instant(now)); }
 

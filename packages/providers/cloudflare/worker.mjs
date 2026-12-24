@@ -22,6 +22,8 @@ function ponyBoot(recipe) {
   "exec sh docker/start.sh",
 ].join("\n");
 }
+// The release this Worker ships in. recipes.test.mjs compares it with packages/cli/package.json.
+const RELEASE_VERSION = "2.13.0";
 const PYLOT_VERSION = "2.8.0";
 const CLAUDE_VERSION = "2.1.296";
 const RUNTIME_CHECK = { port: 8080, check: "/v1/status", source: "pylot-cli@" + PYLOT_VERSION };
@@ -337,7 +339,7 @@ export class DevboxRegistry extends DurableObject {
 
   async find(id) { return this.boxes().find(id); }
 
-  async list() { return this.boxes().list(); }
+  async list(options) { return this.boxes().list(options); }
 }
 
 // The registry row holds the observed times and the end reason. The record a
@@ -778,7 +780,7 @@ export default {
             .map(name => [name, secretValue(env, name) !== undefined]));
           return json({ recipe, bindings });
         }
-        return json({ recipes: Object.fromEntries(Object.entries(recipes)
+        return json({ version: RELEASE_VERSION, recipes: Object.fromEntries(Object.entries(recipes)
           .map(([name, spec]) => [name, { ...recipeView(spec), leaseSeconds: recipeLease(options, name) }])) });
       }
       if (url.pathname === CONTROL + "status" && request.method === "GET") {
@@ -792,7 +794,7 @@ export default {
           const row = await registry.find(wanted);
           return row ? json({ devbox: await observe(row) }) : missing();
         }
-        const included = (await registry.list()).filter((row) => !row.stoppedAt || url.searchParams.get("all") === "1");
+        const included = await registry.list({ open: url.searchParams.get("all") !== "1" });
         return json({ devboxes: await Promise.all(included.map((row) => row.stoppedAt
           ? withRemainingLease({ ...row, state: "terminated" })
           : observe(row))) });

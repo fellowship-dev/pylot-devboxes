@@ -27,7 +27,7 @@ export const httpRuntimeClient = () => ({
 writeFileSync(file("package.json"), '{"type":"module"}');
 writeFileSync(file("control.mjs"), `
 import { appendFileSync, writeFileSync } from "node:fs";
-const { states, up = 202, down = 200, labels = true, unknownToken } = JSON.parse(process.env.SCRIPT);
+const { states, up = 202, down = 200, labels = true, unknownToken, version } = JSON.parse(process.env.SCRIPT);
 const box = (id, state) => ({ id, recipe: "web", profile: "claude", port: 8080, remainingSeconds: 600,
   expiresAt: new Date(Date.now() + 600000).toISOString(), ...state });
 globalThis.fetch = async (url, { body }) => {
@@ -35,7 +35,7 @@ globalThis.fetch = async (url, { body }) => {
   const route = pathname.split("/").at(-1), payload = body && JSON.parse(body);
   appendFileSync(process.env.CALLS, route + "\\n");
   if (unknownToken) return new Response(null, { status: 404 });
-  if (route === "recipes") return Response.json({ recipes: {} });
+  if (route === "recipes") return Response.json({ version, recipes: {} });
   if (route === "status" && !searchParams.has("id"))
     return Response.json({ devboxes: states.map(state => box("${id}", state)) });
   if (route === "up") return Response.json(up === 202 ? { id: payload.id, running: true, ...(labels && { label: payload.label }) } : { error: "Refused" }, { status: up });
@@ -232,7 +232,7 @@ test("help is printed for every command without a profile or a request", () => {
     assert.match(result.stdout, /^pylot-cloudflare devbox <command>\n/);
   };
   for (const command of ["build", "lifecycle", "verify", "builds", "promote", "rollback", "up", "ls", "list", "usage", "export", "recipes",
-    "status", "push", "forward", "prompt", "submit", "submit-once", "cancel", "turns", "submit-exec", "exec", "wait", "inference-receipt",
+    "version", "status", "push", "forward", "prompt", "submit", "submit-once", "cancel", "turns", "submit-exec", "exec", "wait", "inference-receipt",
     "revoke-inference", "down"]) help([command, "--help"]);
   for (const args of [["--help"], ["-h"], ["up", "-h"], ["up", "web", "--help"], ["status", id, "-h"], ["exec", id, "--help"],
     ["prompt", "--help", "text"]]) help(args);
@@ -257,6 +257,17 @@ test("a help flag in a guest command or in prompt text is passed on", () => {
 test("a source checkout prints that it has no release version", () => {
   const result = run({ states: [] }, ["--version"], { PYLOT_CLOUDFLARE_CONFIG: file("absent.json") });
   assert.deepEqual([result.status, result.stdout], [0, "source checkout, no release version\n"], result.stderr);
+});
+
+test("version prints both versions with one request, and unknown for a Worker that states none", () => {
+  const client = "client source checkout, no release version\n";
+  for (const [stated, shown] of [["9.8.7", "9.8.7"], ["9.8.7-rc.1", "9.8.7-rc.1"], [undefined, "unknown"], ["\u001b[31m9.8.7", "unknown"], [9, "unknown"]]) {
+    const result = run({ states: [], version: stated }, ["version"]);
+    assert.deepEqual([result.status, result.stdout, result.stderr, result.calls], [0, client + "worker " + shown + "\n", "", ["recipes"]]);
+  }
+  const refused = run({ states: [], unknownToken: true }, ["version"]);
+  assert.deepEqual([refused.status, refused.stdout], [1, client]);
+  assert.match(refused.stderr, /did not accept this operator token/);
 });
 
 test("ls and list print the label of a box that has one", () => {

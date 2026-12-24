@@ -231,6 +231,12 @@ export class CloudflareProvider {
     return (await this.#control("recipes")).recipes;
   }
 
+  // The release of the Worker, or undefined from one older than this field.
+  async version() {
+    const { version } = await this.#control("recipes");
+    return /^\d+\.\d+\.\d+[\w.+-]{0,40}$/.test(version) ? version : undefined;
+  }
+
   async recipeSecrets(recipe) {
     if (!/^[a-z][a-z0-9-]{0,47}$/.test(recipe)) throw new Error("Expected a recipe name");
     const result = await this.#control("recipes?" + new URLSearchParams({ secrets: recipe }))

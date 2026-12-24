@@ -20,7 +20,7 @@ const earlier = count => Array.from({ length: count }, (_, i) => {
 });
 
 test("after 250 boxes, ls --all still returns the first one", async t => {
-  const { up, down, tick, send } = fixture(t);
+  const { registry, up, down, tick, send } = fixture(t);
   t.mock.method(globalThis, "fetch", send);
   const started = [];
   for (let i = 0; i < 250; i++) {
@@ -29,11 +29,14 @@ test("after 250 boxes, ls --all still returns the first one", async t => {
     await down(started[0]);
   }
   const provider = new CloudflareProvider({ origin, access });
+  const read = t.mock.method(registry, "list");
   const listed = await provider.list({ all: true });
   assert.deepEqual(ids(listed), started);
   assert.deepEqual([listed.at(-1).createdAt, listed.at(-1).stoppedAt, listed.at(-1).endReason],
     ["2026-01-01T00:00:00.000Z", "2026-01-01T00:00:20.000Z", "operator_stop"]);
   assert.deepEqual(await provider.list(), []);
+  // Without --all the registry does not even read the stopped ones.
+  assert.deepEqual(await Promise.all(read.mock.calls.map(async call => (await call.result).length)), [250, 0]);
 });
 
 test("the earlier list moves on first use, once, and stays for a rollback", async t => {

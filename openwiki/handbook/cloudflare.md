@@ -133,7 +133,7 @@ only the person can do: an agent stops there, says what to do and waits.
 
    ```bash
    prefix="$HOME/.local/share/pylot-preview" &&
-   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.12.0/pylot-cli-2.12.0.tgz &&
+   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.13.0/pylot-cli-2.13.0.tgz &&
    export PATH="$HOME/.local/bin:$prefix/bin:$PATH" &&
    export PYLOT_UPSTREAM="$prefix/bin/pylot" &&
    cd "$prefix/lib/node_modules/pylot-cli/cloudflare" &&
@@ -262,6 +262,110 @@ only the person can do: an agent stops there, says what to do and waits.
    devboxes receives the token, and its guest
    [can use and read it](../reference/credential-support.md#can-the-guest-use-the-model-login).
 
+## Upgrade a Worker
+
+An upgrade replaces the Worker's code. Secrets stay, including the operator
+tokens. **Plain-text variables do not, unless you pass `--keep-vars`**, and
+that includes a `PYLOT_CONFIG` edited on the deployed Worker.
+
+Run these commands in the package's `cloudflare` directory with
+`CLOUDFLARE_ACCOUNT_ID` set, as in [Setup](#setup).
+
+**Check the target first.** `name` in `wrangler.json` must be the first part
+of the host in your profile's `origin`. A freshly installed package always says
+`pylot-cloudflare`, also on a second operator machine. If they differ, correct
+`name`, or every command below acts on another Worker. If `origin` is a custom
+domain, take the name from the dashboard.
+
+```sh
+grep '"name"' wrangler.json
+grep '"origin"' "$HOME/.config/pylot-cloudflare/profile.json"
+```
+
+1. Save what runs now, before you install anything. The first command prints
+   the ID of the deployed version. Use it in the second.
+
+   ```sh
+   wrangler deployments status
+   wrangler versions view VERSION_ID --json > "$HOME/pylot-worker-before.json"
+   chmod 600 "$HOME/pylot-worker-before.json"
+   pylot devbox --provider cloudflare recipes > "$HOME/pylot-recipes-before.json"
+   cp wrangler.json "$HOME/pylot-wrangler-before.json"
+   ```
+
+   Keep the version ID for a rollback. `pylot-worker-before.json` holds the
+   plain-text variables and only the names of the secrets. A `PYLOT_CONFIG`
+   stored as a secret cannot be read back, so keep the file you loaded it from.
+2. Install the new release with [Setup](#setup) step 1, then update the client.
+   It keeps its profile and operator token.
+
+   ```sh
+   node install.mjs
+   diff "$HOME/pylot-wrangler-before.json" wrangler.json
+   ```
+
+   The new package brings its own `wrangler.json`. Repeat every edit the `diff`
+   shows, `name` first.
+3. Let model turns finish (`turns ID` lists them), then deploy.
+
+   ```sh
+   wrangler deploy --keep-vars
+   ```
+
+   `--keep-vars` keeps the plain-text and JSON variables that `wrangler.json`
+   does not set, and no other binding. One added in the dashboard, such as
+   `CODEX_CUSTODY`, must be in `wrangler.json` before you deploy.
+   `pylot-worker-before.json` lists them all.
+
+   If the Worker was last changed in the dashboard, Wrangler shows what differs.
+   It lists your variables as removed even with the flag. In a terminal it then
+   asks whether to continue. Without one it deploys at once, so an agent
+   compares the bindings first, and gets the person's yes for this step and for
+   a rollback.
+
+   **If the Worker was renamed after its first deploy**, its container
+   application still has the old name. The deploy then stops with "… Container
+   application settings were not fully applied. Re-run the same `wrangler
+   deploy` …", and re-running fails the same way. The new code is already
+   live. Find the application's name with `wrangler containers list`, set it as
+   `"name"` in the `containers` entry of `wrangler.json`, and deploy again.
+4. Check the versions and your recipes.
+
+   ```sh
+   pylot devbox --provider cloudflare version
+   pylot devbox --provider cloudflare recipes | diff "$HOME/pylot-recipes-before.json" -
+   ```
+
+   Every recipe should still be there. A newer Worker can add fields to them.
+   `version` is new in 2.13.0. It prints the client's version and the
+   Worker's, and `worker unknown` for a Worker at 2.12.0 or older.
+5. To go back, name the version from step 1.
+
+   ```sh
+   wrangler rollback VERSION_ID
+   ```
+
+   Always give the ID: each `wrangler secret put` also makes a version, so the
+   previous one may already hold the new code. A version includes its variables
+   and secrets, so a rollback also undoes later changes to them. Without a
+   terminal, Wrangler does not stop to ask, even when secrets changed. Delete again
+   any operator token you revoked since. A rollback also brings back variables
+   lost to a deploy without `--keep-vars`. Cloudflare
+   [refuses a rollback](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
+   across a change to `migrations` in `wrangler.json`. That list has been
+   the same since 2.10.0.
+
+**Boxes that are running.** In our tests a running command and booting boxes
+survived a code upload and a settings change. A model turn during an upload
+has not been tested.
+
+**Old code for a short while.** After a deploy or a rollback, any command can
+still be answered by the previous code, `version` and `recipes` included. About
+5 seconds after a rollback in our test, `version` still printed the newer
+release. The parts that keep state, which are the registry and each box's own
+object, took about a minute in our test and can take up to five by Wrangler's
+default. Wait and check again before you act on the answer.
+
 ## Private skill telemetry
 
 For a deployment with a digest-pinned compatible runtime, set
@@ -354,7 +458,9 @@ the flag is read only as the first word; later it is prompt text.
 `pylot-cloudflare --version` prints the version of the package the client was
 installed from. A package built with `npm run pack:cli` carries the last
 release's number even when its code is newer. Only a client installed directly
-from a source checkout says there is none.
+from a source checkout says there is none. Since 2.13.0,
+`pylot devbox --provider cloudflare version` also asks the Worker for its
+version. See [Upgrade a Worker](#upgrade-a-worker).
 `list` is the same as `ls`.
 
 **Who started a box.** `ls --json` and `status <id> --json` return
@@ -423,7 +529,7 @@ the Durable Object around a running container. No request extends the lease.
 Check `remainingSeconds` with `status --json` or `ls --json` on a matching
 Worker. Older versions may show only `expiresAt`.
 
-**Command output.** On a client newer than 2.12.0, `exec` and `wait` pass a
+**Command output.** On a client at 2.13.0 or newer, `exec` and `wait` pass a
 command's UTF-8 output on unchanged: stdout to stdout and stderr to stderr.
 `exec` starts in the recipe's checkout, so `exec "$id" -- git diff > my.patch`
 gives a patch that applies. Up to 2.12.0 both went to stdout, and every chunk
@@ -519,7 +625,7 @@ is 120 through 3,600 seconds. Other recipes continue to use the Worker default.
 On a Worker at 2.12.0 or newer, `recipes` lists the `leaseSeconds` each recipe
 gets, so you can check that a job fits before starting a box. Startup time
 comes out of it.
-On December 24, 2026, single boxes on a Worker newer than 2.12.0 were ready
+On December 24, 2026, single boxes on a Worker at 2.13.0 or newer were ready
 after about 14 seconds with the `fixture` profile and about 30 with `claude`.
 A `fixture` box took 46 before. `rootSetup` and `setup` add their own time.
 For memory-heavy builds, `instanceType` selects a named type from
@@ -530,7 +636,7 @@ For memory-heavy builds, `instanceType` selects a named type from
 | --- | --- | --- |
 | `none` | `kind: "pony"` | Starts the isolated app with generated fixture keys |
 | `claude` | `kind: "runtime"` | Direct OAuth by default, or the experimental scoped grant below |
-| `fixture` | `kind: "runtime"` | Synthetic credential for operator exec tests. Model turns are denied. On a Worker newer than 2.12.0 the agent's CLI is not installed, so the box is ready sooner. |
+| `fixture` | `kind: "runtime"` | Synthetic credential for operator exec tests. Model turns are denied. On a Worker at 2.13.0 or newer the agent's CLI is not installed, so the box is ready sooner. |
 
 Each operator token controls all devboxes on this Worker. The Worker only
 hands the Claude credential, the `CLAUDE_DEVBOX_OAUTH` secret, to the runtime
@@ -556,7 +662,8 @@ by those names, and you set them with Wrangler.
 
 Store both as Worker secrets, the binding type this page already uses for
 the operator token. A secret stays on the Worker across later
-`wrangler deploy` runs. Run these in the package's `cloudflare` directory
+`wrangler deploy` runs. A plain-text variable is deleted by them unless you
+[keep it](#upgrade-a-worker). Run these in the package's `cloudflare` directory
 from [Setup](#setup) step 1, with `CLOUDFLARE_ACCOUNT_ID` set as before.
 The first command loads the [public recipe file](../../recipes/cloudflare-public.json),
 which the package ships beside the Worker.
@@ -572,7 +679,7 @@ longer lists `pony` or `runtime-probe`. To keep other recipes, merge the
 entries you want into your own JSON file and load that file instead. Keep
 the file under Cloudflare's 5 KB limit per variable.
 
-On a Worker newer than 2.12.0, a longer map continues in `PYLOT_CONFIG_2` to
+On a Worker at 2.13.0 or newer, a longer map continues in `PYLOT_CONFIG_2` to
 `PYLOT_CONFIG_9`, set the same way. They hold `recipes` and `templates` only.
 A name may appear once in all of them, and a recipe may use a template from
 any of them. Without `PYLOT_CONFIG`, they add to the default map, so one
@@ -711,10 +818,9 @@ variables during startup. Restart with a fresh devbox to consume changed
 values and stop old boxes to retire their copies. Removing a binding
 cannot revoke a value already delivered to a process.
 
-If you rename an existing Worker, preserve its Container application's name
-in the deployment configuration. A Worker rename can preserve both secrets
-and the existing Durable Object namespace while leaving that application's
-name unchanged.
+If you rename an existing Worker, keep its container application's name: see
+step 3 of [Upgrade a Worker](#upgrade-a-worker). The rename can preserve the
+secrets and the Durable Object namespace.
 
 
 ## Export model turns from a source build
