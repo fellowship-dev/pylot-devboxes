@@ -38,12 +38,22 @@ async function stagePrivateRuntime() {
   require("node:fs").writeFileSync("/opt/pylot/runtime.tgz", bytes, {flag:"wx", mode:0o600});
 }
 
+// The part of the boot script that was running when it exited. Once the
+// runtime has started, it reports its own failing stage instead.
+const BOOT_STAGES = ["system-packages", "root-setup", "runtime-install"];
+const reportBootExit = "node -e \"const p=JSON.parse(process.env.DEVBOX_BOOT_PAYLOAD); " +
+  "fetch(p.brokerUrl+'/v1/boot-exit',{method:'POST',headers:{authorization:'Bearer '+p.sessionToken}," +
+  "body:JSON.stringify({stage:process.argv[1]}),redirect:'error',signal:AbortSignal.timeout(5000)}).catch(()=>{})\" \"$boot_stage\" || true";
+
 export function runtimeBoot(digest, rootSetup, profile, browser) {
   if (digest !== undefined && !/^[a-f0-9]{64}$/.test(digest)) throw new Error("Invalid runtime digest");
   if (rootSetup !== undefined && typeof rootSetup !== "string") throw new Error("Invalid root setup");
   const target = digest ? "/opt/pylot/runtime.tgz" : "pylot-cli@" + PYLOT_VERSION;
   return [
   "set -eu",
+  "boot_stage=system-packages",
+  "report_boot_exit() { " + reportBootExit + "; }",
+  "trap report_boot_exit EXIT",
   "command -v useradd >/dev/null",
   "id devbox >/dev/null 2>&1 || useradd --create-home devbox",
   "apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates",
@@ -53,7 +63,8 @@ export function runtimeBoot(digest, rootSetup, profile, browser) {
   // Operator-declared system packages and tools, run as root before the
   // runtime starts. It is trusted operator code: the container environment
   // holds this devbox's broker session, so pin every installer it fetches.
-  ...(rootSetup ? ["(\n" + rootSetup + "\n)"] : []),
+  ...(rootSetup ? ["boot_stage=root-setup", "(\n" + rootSetup + "\n)"] : []),
+  "boot_stage=runtime-install",
   "mkdir -p /opt/pylot",
   ...(digest ? ["node -e '(" + stagePrivateRuntime.toString() + ")()'"] : []),
   "npm install --prefix /opt/pylot --no-audit --no-fund " + target +
@@ -295,13 +306,15 @@ export class DevboxRegistry extends DurableObject {
   }
 
   // The first stop sets the time and the reason. Later stops change neither.
-  async stop(id, reason) {
+  // `failure` is the boot stage of a container that exited before it was ready.
+  async stop(id, reason, failure) {
     return this.ctx.storage.transaction(async (txn) => {
       const rows = (await txn.get("boxes")) ?? [];
       const row = rows.find((item) => item.id === id);
       if (row && !row.stoppedAt) {
         row.stoppedAt = new Date().toISOString();
         if (END_REASONS.includes(reason)) row.endReason = reason;
+        if (failure && !row.readyAt) row.failure = failure;
         await txn.put("boxes", rows);
       }
     });
@@ -314,7 +327,7 @@ export class DevboxRegistry extends DurableObject {
 // box keeps from its start has none of them.
 function withLifecycle(box, rows) {
   const row = rows.find((item) => item.id === box.id) ?? {};
-  return { ...box, ...Object.fromEntries(["readyAt", "failedAt", "stoppedAt", "endReason"]
+  return { ...box, ...Object.fromEntries(["readyAt", "failedAt", "stoppedAt", "endReason", "failure"]
     .filter((key) => row[key] !== undefined).map((key) => [key, row[key]])) };
 }
 
@@ -481,6 +494,12 @@ export class PonyDevbox extends DurableObject {
       return new Response((await import("./runtime.tgz")).default, {
         headers: { "content-type": "application/octet-stream", "cache-control": "no-store" },
       });
+    }
+    if (pathname === BROKER + record.id + "/v1/boot-exit") {
+      const stage = (await request.json().catch(() => null))?.stage;
+      if (!BOOT_STAGES.includes(stage)) return json({ error: "Invalid boot stage" }, 400);
+      await this.ctx.storage.put("bootExit", stage);
+      return json({ stage });
     }
     if (pathname === BROKER + record.id + "/v1/telemetry/turn" && agentProfile(recipe.profile) && validAccount(this.env.PYLOT_USAGE_ACCOUNT)) {
       const body = await request.json().catch(() => null);
@@ -667,7 +686,8 @@ export class PonyDevbox extends DurableObject {
     const data = await this.ctx.storage.get("record");
     if (data) {
       await this.ctx.storage.put("record", { record: data.record, recipe: data.recipe });
-      await inventory(this.env).stop(data.record.id, cause);
+      await inventory(this.env).stop(data.record.id, cause,
+        cause === "container_exited" ? await this.ctx.storage.get("bootExit") : undefined);
       if (agentProfile(data.recipe.profile)) await inventory(this.env).usage("stop", data.record.id);
     }
   }

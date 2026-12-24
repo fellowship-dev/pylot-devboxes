@@ -7,7 +7,7 @@ const commands = {
   builds: {},
   promote: {},
   rollback: {},
-  up: { build: { type: "string" }, wait: { type: "boolean" } },
+  up: { build: { type: "string" }, wait: { type: "boolean" }, "down-on-failure": { type: "boolean" } },
 };
 
 export function parseBuildCommand(command, args) {
@@ -16,11 +16,12 @@ export function parseBuildCommand(command, args) {
   const names = tokens.filter(token => token.kind === "option").map(token => token.name);
   const selection = command === "promote" || command === "rollback";
   if (new Set(names).size !== names.length || positionals.length !== (selection ? 2 : 1) ||
-      !/^[a-z][a-z0-9-]{0,47}$/.test(positionals[0]) || (values.check && (values.wait || values.refresh))) {
+      !/^[a-z][a-z0-9-]{0,47}$/.test(positionals[0]) || (values.check && (values.wait || values.refresh)) ||
+      (values["down-on-failure"] && !values.wait)) {
     throw new Error("Invalid " + command + " arguments. Run pylot-cloudflare devbox --help");
   }
   return { command, recipe: positionals[0], buildId: selection ? positionals[1] : values.build,
-    refresh: values.refresh, check: values.check, wait: values.wait };
+    refresh: values.refresh, check: values.check, wait: values.wait, downOnFailure: values["down-on-failure"] };
 }
 
 const failures = new Set(["failed", "quarantined"]);

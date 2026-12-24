@@ -73,17 +73,25 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   from `status "$id" --json` right after `up`, and size the work to what is
   left. There is no suspend, resume or checkpoint: push work before the
   lease ends.
-- **`up`** takes a recipe name, `--wait` and `--build <build id>`, nothing
-  else. `--wait` gives up after 180 s with an error while the box may keep
-  running: take the id from the `Starting <id>` line and check `status`.
+- **`up`** takes a recipe name, `--build <build id>`, `--wait` and, with
+  `--wait`, `--down-on-failure`. A failed `--wait` exits 1; its error has the
+  full id, the state or boot stage, and whether the box still runs. A box
+  that still runs is yours to `down`, unless you passed `--down-on-failure`.
   A full Worker answers "The configured concurrent devbox limit has been
   reached" (four boxes unless configured otherwise).
+- **No retry loop while a box boots.** `exec`, `prompt`, `submit`,
+  `submit-once`, `submit-exec`, `turns`, `wait`, `cancel` and `forward` wait
+  for a booting box, and fail at once with the state on a `failed`,
+  `terminating` or `terminated` one. The limit, also for `up --wait`, is
+  180 s and never past the lease; `PYLOT_CLOUDFLARE_WAIT_SECONDS` (0 to 3600)
+  changes it, and 0 checks once.
 - **`status`** states: `booting`, `ready`, `failed` (with `failure`),
   `terminating` (lease over), `terminated`. Without `--json` it prints one
   line: id, recipe, state, lease end and seconds remaining. `--json` must be
   the last argument, on `status` and `ls`. A stopped box's JSON has
   `stoppedAt` and `endReason` (`operator_stop`, `lease_expired`,
-  `container_exited` or `start_failed`), and `readyAt` if it was seen ready.
+  `container_exited` or `start_failed`), `readyAt` if it was seen ready, and
+  `failure` if its container exited in a known boot stage.
 - **`exec ID -- argv`**: the `--` is required and there are no options
   (no `--cwd`, `--json`, `--timeout`). It exits with the command's exit code,
   or 1 when the command timed out or could not run.

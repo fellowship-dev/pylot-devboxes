@@ -110,8 +110,8 @@ Check these before you deploy anything.
    or the end of its lease. `status` prints the recipe, the state and when
    the lease ends. `down` prints the ID followed by `terminated`. The last
    command should show `"state": "terminated"`. If the wait fails, take the
-   ID from the `Starting` line that `up` printed first and use it with
-   `status` and `down`.
+   ID from the error, or from the `Starting` line that `up` printed first,
+   and use it with `status` and `down`.
 5. For a model turn, store the Claude token with [Setup](#setup) step 3 and
    continue at [Use it](#use-it) with `claude-pony`. The guest of a direct
    Claude box [can use and read that login](../reference/credential-support.md#can-the-guest-use-the-model-login).
@@ -235,6 +235,14 @@ unambiguous prefixes work with `status`, `exec <id> -- <argv...>`, and
 verbs. Use `up pony --wait` and `forward <id> 8787` for the standalone app.
 Port 8080 forwarding exposes read-only runtime status.
 
+**While a box boots.** After 2.11.0, `exec` and the other commands that
+need a ready box wait for one that is booting: 180 seconds by default, never
+past its lease. Set `PYLOT_CLOUDFLARE_WAIT_SECONDS` (0 to 3600) to change
+the limit, also for `up --wait`; 0 checks once. In any other state they fail
+at once and name it. When `up --wait` fails, the error says whether the box
+still runs; add `--down-on-failure` to have it stopped. Up to 2.11.0, these
+commands fail at once on a booting box.
+
 **Why a box ended.** `ls --all --json` and `status <id> --json` return
 `readyAt` or `failedAt` for the first time a status check saw the box ready
 or failed, on every recipe. A stopped box also has `stoppedAt` and
@@ -243,7 +251,9 @@ or failed, on every recipe. A stopped box also has `stoppedAt` and
 container could not be started). The first cause is kept. For
 `container_exited`, `stoppedAt` is when the exit was seen by `status`, `ls`
 or `down`, not when it happened; an exit nobody saw before the lease ended
-is recorded as `lease_expired`. Boxes stopped by an earlier Worker have no
+is recorded as `lease_expired`. If the container exited during boot on a
+Worker newer than 2.11.0, `failure` names the stage: `system-packages`,
+`root-setup` or `runtime-install`. Boxes stopped by an earlier Worker have no
 `endReason`. Without `--json`, a stopped box's line ends with
 `ended <reason>`.
 
