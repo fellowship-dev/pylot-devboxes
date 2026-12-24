@@ -338,6 +338,8 @@ grep '"origin"' "$HOME/.config/pylot-cloudflare/profile.json"
    ```
 
    Every recipe should still be there. A newer Worker can add fields to them.
+   From 2.14.0, the first start of a box also deletes the entries of boxes that
+   stopped more than 90 days ago. Save them before the upgrade if you need them.
    `version` is new in 2.13.0. It prints the client's version and the
    Worker's, and `worker unknown` for a Worker at 2.12.0 or older.
 5. To go back, name the version from step 1.
@@ -427,7 +429,8 @@ command does the whole round:
 pylot devbox --provider cloudflare run workspace . -- sh -c 'npm ci && npm test'
 ```
 
-It waits for a free slot, starts a box from the recipe, copies DIR to
+`workspace` stands for a recipe your Worker has. `run` waits for a free slot,
+starts a box from the recipe, copies DIR to
 `/workspace/project` by the rules of `push` below, runs the command there and
 stops the box. The command's output arrives as it is written, stdout and stderr
 apart, and its exit code is the exit code of `run`. What `run` itself has to
@@ -594,7 +597,8 @@ binary files and text in any other encoding, for example with `base64`. The
 runtime keeps the first 1 MiB of a command's output, stdout and stderr
 together. It drops the rest without changing the exit code, and a newer client
 then prints a `warning:` line on stderr. Check for that line before you use a
-saved file.
+saved file. When a command runs into its time limit, `exec` and `wait` exit
+with 124 on a client at 2.14.0 or newer, and with 1 on an older one.
 
 **Long commands.** The runtime cleans up the process group when an exec
 turn finishes. A shell that backgrounds a build and exits will lose that

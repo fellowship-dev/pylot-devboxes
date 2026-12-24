@@ -126,10 +126,11 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   `failure` if its container exited in a known boot stage.
 - **Tests of a local project in one step:
   `run workspace . -- sh -c 'npm ci && npm test'`** (a client at 2.14.0 or
-  newer). Starts a box, copies the directory, runs the command in it, passes on
+  newer; `workspace` stands for a recipe your Worker has). Starts a box, copies the directory, runs the command in it, passes on
   its output and exit code, and stops the box, after a failure or Ctrl-C too.
-  Only a client that is killed (`kill -9`, a second Ctrl-C) may leave the box
-  until its lease ends. `--seconds N` for more than 600 seconds. Nothing in the
+  A client that is killed (`kill -9`, a second Ctrl-C) may leave the box until
+  its lease ends, and so may a stop the Worker did not confirm: stderr then
+  names the box. `--seconds N` for more than 600 seconds. Nothing in the
   box is kept.
 - **Your local files in the box: `push ID SOURCE DEST`** (a client at
   2.12.0 or newer). Do not pack and encode files into `exec` arguments yourself. From a
@@ -175,7 +176,8 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   recipe only when you need model turns.
 - **`exec ID -- argv`**: the `--` is required and there are no options
   (no `--cwd`, `--json`, `--timeout`). It exits with the command's exit code,
-  or 1 when the command timed out or could not run.
+  124 when the command timed out (1 on a client older than 2.14.0), or 1 when
+  it could not run.
   On a client at 2.13.0 or newer the command's stdout and stderr stay apart
   and unchanged. Output past 1 MiB is dropped with a `warning:` on stderr,
   and the exit code does not change.
@@ -209,8 +211,9 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
 - **Exit codes** are 0, or 1 with `error: <reason>` on stderr, plus the
   command's own code from `exec` and `wait`. On a client at 2.13.0 or newer,
   `exec`, `wait` and `prompt` exit 141 when the reader of their output, such as
-  `head`, closes the pipe first. `run` adds 124 for its time limit and 129, 130
-  or 143 after a hangup, Ctrl-C or `kill`. The AWS exit-code list below does not apply.
+  `head`, closes the pipe first. At 2.14.0 or newer, `exec`, `wait` and
+  `run` exit 124 when the command ran into its time limit, and `run` exits 129,
+  130 or 143 after a hangup, Ctrl-C or `kill`. The AWS exit-code list below does not apply.
 - **Not in this command set:** `prompt --wait`, `--out`, `turn`, `logs`,
   `abort` (use `cancel`), `recipe ls`, `recipe validate` and `recipe sync`
   (`recipes` only lists; recipes change in the Worker's configuration), `suspend`, `resume`, `persist`, `rerun`, `watch`, `shell`,
