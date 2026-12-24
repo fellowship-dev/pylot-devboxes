@@ -295,6 +295,7 @@ async function main([group, command, ...args]) {
       if (box.label !== label) console.error("The Worker did not record the label. It needs a Worker newer than 2.11.0.");
       if (wait) await provider.waitUntilReady(id, { started: true, stopHint: !downOnFailure });
     } catch (error) {
+      if (error.refused) throw error; // Nothing started, so there is no box to check or stop.
       const stopped = downOnFailure ? await stopUnready(provider, id) : "";
       const message = error.message.includes(id) ? error.message : error.message.replace(/\.?$/, ".") + " Devbox ID: " + id + "." +
         (stopped ? "" : " If it started, it runs until its lease ends. Check it with: pylot-cloudflare devbox status " + id);

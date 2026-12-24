@@ -81,14 +81,16 @@ if (fresh) {
 
 await mkdir(bin, { recursive: true });
 await mkdir(destination, { recursive: true, mode: 0o700 });
+// Gone before the first copy, so a failed one leaves no new client beside an
+// old number.
+await rm(join(destination, "version.json"), { force: true });
 for (const name of ["cli.mjs", "build-cli.mjs", "provider.mjs", "usage.mjs", "skills.mjs", "operators.mjs"]) {
   await copyFile(new URL("./" + name, import.meta.url), join(destination, name));
   await chmod(join(destination, name), name === "cli.mjs" ? 0o700 : 0o600);
 }
 // The copy cannot see the package it came from. A source checkout has no version
-// to state, and must not keep the one of an earlier install.
+// to state.
 const release = await readFile(new URL("../package.json", import.meta.url), "utf8").catch(() => null);
-await rm(join(destination, "version.json"), { force: true });
 if (release) await writeFile(join(destination, "version.json"), JSON.stringify({ version: JSON.parse(release).version }) + "\n");
 async function link(target, path) {
   const pending = path + "." + randomBytes(6).toString("hex");

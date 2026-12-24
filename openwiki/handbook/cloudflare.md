@@ -241,7 +241,9 @@ the command list, exits 0 and needs no profile or Worker. Everything after a
 `--` belongs to the guest command. After `prompt`, `submit` and `submit-once`
 the flag is read only as the first word; later it is prompt text.
 `pylot-cloudflare --version` prints the version of the package the client was
-installed from. Installed from a source checkout it says there is none.
+installed from. A package built with `npm run pack:cli` carries the last
+release's number even when its code is newer. Only a client installed directly
+from a source checkout says there is none.
 `list` is the same as `ls`.
 
 **Who started a box.** `ls --json` and `status <id> --json` return
@@ -262,7 +264,10 @@ that the Worker did not accept the token, or that the origin is wrong, and
 names the local bindings file to check. `No Cloudflare devbox matches that ID`
 means the token was accepted. A `DEVBOX_ACCESS_<NAME>` secret that is not 64
 lowercase hex characters counts as unknown. Up to 2.11.0, the same cause reads
-as `HTTP 404`, or as an unknown ID.
+as `HTTP 404`, or as an unknown ID. `usage`, `export`, `lifecycle`,
+`inference-receipt`, `recipes --secrets` and the baked-image commands (`build`,
+`builds`, `verify`, `promote`, `rollback`) keep their own errors for a refused
+token. To test the token, run `ls`.
 
 **While a box boots.** After 2.11.0, `exec` and the other commands that
 need a ready box wait for one that is booting: 180 seconds by default, never
@@ -311,7 +316,8 @@ pylot devbox --provider cloudflare down "$id"
 ```
 
 An interrupted client can list `turns` before submitting more work. The list
-ends with the box: on a stopped one `turns` exits 1 and names
+ends with the box: on a stopped one `turns` exits 1 and, with a client newer
+than 2.11.0, names
 [`usage --turns`](#export-model-turns-from-a-source-build), which keeps model
 turns without their text. Commands leave no record. Use
 `cancel` to stop a tracked command. The ordinary `exec` default stays at

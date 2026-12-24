@@ -241,6 +241,14 @@ test("ls, recipes and status name the token, and only a real unknown ID is calle
   }
 });
 
+test("up with a refused token says so and claims no box", () => {
+  for (const args of [[], ["--wait"], ["--wait", "--down-on-failure"]]) {
+    const { status, stdout, stderr, calls } = run({ states: [], unknownToken: true }, ["up", "web", ...args]);
+    assert.deepEqual([status, stdout, calls], [1, "", ["up"]]);
+    assert.match(stderr, /^Starting \S{36}\nerror: The Worker did not accept this operator token.* is bound on the Worker\.\n$/);
+  }
+});
+
 test("turns on a stopped box says so and names the usage export", () => {
   for (const [state, words] of [[{ endReason: "lease_expired" }, / has stopped \(lease_expired\), .* devbox usage --turns /],
     [{}, / has stopped, .* devbox usage --turns /]]) {

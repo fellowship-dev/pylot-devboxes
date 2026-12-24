@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -178,4 +178,9 @@ test("an installed client states the version of the package it came from, never 
   assert.equal(version(join(packed, "cli.mjs")), "9.8.7\n");
   assert.equal(install(packed), "9.8.7\n");
   assert.match(install(source), /no release version/);
+  // A copy that fails halfway must not leave a new client with the old number.
+  assert.equal(install(packed), "9.8.7\n");
+  rmSync(join(packed, "usage.mjs"));
+  assert.throws(() => install(packed), /ENOENT/);
+  assert.match(version(join(home, ".local/bin/pylot-cloudflare")), /no release version/);
 });

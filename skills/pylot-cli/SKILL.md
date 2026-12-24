@@ -89,8 +89,9 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   operator token can stop any box, so check whose it is first.
 - **"The Worker did not accept this operator token, or the origin is wrong"**
   is about this machine's profile or the Worker's secrets, not the id. Do not
-  retry; report it. "No Cloudflare devbox matches that ID" means the token was
-  accepted and the id is wrong or too old to be listed.
+  retry; report it. With a client newer than 2.11.0, "No Cloudflare devbox
+  matches that ID" means the token was accepted and the id is wrong or too old
+  to be listed. An older client can say it for a refused token too: run `ls`.
 - **No retry loop while a box boots.** `exec`, `prompt`, `submit`,
   `submit-once`, `submit-exec`, `turns`, `wait`, `cancel` and `forward` wait
   for a booting box, and fail at once with the state on a `failed`,
@@ -99,7 +100,8 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   changes it, and 0 checks once.
 - **`status`** states: `booting`, `ready`, `failed` (with `failure`),
   `terminating` (lease over), `terminated`. Without `--json` it prints one
-  line: id, recipe, state, lease end and seconds remaining. `--json` must be
+  line: id, recipe, state, lease end, seconds remaining and the label if the
+  box has one. `--json` must be
   the last argument, on `status` and `ls`. A stopped box's JSON has
   `stoppedAt` and `endReason` (`operator_stop`, `lease_expired`,
   `container_exited` or `start_failed`), `readyAt` if it was seen ready, and
@@ -125,8 +127,9 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   1 otherwise. If the stream closes early it says so: run it again.
   `cancel ID TURN` asks the runtime to abort a turn and leaves the box running.
 - **`turns ID`** works only while the box runs. On a stopped box it exits 1
-  and names `usage --turns`, which has model turns without their text and
-  nothing about commands. Read results before `down`.
+  and, with a client newer than 2.11.0, names `usage --turns`, which has model
+  turns without their text and nothing about commands. Read results before
+  `down`.
 - **Ids** are full UUIDs or unique prefixes of six characters or more;
   `inference-receipt` takes the full id only.
 - **Stopping.** `down` stops that one box and fails unless the Worker confirms

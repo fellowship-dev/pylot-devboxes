@@ -126,8 +126,8 @@ export class CloudflareProvider {
     }
     if (response.status === 404 && allowMissing) return undefined;
     if (response.status === 404 && ALWAYS_SERVED.has(route)) {
-      throw new Error("The Worker did not accept this operator token, or the origin is wrong. Check the origin in the profile, and that the token in " +
-        (this.#bindingsFile ?? "the bindings file") + " is bound on the Worker.");
+      throw Object.assign(new Error("The Worker did not accept this operator token, or the origin is wrong. Check the origin in the profile, and that the token in " +
+        (this.#bindingsFile ?? "the bindings file") + " is bound on the Worker."), { refused: true });
     }
     if (response.status === 409) throw new Error((await response.json().catch(() => ({}))).error ?? "Cloudflare rejected the start. Inspect the devbox with ls --all.");
     if (response.status === 412) {
