@@ -10,10 +10,11 @@ import { gzipSync } from "node:zlib";
 import { overConnection } from "./provider.mjs";
 
 const MiB = 1024 * 1024;
-const MAX_BYTES = 100 * MiB, MAX_PACKED = 20 * MiB;
+export const MAX_BYTES = 100 * MiB, MAX_PACKED = 20 * MiB;
 // Linux caps one argument at 131072 bytes with its terminator, and the runtime
 // one request at 1 MiB (MAX_BODY_BYTES). This is 983040 characters a request.
-const PART_BYTES = 720 * 1024, ARGUMENT = 131_000;
+export const PART_BYTES = 720 * 1024;
+const ARGUMENT = 131_000;
 const PARALLEL = 4;
 const ANSWER_MS = 60_000; // For one request that starts a step.
 // Never sent from a directory outside git, where nothing says what to ignore.
@@ -136,7 +137,7 @@ function fromCommit(source, ref) {
   return { entries: [{ path: "" }, ...entries], commit };
 }
 
-const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
+export const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
 // One JSON line that names every entry, then the contents in the same order.
 export function pack({ source, ref, commit, replace }) {
@@ -288,8 +289,10 @@ async function start(connect, signal, argv) {
   }
 }
 
-async function run(connect, signal, ...args) {
-  const turnId = await start(connect, signal, ["node", "-e", GUEST, "--", ...args]);
+// Runs one step of `guest`, the text of a script for the devbox, and returns
+// what it printed. pull.mjs uses it too.
+export async function runStep(connect, signal, guest, ...args) {
+  const turnId = await start(connect, signal, ["node", "-e", guest, "--", ...args]);
   // Another part may have failed meanwhile. The client must not open a stream
   // with an aborted signal: its rejected request would end the process.
   signal.throwIfAborted();
@@ -307,6 +310,20 @@ async function run(connect, signal, ...args) {
   throw new Error("The output of the copy step ended early", { cause: { code: "STREAM_CLOSED" } });
 }
 
+// Does `work` for every index below `count`, a few at a time. The first error
+// aborts `stop`, which ends the others, and is the one thrown.
+export async function inParallel(count, stop, work) {
+  let next = 0;
+  await Promise.all(Array.from({ length: PARALLEL }, async () => {
+    try {
+      while (next < count) await work(next++);
+    } catch (error) {
+      stop.abort(error);
+    }
+  }));
+  stop.signal.throwIfAborted();
+}
+
 // Returns the absolute DEST in the devbox. Every step is safe to send again.
 // `connect` makes a runtime client, around another fetch if it is given one.
 // `replace` is the SHA-256 of the one file that may take the place of DEST.
@@ -317,26 +334,17 @@ export async function push(connect, { data, parts, replace }, { dest, commit, le
   // A second signal ends the client at once, as usual.
   const interrupt = () => stop.abort(new Error("Interrupted"));
   process.once("SIGINT", interrupt).once("SIGTERM", interrupt);
-  const step = (signal, ...args) => overConnection(() => run(connect, signal, ...args));
+  const step = (signal, ...args) => overConnection(() => runStep(connect, signal, GUEST, ...args));
   const name = ".pylot-push-" + randomUUID();
   let staging, closing = false;
   try {
     const opened = JSON.parse(await step(stop.signal, "open", dest, name, replace ?? ""));
     ({ staging } = opened);
-    let next = 0;
-    await Promise.all(Array.from({ length: PARALLEL }, async () => {
-      try {
-        while (next < parts) {
-          const index = next++;
-          const encoded = data.subarray(index * PART_BYTES, (index + 1) * PART_BYTES).toString("base64");
-          const chunks = Array.from({ length: Math.ceil(encoded.length / ARGUMENT) }, (_, i) => encoded.slice(i * ARGUMENT, (i + 1) * ARGUMENT));
-          await step(stop.signal, "part", staging, String(index), ...chunks);
-        }
-      } catch (error) {
-        stop.abort(error); // The first reason is the one kept.
-      }
-    }));
-    stop.signal.throwIfAborted();
+    await inParallel(parts, stop, async index => {
+      const encoded = data.subarray(index * PART_BYTES, (index + 1) * PART_BYTES).toString("base64");
+      const chunks = Array.from({ length: Math.ceil(encoded.length / ARGUMENT) }, (_, i) => encoded.slice(i * ARGUMENT, (i + 1) * ARGUMENT));
+      await step(stop.signal, "part", staging, String(index), ...chunks);
+    });
     closing = true;
     await step(stop.signal, "close", staging, opened.dest, String(parts), String(data.length),
       sha256(data), commit ? "commit" : "", replace ?? "");

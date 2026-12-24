@@ -94,7 +94,7 @@ await mkdir(destination, { recursive: true, mode: 0o700 });
 // Gone before the first copy, so a failed one leaves no new client beside an
 // old number.
 await rm(join(destination, "version.json"), { force: true });
-for (const name of ["cli.mjs", "build-cli.mjs", "provider.mjs", "usage.mjs", "skills.mjs", "operators.mjs", "push.mjs"]) {
+for (const name of ["cli.mjs", "build-cli.mjs", "provider.mjs", "usage.mjs", "skills.mjs", "operators.mjs", "push.mjs", "pull.mjs"]) {
   await copyFile(new URL("./" + name, import.meta.url), join(destination, name));
   await chmod(join(destination, name), name === "cli.mjs" ? 0o700 : 0o600);
 }

@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { checkLabel, execRequest, failedBuild, parseBuildCommand, runBuildCommand, verifyReleases } from "./build-cli.mjs";
 import { operatorAccess } from "./operators.mjs";
 import { CloudflareProvider, DEFAULT_WAIT_SECONDS, protectForward } from "./provider.mjs";
+import { parsePull, pull } from "./pull.mjs";
 import { pack, parsePush, push } from "./push.mjs";
 import { skillExport } from "./skills.mjs";
 
@@ -57,6 +58,11 @@ const usage = `pylot-cloudflare devbox <command>
                              --ref sends the files of a commit instead. --commit
                              makes DEST a git repository with one commit. Limit:
                              100 MiB of files, 20 MiB compressed
+  pull <id> SOURCE DEST [--replace]
+                             Copy a file or a directory out of the devbox,
+                             ignored files included and .git left out. A
+                             relative SOURCE is below the checkout. DEST and the
+                             limits are as in push
   forward <id> <port>        Forward Pony (8787), status (8080) or declared previewPort
   prompt <id> <text>         Run a guest model turn and wait for completion
   submit <id> <text>         Queue one guest turn and print its ID
@@ -174,6 +180,14 @@ async function runPush(config, provider, box, args, { packed = pack(args), say =
   return dest;
 }
 
+async function runPull(config, provider, box, args) {
+  const connect = await runtimeClients(config, provider, box.id, seen => { box = seen; });
+  const begun = Date.now();
+  const { files, bytes, dest, left } = await pull(connect, { ...args, lease: remainingLease(box) });
+  console.log("Received " + files + (files === 1 ? " file, " : " files, ") + bytes + " bytes in " + ((Date.now() - begun) / 1000).toFixed(1) + " s to " + dest);
+  if (left) console.error("Left out " + left + " .git: use a git bundle or a patch to bring commits back.");
+}
+
 // The record of a command repeats its arguments, up to 1 MiB for one request of
 // a push. Print the start of a long one.
 function shortCommand(turn) {
@@ -259,8 +273,10 @@ async function printTurn(client, turnId, signal, state) {
     }
     if (frame.kind === "event" && frame.event.type === "tool_result" && frame.event.output) {
       // A command's output arrives in chunks and is passed on as it came.
-      if (frame.event.name === "stdout") process.stdout.write(frame.event.output);
-      else if (frame.event.name === "stderr") process.stderr.write(frame.event.output);
+      if (frame.event.name === "stdout") {
+        process.stdout.write(frame.event.output);
+        state.replaced ||= frame.event.output.includes("\ufffd");
+      } else if (frame.event.name === "stderr") process.stderr.write(frame.event.output);
       else console.log(frame.event.output.trimEnd());
     }
     if (frame.kind === "event" && frame.event.type === "warning") console.error("warning: " + frame.event.message);
@@ -269,6 +285,8 @@ async function printTurn(client, turnId, signal, state) {
       if (outcome.kind !== "exec" && !state.wroteText && frame.end.result) console.log(frame.end.result);
       else if (state.wroteText) process.stdout.write("\n");
       if (frame.end.error) console.error(frame.end.error);
+      // The runtime puts U+FFFD where a command's output is not UTF-8.
+      if (state.replaced) console.error("warning: some output was not UTF-8 text and is damaged. To copy a binary file, use pull.");
       process.exitCode = outcome.exec?.timedOut ? 124 : outcome.exec?.exitCode ?? (frame.end.status === "done" ? 0 : 1);
       return true;
     }
@@ -456,6 +474,7 @@ async function main([group, command, ...args]) {
   const all = command === "ls" && ["--all", "-a"].includes(args.at(-1));
   if (all) args.pop();
   const pushArgs = command === "push" ? parsePush(args) : undefined;
+  const pullArgs = command === "pull" ? parsePull(args) : undefined;
   const runArgs = command === "run" ? parseRun(args) : undefined;
   const lengths = { ls: 0, recipes: 0, version: 0, status: 1, forward: 2, down: 1, "revoke-inference": 1, "inference-receipt": 1, wait: 2, cancel: 2, turns: 1 };
   const valid = ["prompt", "submit"].includes(command) ? args.length >= 2
@@ -463,7 +482,7 @@ async function main([group, command, ...args]) {
     : command === "submit-exec" ? args.length >= 4 && args[2] === "--"
     : command === "exec" ? args.length >= 3 && args[1] === "--"
       : Object.hasOwn(lengths, command) && args.length === lengths[command];
-  if (!valid && !buildArgs && !pushArgs && !runArgs) {
+  if (!valid && !buildArgs && !pushArgs && !pullArgs && !runArgs) {
     throw new Error("Unsupported command or arguments. Run pylot-cloudflare devbox --help");
   }
   const { config, provider } = await openProvider();
@@ -502,7 +521,7 @@ async function main([group, command, ...args]) {
     console.log(id);
     return;
   }
-  const boxes = command === "ls" ? await provider.list({ all }) : [await resolve(provider, pushArgs ? pushArgs.id : args[0])];
+  const boxes = command === "ls" ? await provider.list({ all }) : [await resolve(provider, (pushArgs ?? pullArgs)?.id ?? args[0])];
   if (read) {
     if (json) console.log(JSON.stringify(command === "ls" ? boxes : boxes[0], null, 2));
     else for (const box of boxes) {
@@ -529,6 +548,7 @@ async function main([group, command, ...args]) {
   }
   if (boxes[0].state === "booting") console.error("Waiting for " + boxes[0].id + " to finish booting");
   if (pushArgs) return runPush(config, provider, boxes[0], pushArgs);
+  if (pullArgs) return runPull(config, provider, boxes[0], pullArgs);
   if (["prompt", "submit", "submit-once", "submit-exec", "turns", "exec", "wait", "cancel"].includes(command)) {
     // These requests are sent once. fetch keeps the reason of a failure in its cause.
     await runTurn(config, provider, boxes[0], command, args.slice(1)).catch(error => {

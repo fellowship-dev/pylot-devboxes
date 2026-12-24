@@ -498,9 +498,35 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
   copy does the work and the others wait for it. Ctrl-C stops the push at once
   and then takes up to about 25 seconds to remove the temporary files.
 
-The bytes travel as arguments of ordinary commands. The runtime keeps the last
-50 command records, and the largest push adds about 30, so read the result of
-an earlier command first. `turns` shortens the text of long commands.
+**Copy files out.** With a client newer than 2.14.0, `pull` brings a file or a
+directory from a ready box to your machine: a report, a build, a screenshot.
+
+```sh
+pylot devbox --provider cloudflare pull "$id" /workspace/mine/coverage ./coverage
+```
+
+- **What is sent.** Everything below SOURCE, ignored files included, with links
+  and executable bits. A `.git` is left out and a line on stderr says so,
+  because a repository's configuration can run commands on your machine. Bring
+  commits back as a patch or a `git bundle`. A relative SOURCE starts at the
+  recipe's checkout.
+- **DEST** is the name the copy gets. It must not exist, but `--replace` lets
+  one file take the place of a file. It appears only after the size and SHA-256
+  of all that arrived match. A pull that fails leaves it as it was and exits 1.
+- **What a box cannot do.** The client does not trust the list of files it
+  receives. A name outside DEST, or a link that leads out of SOURCE, ends the
+  pull and nothing is kept. An absolute link counts as leading out, also when
+  it points into SOURCE. The content is still whatever the box made: look at a
+  file before you run it.
+- **Limits** are those of `push`: 100 MiB of files and 20 MiB compressed. Name a
+  smaller directory if there is more.
+
+Do not redirect `exec ID -- cat FILE` for a binary file: command output is
+UTF-8 text, so the copy is damaged. A client newer than 2.14.0 warns about it.
+
+The bytes travel as arguments or output of ordinary commands. The runtime keeps
+the last 50 command records, and the largest push or pull adds about 30, so read
+the result of an earlier command first. `turns` shortens the text of long commands.
 
 **Help and version.** Since 2.12.0, `--help` or `-h` after any command prints
 the command list, exits 0 and needs no profile or Worker. Everything after a

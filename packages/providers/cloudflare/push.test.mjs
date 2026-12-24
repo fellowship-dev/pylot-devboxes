@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
+import { unpack } from "./pull.mjs";
 
 // The real command, HTTP client, runtime server and exec registry. Only the
 // Worker is scripted, and the devbox is a temporary directory, so every step
@@ -519,4 +520,79 @@ test("turns prints the start of a long command", () => {
   assert.equal(JSON.parse(run(["turns", id], { seed: ["true", "short"] }).stdout)[0].prompt, "$ true short");
   // It is asked for once. Its error names the cause and the box.
   assert.equal(refused(run(["turns", id], { cut: { events: 1 } }), /fetch failed/).stderr, "error: fetch failed (ECONNRESET). Devbox ID: " + id + "\n");
+});
+
+const pull = (source, dest, { flags = [], ...script } = {}) => run(["pull", id, source, dest, ...flags], script);
+const received = (result, words) => {
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, words);
+  return result;
+};
+// Nothing is left on either side: no temporary directory here, no packed file there.
+const nothingLeft = place => {
+  assert.deepEqual(readdirSync(place).filter(name => name.startsWith(".pylot-pull-")), []);
+  assert.deepEqual(readdirSync("/tmp").filter(name => name.startsWith(".pylot-pull-")), []);
+};
+
+test("pull brings a directory back identical, with ignored files and without .git", () => {
+  const guest = fresh("guest"), place = fresh("place");
+  const source = write(join(guest, "out"), { ".gitignore": "dist\n", "dist/bundle.bin": randomBytes(2_500_000), "empty.txt": "", "deep/er/a b.txt": "text\n", "run.sh": "#!/bin/sh\n" });
+  chmodSync(join(source, "run.sh"), 0o755);
+  mkdirSync(join(source, "nothing"));
+  symlinkSync("../run.sh", join(source, "deep/link"));
+  const expected = snapshot(source);
+  git(source, "init", "-q");
+  const result = received(pull("out", join(place, "new/copy"), { guest }), /^Received 6 files, 25000\d\d bytes in \S+ s to .*\/new\/copy\n$/);
+  assert.match(result.stderr, /^Left out 1 \.git: /);
+  assert.deepEqual(snapshot(join(place, "new/copy")), expected);
+  assert.ok(!existsSync(join(place, "new/copy/.git")));
+  assert.equal(result.calls.filter(call => call === "part").length, 4);
+  nothingLeft(join(place, "new"));
+});
+
+test("pull replaces one file only when asked, and changes nothing when it fails", () => {
+  const guest = write(fresh("guest"), { "report.txt": "new\n", "dir/a.txt": "a\n" }), place = write(fresh("place"), { "report.txt": "old\n", "kept/b.txt": "b\n" });
+  const dest = join(place, "report.txt");
+  assert.deepEqual(refused(pull("report.txt", dest, { guest }), /already exists\. One file can replace it with --replace/).calls, []);
+  assert.deepEqual(refused(pull("dir", join(place, "kept"), { guest, flags: ["--replace"] }), /is not a regular file/).calls, []);
+  refused(pull("dir", dest, { guest, flags: ["--replace"] }), /--replace needs one file as SOURCE\. DEST was not changed\.\n$/);
+  refused(pull("missing", dest, { guest, flags: ["--replace"] }), /ENOENT.*DEST was not changed\.\n$/);
+  refused(pull("report.txt", dest, { guest, flags: ["--replace"], fail: 1 }), /HTTP 500.*DEST was not changed\.\n$/);
+  refused(pull("report.txt", dest, { guest, flags: ["--replace"], interrupt: "part" }), /Interrupted\. DEST was not changed\.\n$/);
+  assert.equal(readFileSync(dest, "utf8"), "old\n");
+  received(pull("report.txt", dest, { guest, flags: ["--replace"], cut: { part: 1 }, twice: "open" }), /^Received 1 file, 4 bytes/);
+  assert.equal(readFileSync(dest, "utf8"), "new\n");
+  assert.deepEqual(snapshot(place), snapshot(write(fresh("place"), { "report.txt": "new\n", "kept/b.txt": "b\n" })));
+  truncateSync(join(guest, "report.txt"), 101 * 1024 * 1024);
+  refused(pull("report.txt", join(place, "big"), { guest }), /more than 100 MiB of files, the limit of one pull/);
+  nothingLeft(place);
+});
+
+test("pull writes nothing outside DEST, whatever a devbox sends", () => {
+  const file = (path, content = "x") => ({ path, size: content.length, mode: 0o644 }), root = { path: "" };
+  const sent = (list, content = list.filter(({ size }) => size).map(({ size }) => "x".repeat(size)).join("")) => Buffer.from(JSON.stringify(list) + "\n" + content);
+  for (const [list, words, content] of [
+    [[root, file("../a")], /not a path below SOURCE/], [[root, file("/a")], /not a path below SOURCE/], [[root, { path: "d" }, file("d/../../a")], /not a path below/],
+    [[root, file("a\0b")], /not a path below/], [[root, file(7)], /not a path below/], [[root, file("d/a")], /not in a directory it sent/],
+    [[root, { path: "l", link: "/etc" }], /leads out of SOURCE/], [[root, { path: "l", link: ".." }], /leads out/], [[root, { path: "l", link: "" }], /leads out/],
+    [[root, { path: "d" }, { path: "d/l", link: "../../x" }], /leads out/], [[root, { path: "d" }, { path: "d/l", link: "e/../../../x" }], /leads out/],
+    [[root, { path: "here", link: "." }, { path: "l", link: "here/../x" }], /leads out/], [[{ path: "", link: "/etc/passwd" }], /leads out/],
+    [[root, { path: "l", link: "." }, file("l/a")], /not in a directory it sent/], [[root, { path: "d" }, { path: "d", link: "." }], /EEXIST/], [[root, file("a"), file("a")], /EEXIST/],
+    [[root, { path: ".git" }], /git on this machine/], [[root, { path: "d" }, { path: "d/.GIT" }], /git on this machine/], [[root, file(".g\u200cit")], /git on this machine/],
+    [[root, { path: "a", size: 5 }], /wrong size/, "x"], [[root, { path: "a", size: -1 }], /wrong size/, "x"], [[root], /belong to no file/, "x"], [[file("a")], /not a list of files/],
+  ]) {
+    const place = fresh("place");
+    assert.throws(() => unpack(sent(list, content), join(place, "tree")), words, JSON.stringify(list));
+    assert.deepEqual(readdirSync(place).filter(name => name !== "tree"), [], JSON.stringify(list));
+  }
+  const place = fresh("place"), tree = join(place, "tree");
+  assert.deepEqual(unpack(sent([root, { path: "d" }, file("d/a"), { path: "d/up", link: "../d/a" }, { path: "d/top", link: ".." }, { path: "..b", link: "d" }, { path: "s", size: 1, mode: 0o4777 }]), tree), { files: 5, bytes: 2 });
+  assert.equal(lstatSync(join(tree, "s")).mode & 0o7777, 0o644);
+});
+
+test("exec warns when its output was not text", () => {
+  const binary = run(["exec", id, "--", "sh", "-c", "printf '\\377\\376'"]);
+  assert.equal(binary.status, 0, binary.stderr);
+  assert.match(binary.stderr, /\nwarning: some output was not UTF-8 text and is damaged\. To copy a binary file, use pull\.\n$/);
+  assert.doesNotMatch(run(["exec", id, "--", "sh", "-c", "printf 'áé'"]).stderr, /warning/);
 });
