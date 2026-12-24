@@ -36,17 +36,19 @@ const usage = `pylot-cloudflare devbox <command>
   up pony [--wait]           Start the pinned Pony app on Cloudflare
   up runtime-probe [--wait] Exercise a Pylot runtime with a test broker
   up claude-pony [--wait]   Start a private Claude devbox for public Pony
-  run RECIPE DIR [--seconds N] [--label TEXT] [--ref REF] [--commit] -- <argv...>
+  run RECIPE DIR [--seconds N] [--label TEXT] [--ref REF] [--commit] [--keep] -- <argv...>
                              Run one command on a local project, in a box of its
                              own: up --wait, push DIR, run the command there,
                              pass on its output and exit code, and stop the box,
                              after a failure or Ctrl-C too. N limits the command:
-                             600 unless given, at most 3600
+                             600 unless given, at most 3600. --keep leaves the
+                             box running if the command fails or reaches N
   ls [--all]                 List active devboxes, or stopped ones too
                              (also: list)
   usage --turns --account ALIAS --since ISO --until ISO --json
   export --all --format json --limit N --from ISO --to ISO [--allow-partial]
   recipes                    List recipes, credential profiles and leases
+  recipes --names            One line per recipe: name, profile, lease, browser
   recipes --secrets NAME     Check declared recipe bindings by name without launching
   version                    Print the versions of this client and of the Worker
   status <id>                Check Cloudflare state and service readiness
@@ -71,7 +73,10 @@ const usage = `pylot-cloudflare devbox <command>
   turns <id>                 List runtime turn summaries as JSON. They end
                              with the box. usage --turns outlives it
   submit-exec <id> <seconds> -- <argv...>  Start a tracked command and print its turn ID
-  exec <id> -- <argv...>     Run a command in a Pylot runtime and wait
+  exec <id> -- <argv...>     Run a command in a Pylot runtime and wait. It is
+                             stopped after 60 seconds, and what it left in the
+                             background ends with it. For a longer command use
+                             submit-exec, then wait
   wait <id> <turn-id>        Reattach to a runtime turn
   inference-receipt <full-id>  Read grant state and reserved requests and output tokens
   revoke-inference <id>      Revoke a scoped model grant without stopping the box
@@ -249,7 +254,11 @@ async function runTurn(config, provider, box, command, args) {
     console.error("The turn goes on in the box. Follow it: pylot-cloudflare devbox wait" + rest + "\nEnd it: pylot-cloudflare devbox cancel" + rest);
     process.exit(exitCode);
   });
-  await follow(client, box, turnId, AbortSignal.timeout(Math.max(1, Date.parse(box.expiresAt) - Date.now())));
+  const { exec } = await follow(client, box, turnId, AbortSignal.timeout(Math.max(1, Date.parse(box.expiresAt) - Date.now())));
+  // The runtime's own error, printed before this, names the limit.
+  if (command === "exec" && exec?.timedOut) {
+    console.error("For a longer command: pylot-cloudflare devbox submit-exec " + box.id + " <seconds> -- <argv...>, then wait");
+  }
 }
 
 // Calls `end` with the usual exit code when a signal asks this client to end. A
@@ -266,8 +275,8 @@ function onLostOutput(end) {
   process.stderr.on("error", () => {}); // There is nowhere left to say it, and stdout goes on.
 }
 
-// Prints a turn's output until it ends and takes over its exit code. A stream
-// that is lost is opened again after the last event it brought.
+// Prints a turn's output until it ends, takes over its exit code and returns the turn.
+// A stream that is lost is opened again after the last event it brought.
 async function follow(client, box, turnId, signal) {
   console.error("Turn " + turnId);
   const state = { wroteText: false };
@@ -275,7 +284,8 @@ async function follow(client, box, turnId, signal) {
     const before = state.lastEventId;
     let lost;
     try {
-      if (await printTurn(client, turnId, signal, state)) return;
+      const turn = await printTurn(client, turnId, signal, state);
+      if (turn) return turn;
     } catch (error) {
       if (signal.aborted || !(error.cause?.code || error.status >= 500)) throw error;
       lost = error;
@@ -287,7 +297,7 @@ async function follow(client, box, turnId, signal) {
   }
 }
 
-// Returns whether the turn ended. If not, the stream closed early.
+// Returns the turn once it ended. Returns nothing if the stream closed early.
 async function printTurn(client, turnId, signal, state) {
   for await (const frame of client.events(turnId, { signal, lastEventId: state.lastEventId })) {
     if (frame.kind === "event") state.lastEventId = frame.id ?? state.lastEventId;
@@ -312,10 +322,9 @@ async function printTurn(client, turnId, signal, state) {
       // The runtime puts U+FFFD where a command's output is not UTF-8.
       if (state.replaced) console.error("warning: some output was not UTF-8 text and is damaged. To copy a binary file, use pull.");
       process.exitCode = outcome.exec?.timedOut ? 124 : outcome.exec?.exitCode ?? (frame.end.status === "done" ? 0 : 1);
-      return true;
+      return outcome;
     }
   }
-  return false;
 }
 
 // Appended to the reason a command failed. A refused start left no box to stop.
@@ -355,24 +364,25 @@ function parseRun(args) {
   let parsed;
   try {
     parsed = parseArgs({ args: args.slice(0, end < 0 ? undefined : end), allowPositionals: true,
-      options: { seconds: { type: "string" }, label: { type: "string" }, ref: { type: "string" }, commit: { type: "boolean" } } });
+      options: { seconds: { type: "string" }, label: { type: "string" }, ref: { type: "string" }, commit: { type: "boolean" }, keep: { type: "boolean" } } });
   } catch (error) {
     // Node advises to put such a DIR after "--", but here the words after it are the command.
     throw new Error(error.message.replace(/ To specify a positional argument.*/s, " Write a DIR that starts with - as ./-name."));
   }
-  const { values: { seconds = "600", label, ref, commit }, positionals } = parsed;
+  const { values: { seconds = "600", label, ref, commit, keep }, positionals } = parsed;
   const [recipe, source] = positionals, argv = end < 0 ? [] : args.slice(end + 1);
   if (positionals.length !== 2 || !/^[a-z][a-z0-9-]{0,47}$/.test(recipe) || !source || ref === "" || ref?.startsWith("-") || !argv.length) {
-    throw new Error("Use run RECIPE DIR [--seconds N] [--label TEXT] [--ref REF] [--commit] -- <argv...>");
+    throw new Error("Use run RECIPE DIR [--seconds N] [--label TEXT] [--ref REF] [--commit] [--keep] -- <argv...>");
   }
   if (!/^[1-9][0-9]{0,3}$/.test(seconds) || Number(seconds) > 3600) throw new Error("--seconds must be a whole number from 1 to 3600");
   if (!statSync(source, { throwIfNoEntry: false })?.isDirectory()) throw new Error("DIR must be a directory: " + source);
   checkLabel(label);
-  return { recipe, source, seconds: Number(seconds), label, ref, commit, argv };
+  return { recipe, source, seconds: Number(seconds), label, ref, commit, keep, argv };
 }
 
 // One command on a local project, in a box that is stopped after a failure or a signal too.
-async function runProject(config, provider, { recipe, label, seconds, argv, ...args }) {
+// Only `keep` leaves it running, and only after the command itself failed or reached its limit.
+async function runProject(config, provider, { recipe, label, seconds, keep, argv, ...args }) {
   const packed = pack(args); // Before a box starts, so that a bad DIR costs nothing.
   const id = randomUUID();
   // A signal, or a reader that closed the pipe, ends the work and then the box.
@@ -403,11 +413,19 @@ async function runProject(config, provider, { recipe, label, seconds, argv, ...a
       return send("../local-project");
     });
     const client = await unlessStopped(runtimeClient(config, provider, id, seen => { box = seen; }));
-    const allowed = Math.max(1, Math.min(seconds, remainingLease(box) - LEASE_MARGIN_SECONDS));
+    const allowed = Math.max(1, Math.min(seconds, remainingLease(box) - LEASE_MARGIN_SECONDS)), leaseEnd = Date.now() + remainingLease(box) * 1000;
     if (allowed < seconds) console.error("The lease leaves " + allowed + " seconds for the command, not " + seconds);
     const { turnId } = await unlessStopped(client.exec({ argv: ["sh", "-c", 'cd "$1" && shift && exec "$@"', "run", dest, ...argv],
       timeoutSeconds: allowed }));
-    await unlessStopped(follow(client, box, turnId, stop.signal));
+    const { exec } = await unlessStopped(follow(client, box, turnId, stop.signal));
+    if (keep && (exec?.timedOut || exec?.exitCode)) {
+      // Until both readers have everything, a signal or a lost reader still stops the box. So does a message nobody got.
+      const taken = (stream, text) => unlessStopped(new Promise((done, fail) => stream.write(text, error => error ? fail(error) : done())));
+      await taken(process.stdout, "");
+      const told = await taken(process.stderr, "Kept " + id + ", which runs for " + Math.max(0, Math.floor((leaseEnd - Date.now()) / 1000)) + " more seconds. Look into it: " +
+        "pylot-cloudflare devbox exec " + id + " -- ls " + dest + "\nStop it: pylot-cloudflare devbox down " + id + "\n").then(() => true, () => false);
+      if (told) return;
+    }
   } catch (error) {
     if (error.refused) throw Object.assign(error, { exitCode: code }); // Nothing started, so there is no box to stop.
     failure = error;
@@ -497,6 +515,8 @@ async function main([group, command, ...args]) {
   const read = command === "ls" || command === "status";
   const json = read && args.at(-1) === "--json";
   if (json) args.pop();
+  const names = command === "recipes" && args.at(-1) === "--names";
+  if (names) args.pop();
   const all = command === "ls" && ["--all", "-a"].includes(args.at(-1));
   if (all) args.pop();
   const pushArgs = command === "push" ? parsePush(args) : undefined;
@@ -517,7 +537,12 @@ async function main([group, command, ...args]) {
     return;
   }
   if (command === "recipes") {
-    console.log(JSON.stringify(await provider.recipes(), null, 2));
+    const recipes = await provider.recipes();
+    if (!names) return console.log(JSON.stringify(recipes, null, 2));
+    for (const [name, { profile, leaseSeconds, browser }] of Object.entries(recipes)) {
+      // A Worker older than 2.12.0 does not state the lease.
+      console.log(name, profile, (leaseSeconds ? Math.floor(leaseSeconds / 60) : "?") + " min" + (browser ? " browser" : ""));
+    }
     return;
   }
   if (command === "version") {

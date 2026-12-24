@@ -456,6 +456,34 @@ test("run works beside a checkout called project, and ends a command before the 
   assert.match(refused(run(["run", "web", "-d", "--", "true"]), /Unknown option '-d'/).stderr, /'-d'\. Write a DIR that starts with - as \.\/-name\.\n$/);
 });
 
+test("run --keep leaves the box running only when the command itself failed or reached its limit", () => {
+  const source = write(fresh("source"), { "a.txt": "a\n" });
+  const keep = (argv, { flags = [], ...script } = {}) => runInBox(source, argv, { flags: ["--keep", ...flags], ...script });
+  for (const [result, status] of [[keep(["sh", "-c", "echo out; exit 7"]), 7], [keep(["sh", "-c", "echo out; sleep 20"], { flags: ["--seconds", "2"] }), 124]]) {
+    assert.deepEqual([result.status, result.stdout, result.calls.includes("down")], [status, "out\n", false], result.stderr);
+    const [, box, left, dest] = /\nKept (\S{36}), which runs for (\d+) more seconds\. Look into it: pylot-cloudflare devbox exec \1 -- ls (\S+)\nStop it: pylot-cloudflare devbox down \1\n$/.exec(result.stderr);
+    assert.ok(result.stderr.startsWith("Starting " + box + "\n"), result.stderr);
+    assert.ok(left > 500 && left < 600, left);
+    assert.deepEqual(readdirSync(dest), ["a.txt"]);
+  }
+  for (const [argv, script, status] of [
+    [["true"], {}, 0],
+    [["sleep", "20"], { signal: "SIGINT" }, 130],
+    [["sh", "-c", "head -c 900000 /dev/zero; exit 7"], { reader: "| (sleep 2.5; wc -c)", signal: "SIGTERM" }],
+    [["sh", "-c", "head -c 900000 /dev/zero >&2; exit 7"], { reader: "2>&1 >/dev/null | (sleep 2.5; wc -c)", signal: "SIGTERM" }],
+    [["sh", "-c", "sleep 1; exit 7"], { reader: "2>&1 | head -1" }],
+    [["sh", "-c", "head -c 300000 /dev/zero; exit 7"], { reader: "| (sleep 2; head -c 1)" }],
+    [["false"], { fail: 1 }, 1],
+    [["false"], { states: [{ state: "failed", failure: "clone" }] }, 1],
+    [["false"], { drop: 4, after: 0 }, 1], // Nobody knows how the command ended.
+  ]) {
+    const result = keep(argv, script);
+    if (status !== undefined) assert.equal(result.status, status, result.stderr);
+    assert.equal(result.calls.at(-1), "down", result.stderr);
+    assert.doesNotMatch(result.stderr, /Kept/);
+  }
+});
+
 test("run stops its box after every kind of failure, and says so", () => {
   const source = write(fresh("source"), { "a.txt": "a\n" });
   for (const [script, status, words] of [
@@ -626,6 +654,23 @@ test("exec warns when its output was not text", () => {
   assert.equal(binary.status, 0, binary.stderr);
   assert.match(binary.stderr, /\nwarning: some output was not UTF-8 text and is damaged\. To copy a binary file, use pull\.\n$/);
   assert.doesNotMatch(run(["exec", id, "--", "sh", "-c", "printf 'áé'"]).stderr, /warning/);
+});
+
+test("exec names submit-exec when its time limit ended the command, and only then", () => {
+  const late = run(["exec", id, "--", "sleep", "20"], { limits: { 60000: 1000 } });
+  assert.equal(late.status, 124, late.stderr);
+  assert.match(late.stderr, new RegExp("^Turn \\S+\nexec timed out after 60s; .*\nFor a longer command: pylot-cloudflare devbox submit-exec " + id + " <seconds> -- <argv\\.\\.\\.>, then wait\n$"));
+  // The command's own exit code can be 124 too.
+  const own = run(["exec", id, "--", "sh", "-c", "exit 124"]);
+  assert.equal(own.status, 124, own.stderr);
+  assert.match(own.stderr, /^Turn \S+\n$/);
+  assert.match(run(["--help"]).stdout, /\n  exec <id> [^<]*<argv\.\.\.>[^<]* stopped after 60 seconds,[^<]* background [^<]* submit-exec, then wait\n/);
+});
+
+test("exec passes on the runtime's warning about a background process that held the output", () => {
+  const { status, stderr } = run(["exec", id, "--", "sh", "-c", "sleep 20 &"]);
+  assert.equal(status, 0, stderr);
+  assert.match(stderr, /\nwarning: .*a background process holds them.*its process group was killed.*\n$/);
 });
 
 test("exec says after a signal that the command goes on, and how to end it", () => {
