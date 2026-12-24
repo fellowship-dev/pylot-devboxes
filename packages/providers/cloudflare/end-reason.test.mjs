@@ -421,6 +421,9 @@ test("the boot script reports the stage it exited in and keeps its exit code", a
     for (const name of ["useradd", "id", "apt-get", "mkdir", "npm"]) {
       writeFileSync(join(bin, name), "#!/bin/sh\nexit " + (name === failing ? 9 : name === "id" ? 1 : 0) + "\n", { mode: 0o700 });
     }
+    if (failing === "update") writeFileSync(join(bin, "apt-get"), '#!/bin/sh\ncase "$*" in *update*) exit 9; esac\n', { mode: 0o700 });
+    // The time limit runs out at once, or the command runs.
+    writeFileSync(join(bin, "timeout"), "#!/bin/sh\n" + (failing === "timeout" ? "exit 124" : 'shift; exec "$@"') + "\n", { mode: 0o700 });
     const child = spawn("/bin/sh", ["-c", runtimeBoot(undefined, rootSetup)], { stdio: "ignore",
       env: { ...env, PATH: [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter) } });
     return (await once(child, "exit"))[0];
@@ -428,7 +431,9 @@ test("the boot script reports the stage it exited in and keeps its exit code", a
   assert.equal(await boot("useradd"), 9);
   assert.equal(await boot(undefined, "exit 1"), 1);
   assert.equal(await boot("npm", "exit 1"), 9); // The agent's CLI is waited for before root setup.
-  assert.deepEqual(reports, ["system-packages", "root-setup", "runtime-install"]
+  assert.equal(await boot("update"), 9);
+  assert.equal(await boot("timeout", "exit 1"), 124);
+  assert.deepEqual(reports, ["system-packages", "root-setup", "runtime-install", "system-packages", "runtime-install"]
     .map(stage => ["POST", "/box/v1/boot-exit", "Bearer session", stage]));
 });
 

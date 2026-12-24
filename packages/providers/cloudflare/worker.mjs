@@ -61,13 +61,16 @@ export function runtimeBoot(digest, rootSetup, profile, browser) {
   "command -v useradd >/dev/null",
   "id devbox >/dev/null 2>&1 || useradd --create-home devbox",
   "mkdir -p /opt/pylot/node_modules/.bin",
-  // The agent's CLI is the largest download, so it starts before the system packages.
-  ...(agentPackage ? ["npm install --prefix /opt/pylot --no-audit --no-fund " + agentPackage + " & agent_install=$!"] : [
+  // The agent's CLI is the largest download, so it starts before the system
+  // packages. A download that hangs would hold the box until its lease ends.
+  ...(agentPackage ? ["timeout 300 npm install --prefix /opt/pylot --no-audit --no-fund " + agentPackage + " & agent_install=$!"] : [
     // The runtime refuses to boot unless its harness's CLI is on PATH.
     "printf '%s\\n' '#!/bin/sh' 'echo \"This recipe has no model login, so no agent CLI is installed.\" >&2; exit 1' > /opt/pylot/node_modules/.bin/claude",
     "chmod 755 /opt/pylot/node_modules/.bin/claude",
   ]),
-  "apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates",
+  // Two lines: "set -e" does not see a failure on the left of "&&".
+  "apt-get -o Acquire::Retries=3 update -qq",
+  "apt-get install -y -qq --no-install-recommends git ca-certificates",
   ...(browser === "chromium" ? [
     "apt-get install -y -qq --no-install-recommends chromium fontconfig fonts-liberation fonts-noto-core fonts-noto-cjk",
   ] : []),
