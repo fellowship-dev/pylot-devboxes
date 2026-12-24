@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -184,4 +184,40 @@ test("an installed client states the version of the package it came from, never 
   rmSync(join(packed, "usage.mjs"));
   assert.throws(() => install(packed), /ENOENT/);
   assert.match(version(join(home, ".local/bin/pylot-cloudflare")), /no release version/);
+});
+
+test("installing from a newer package in another directory moves the link and the profile to it", () => {
+  const home = mkdtempSync(join(tmpdir(), "pylot-upgrade-"));
+  const source = fileURLToPath(new URL(".", import.meta.url));
+  const pack = version => {
+    const root = join(realpathSync(home), "pylot-cli-" + version);
+    cpSync(source, join(root, "cloudflare"), { recursive: true });
+    mkdirSync(join(root, "dist"));
+    writeFileSync(join(root, "dist/bin.js"), "", { mode: 0o700 });
+    writeFileSync(join(root, "package.json"), JSON.stringify({ version }));
+    return root;
+  };
+  const older = pack("1.0.0"), newer = pack("2.0.0");
+  const env = { PATH: process.env.PATH, HOME: home };
+  const install = (root, extra = {}, ...args) => execFileSync(process.execPath,
+    [join(root, "cloudflare/install.mjs"), ...args], { env: { ...env, ...extra }, encoding: "utf8", stdio: "pipe" });
+  const file = join(home, ".config/pylot-cloudflare/profile.json");
+  const state = () => ({ profile: JSON.parse(readFileSync(file, "utf8")),
+    link: realpathSync(join(home, ".local/share/pylot-cloudflare/upstream-pylot")) });
+  assert.match(install(older, {}, "--origin", "https://fixture.invalid"), /Using pylot-cli 1\.0\.0 from .*pylot-cli-1\.0\.0\.\n/);
+  const binding = readFileSync(join(home, ".config/pylot-cloudflare/operator.json"));
+  const before = state();
+  assert.equal(before.profile.pylotCliDir, older);
+  writeFileSync(file, JSON.stringify({ ...before.profile, kept: true }), { mode: 0o600 });
+
+  assert.match(install(newer), /Using pylot-cli 2\.0\.0 from .*pylot-cli-2\.0\.0, was .*pylot-cli-1\.0\.0\.\n/);
+  assert.deepEqual(state(), { profile: { ...before.profile, kept: true, pylotCliDir: newer }, link: join(newer, "dist/bin.js") });
+  assert.equal(statSync(file).mode & 0o077, 0);
+  assert.ok(binding.equals(readFileSync(join(home, ".config/pylot-cloudflare/operator.json"))));
+
+  // A repeated install changes nothing, and PYLOT_UPSTREAM still decides when set.
+  assert.doesNotMatch(install(newer), /was /);
+  writeFileSync(join(older, "package.json"), JSON.stringify({ version: "0.1.0", pylotPublish: { version: "1.0.0" } }));
+  assert.match(install(newer, { PYLOT_UPSTREAM: join(older, "dist/bin.js") }), /Using pylot-cli 1\.0\.0 from /);
+  assert.deepEqual(state(), { profile: { ...before.profile, kept: true }, link: join(older, "dist/bin.js") });
 });
