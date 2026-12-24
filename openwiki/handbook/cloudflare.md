@@ -159,6 +159,12 @@ Use Node.js 22 or newer, npm and Wrangler 4.172.1 or newer for this setup.
    your shell cached the previous executable, stay in this shell and run
    `hash -r` in Bash or `rehash` in zsh.
 
+   The selector installed with 2.10.1 reads `--provider cloudflare` only as
+   the two words right after `devbox`. Anywhere else, the command goes to
+   your existing Pylot and fails there. From the next release it accepts
+   `--provider cloudflare` or `--provider=cloudflare` anywhere before a
+   `--`, and rerunning `node install.mjs` replaces an older selector.
+
    **A second operator machine** gets its own token instead of a copy. The
    `--operator` option is newer than the 0.4.0 archive: install from
    `packages/providers/cloudflare` in a checkout of `main` until the next
@@ -214,6 +220,13 @@ id=$(pylot devbox --provider cloudflare up claude-pony --wait)
 pylot devbox --provider cloudflare prompt "$id" 'Summarize this repository.'
 pylot devbox --provider cloudflare down "$id"
 ```
+
+From the next release, the selector can default to Cloudflare. With
+`export PYLOT_DEFAULT_PROVIDER=cloudflare`, a `pylot devbox` command that
+names no provider and no `--region` goes to Cloudflare, and one line on
+stderr says so. Pass `--region`, or unset the variable, to reach your
+existing Pylot. Without the variable nothing changes, and the 2.10.1
+selector ignores it.
 
 Run `ls` to find active boxes or `ls --all` for recent stops. Full IDs and
 unambiguous prefixes work with `status`, `exec <id> -- <argv...>`, and

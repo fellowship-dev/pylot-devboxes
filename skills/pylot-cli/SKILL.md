@@ -26,10 +26,19 @@ the route before the first command.
 - The task, the recipe name or the id's origin decides the route. One machine
   can hold both, and neither route sees the other's boxes: an id from one
   `ls` is unknown to the other.
-- `--provider cloudflare` is read only as the two words right after `devbox`.
-  A launcher in front of the AWS CLI matches exactly that form and hands the
-  rest to `pylot-cloudflare`. Written anywhere else, such as after the command
-  name, the whole command goes to the AWS CLI, which has no such option.
+- Write `--provider cloudflare` as the two words right after `devbox`. A
+  launcher in front of the AWS CLI reads the flag, removes it and hands the
+  rest to `pylot-cloudflare`. The launcher installed with 2.10.1 and earlier
+  matches only that position: written anywhere else, the whole command goes
+  to the AWS CLI, which has no such option and fails with an AWS error. From
+  the next release the launcher also accepts the flag, or
+  `--provider=cloudflare`, anywhere before a `--`. What follows `--` is the
+  guest's command and is never read.
+- From the next release, `export PYLOT_DEFAULT_PROVIDER=cloudflare` sends a
+  `devbox` command that names no provider and no `--region` to Cloudflare,
+  with one line on stderr saying so. `--region`, or unsetting the variable,
+  reaches AWS. Older launchers ignore the variable, so keep writing the flag
+  where the launcher's version is unknown.
 - Do not carry a command or flag across. Each section below belongs to one
   route, and the Cloudflare client rejects or misreads the AWS shapes.
 

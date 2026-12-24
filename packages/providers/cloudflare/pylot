@@ -1,9 +1,42 @@
 #!/bin/sh
 # Pylot Cloudflare provider launcher
-if [ "$#" -ge 3 ] &&
-  { [ "$1" = "devbox" ] || [ "$1" = "devboxes" ]; } &&
-  [ "$2" = "--provider" ] && [ "$3" = "cloudflare" ]; then
-  shift 3
+upstream="$HOME/.local/share/pylot-cloudflare/upstream-pylot"
+case "${1-}" in devbox|devboxes) ;; *) exec "$upstream" "$@" ;; esac
+first=$1
+shift
+# Rebuild the arguments without the Cloudflare selector. Everything from "--"
+# on is the guest's command: it is copied, never read.
+provider=; region=; take=0; rest=0
+for a do
+  shift
+  if [ "$rest" = 1 ]; then set -- "$@" "$a"; continue; fi
+  if [ "$take" = 1 ]; then
+    take=0
+    if [ "$a" = cloudflare ]; then provider=cloudflare; continue; fi
+    [ -n "$provider" ] || provider=other
+    [ "$a" != -- ] || rest=1
+    set -- "$@" --provider "$a"
+    continue
+  fi
+  case "$a" in
+    --) rest=1 ;;
+    --provider) take=1; continue ;;
+    --provider=cloudflare) provider=cloudflare; continue ;;
+    --provider=*) [ -n "$provider" ] || provider=other ;;
+    --region|--region=*) region=1 ;;
+  esac
+  set -- "$@" "$a"
+done
+# A trailing --provider has no value: the upstream CLI reports it.
+if [ "$take" = 1 ]; then
+  [ -n "$provider" ] || provider=other
+  set -- "$@" --provider
+fi
+if [ -z "$provider" ] && [ -z "$region" ] && [ "${PYLOT_DEFAULT_PROVIDER-}" = cloudflare ]; then
+  echo "pylot: using Cloudflare because PYLOT_DEFAULT_PROVIDER=cloudflare. For AWS, pass --region or unset the variable." >&2
+  provider=cloudflare
+fi
+if [ "$provider" = cloudflare ]; then
   exec "$HOME/.local/bin/pylot-cloudflare" devbox "$@"
 fi
-exec "$HOME/.local/share/pylot-cloudflare/upstream-pylot" "$@"
+exec "$upstream" "$first" "$@"
