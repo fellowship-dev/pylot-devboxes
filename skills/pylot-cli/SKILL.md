@@ -126,7 +126,8 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   `failure` if its container exited in a known boot stage.
 - **Tests of a local project in one step:
   `run workspace . -- sh -c 'npm ci && npm test'`** (a client at 2.14.0 or
-  newer; `workspace` stands for a recipe your Worker has). Starts a box, copies the directory, runs the command in it, passes on
+  newer; `workspace` stands for a recipe your Worker has; without a lockfile use
+  `npm install`). Starts a box, copies the directory, runs the command in it, passes on
   its output and exit code, and stops the box, after a failure or Ctrl-C too.
   A client that is killed (`kill -9`, a second Ctrl-C) may leave the box until
   its lease ends, and so may a stop the Worker did not confirm: stderr then
@@ -141,6 +142,11 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   updates that one file in place (2.14.0 or newer). For a new version of a
   directory use another DEST, or remove the old one with `exec`. Limits: 100 MiB of files, 20 MiB compressed.
   A failed push exits 1 and leaves no part of DEST.
+- **Files from the box: `pull ID SOURCE DEST [--replace]`** (a client newer
+  than 2.14.0): a report, a build, a screenshot, one file or a directory,
+  checked by SHA-256. Ignored files come too, `.git` does not. DEST must not
+  exist; `--replace` updates one file. Do not redirect `exec ID -- cat FILE`
+  for a binary file: `exec` carries UTF-8 text only and damages it.
 - **The repository with its history**, for a review or a diff against main.
   Commit first: a bundle holds commits only. In a shallow clone, run
   `git fetch --unshallow` first. Change `main` if the default branch has another name.
@@ -196,8 +202,11 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   instead: the runtime cleans up the process group when the exec ends.
 - **`wait ID TURN`** follows one turn until it ends or the lease does. For a
   command it exits with the command's exit code; for a model turn 0 when done,
-  1 otherwise. If the stream closes early it says so: run it again.
-  `cancel ID TURN` asks the runtime to abort a turn and leaves the box running.
+  1 otherwise. If the stream closes early it says so: run it again. Each `wait`
+  prints the output from the start. Ctrl-C on `exec`, `prompt` or `wait` does
+  not end the turn. `cancel ID TURN` ends it and leaves the box running. On a
+  client newer than 2.14.0 it prints the turn after it ended; an older one can
+  still show `running`.
 - **`turns ID`** works only while the box runs. On a stopped box it exits 1
   and, with a client at 2.12.0 or newer, names `usage --turns`, which has model
   turns without their text and nothing about commands. Read results before

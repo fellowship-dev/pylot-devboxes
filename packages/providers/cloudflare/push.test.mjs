@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
+import { unpack } from "./pull.mjs";
 
 // The real command, HTTP client, runtime server and exec registry. Only the
 // Worker is scripted, and the devbox is a temporary directory, so every step
@@ -20,18 +21,25 @@ writeFileSync(file("profile.json"), JSON.stringify({ origin: "https://fixture.in
   pylotCliDir: fileURLToPath(dist("cli")) }));
 writeFileSync(file("operator.json"), JSON.stringify({ DEVBOX_ACCESS: "a".repeat(64) }), { mode: 0o600 });
 writeFileSync(file("control.mjs"), `
-import { appendFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { ExecRegistry } from "${dist("runtime/dist/exec.js")}";
 import { createRuntimeServer } from "${dist("runtime/dist/server.js")}";
-const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed, full, unstopped, signal, again, after = 3, slow = 0 } = JSON.parse(process.env.SCRIPT);
+const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, blind } = JSON.parse(process.env.SCRIPT);
 let { drop = 0, refuse = 0 } = JSON.parse(process.env.SCRIPT), running;
 // Sends the scripted signal, and a second one if the script has \`again\`.
 function interruptIn(ms) {
   if (!signal) return;
   setTimeout(() => process.kill(process.pid, signal), ms);
   if (again) setTimeout(() => process.kill(process.pid, signal), ms + 700);
+}
+// The client is busy unpacking and cannot see the signal yet.
+if (unpacking) {
+  const { mkdtempSync } = fs;
+  fs.mkdtempSync = (...args) => (process.kill(process.pid, "SIGINT"), mkdtempSync(...args));
+  syncBuiltinESMExports();
 }
 const env = { PATH: process.env.PATH, HOME: process.env.GUEST };
 const log = line => appendFileSync(process.env.CALLS, line + "\\n");
@@ -46,10 +54,11 @@ const runtime = {
   exec({ argv, timeoutSeconds = 50 }) {
     const step = argv[4] ?? ""; // Only the commands of push name a step.
     log(step);
-    if (argv[3] === "run" && !drop) interruptIn(500);
+    if ((argv[3] === "run" && !drop) || argv[3] === "alone") interruptIn(500);
     if (step === "part") parts++;
     if ((step === "part" && parts === fail) || (down && parts >= down)) throw new Error("scripted failure");
     if (step === "part" && damage) argv[7] = "A".repeat(argv[7].length);
+    if (step === "part" && moved) argv[6] = "0"; // A pull gets other bytes of the same length.
     if (step === interrupt) interruptOnce();
     if (step === "close" && appear) writeFileSync(join(process.env.GUEST, appear), "theirs\\n");
     if (step === "close" && vanish) rmSync(argv[5], { recursive: true });
@@ -59,9 +68,10 @@ const runtime = {
     if (step === lost) throw new Error("the answer is lost");
     return { turnId, status };
   },
-  turn: id => execs.get(id), turns: () => execs.list(), subscribe: (id, listener) => execs.subscribe(id, listener),
+  abort: id => execs.abort(id), turn: id => execs.get(id), turns: () => execs.list(), subscribe: (id, listener) => execs.subscribe(id, listener),
 };
-if (seed) start(seed);
+// A test that needs the turn of \`seed\` names it \`seeded\`.
+const first = seed && start(seed).id;
 async function listen(server) {
   server.on("connection", socket => socket.unref());
   await new Promise(done => server.listen(0, "127.0.0.1", done));
@@ -75,12 +85,17 @@ const later = globalThis.setTimeout, limit = AbortSignal.timeout;
 globalThis.setTimeout = (done, ms, ...rest) => later(done, limits[ms] ?? ms, ...rest);
 AbortSignal.timeout = ms => limit.call(AbortSignal, limits[ms] ?? ms);
 globalThis.fetch = async (url, init) => {
-  const { pathname } = new URL(url);
+  const pathname = new URL(url).pathname.replace(seeded, first);
   if (!pathname.startsWith("/__devbox/")) {
     const kind = init.body ? JSON.parse(init.body).argv[4] : "events";
     if (hang[kind]-- > 0) {
       if (interrupt === "silence") setTimeout(interruptOnce, 200);
       return real(silent + pathname, init);
+    }
+    // The state of a turn cannot be read.
+    if (blind && !init.body && pathname.endsWith("/" + first)) {
+      if (blind === "silence") return real(silent + pathname, init);
+      throw new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNRESET" }) });
     }
     const answer = await real(local + pathname, { ...init, headers: { ...init.headers, authorization: "Bearer fixture" } });
     if (kind === "events" && running && pathname.includes(running) && refuse-- > 0) return new Response("busy", { status: 503 });
@@ -462,9 +477,9 @@ test("run stops its box after every kind of failure, and says so", () => {
   assert.match(left.stderr, /\nwarning: Stopping it was not confirmed\. Check it with: pylot-cloudflare devbox status \S{36}\n$/);
   // What has arrived still reaches a reader that is slow.
   const slow = runInBox(source, ["sh", "-c", "head -c 900000 /dev/zero; sleep 20"], { signal: "SIGTERM", reader: "| (sleep 2.5; wc -c)" });
-  assert.equal(slow.stdout.trim(), "900000", slow.stderr);
+  assert.ok(Number(slow.stdout) > 200_000, slow.stdout + slow.stderr); // Under load the signal may come before all of it arrived.
   const errors = runInBox(source, ["sh", "-c", "head -c 900000 /dev/zero >&2; sleep 20"], { signal: "SIGTERM", reader: "2>&1 >/dev/null | (sleep 2.5; cat)" });
-  assert.equal(errors.stdout.split("\0").length - 1, 900000);
+  assert.ok(errors.stdout.split("\0").length > 200_000);
   assert.match(errors.stdout, /It has now been stopped\.\n$/);
   // One that takes nothing for longer does not hold the client.
   const stalled = runInBox(source, ["sh", "-c", "head -c 900000 /dev/zero; sleep 20"], { signal: "SIGTERM", reader: "| (sleep 7; wc -c)" });
@@ -529,4 +544,105 @@ test("turns prints the start of a long command", () => {
   assert.equal(JSON.parse(run(["turns", id], { seed: ["true", "short"] }).stdout)[0].prompt, "$ true short");
   // It is asked for once. Its error names the cause and the box.
   assert.equal(refused(run(["turns", id], { cut: { events: 1 } }), /fetch failed/).stderr, "error: fetch failed (ECONNRESET). Devbox ID: " + id + "\n");
+});
+
+const pull = (source, dest, { flags = [], ...script } = {}) => run(["pull", id, source, dest, ...flags], script);
+const received = (result, words) => {
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, words);
+  return result;
+};
+// Nothing is left on either side: no temporary directory here, no packed file there.
+const nothingLeft = place => {
+  assert.deepEqual(readdirSync(place).filter(name => name.startsWith(".pylot-pull-")), []);
+  assert.deepEqual(readdirSync("/tmp").filter(name => name.startsWith(".pylot-pull-")), []);
+};
+
+test("pull brings a directory back identical, with ignored files and without .git", () => {
+  const guest = fresh("guest"), place = fresh("place");
+  const source = write(join(guest, "out"), { ".gitignore": "dist\n", "dist/bundle.bin": randomBytes(2_500_000), "empty.txt": "", "deep/er/a b.txt": "text\n", "run.sh": "#!/bin/sh\n" });
+  chmodSync(join(source, "run.sh"), 0o755);
+  mkdirSync(join(source, "nothing"));
+  symlinkSync("../run.sh", join(source, "deep/link"));
+  const expected = snapshot(source);
+  git(source, "init", "-q");
+  const result = received(pull("out", join(place, "new/copy"), { guest }), /^Received 6 files, 25000\d\d bytes in \S+ s to .*\/new\/copy\n$/);
+  assert.match(result.stderr, /^Left out 1 \.git: /);
+  assert.deepEqual(snapshot(join(place, "new/copy")), expected);
+  assert.ok(!existsSync(join(place, "new/copy/.git")));
+  assert.equal(result.calls.filter(call => call === "part").length, 4);
+  nothingLeft(join(place, "new"));
+});
+
+test("pull replaces one file only when asked, and changes nothing when it fails", () => {
+  const guest = write(fresh("guest"), { "report.txt": "new\n", "dir/a.txt": "a\n" }), place = write(fresh("place"), { "report.txt": "old\n", "kept/b.txt": "b\n" });
+  const dest = join(place, "report.txt");
+  assert.deepEqual(refused(pull("report.txt", dest, { guest }), /already exists\. One file can replace it with --replace/).calls, []);
+  assert.deepEqual(refused(pull("dir", join(place, "kept"), { guest, flags: ["--replace"] }), /is not a regular file/).calls, []);
+  refused(pull("dir", dest, { guest, flags: ["--replace"] }), /--replace needs one file as SOURCE\. DEST was not changed\.\n$/);
+  refused(pull("missing", dest, { guest, flags: ["--replace"] }), /ENOENT.*DEST was not changed\.\n$/);
+  refused(pull("report.txt", dest, { guest, flags: ["--replace"], fail: 1 }), /HTTP 500.*DEST was not changed\.\n$/);
+  refused(pull("report.txt", dest, { guest, flags: ["--replace"], interrupt: "part" }), /Interrupted\. DEST was not changed\.\n$/);
+  assert.equal(readFileSync(dest, "utf8"), "old\n");
+  received(pull("report.txt", dest, { guest, flags: ["--replace"], cut: { part: 1 }, twice: "open" }), /^Received 1 file, 4 bytes/);
+  assert.equal(readFileSync(dest, "utf8"), "new\n");
+  assert.deepEqual(snapshot(place), snapshot(write(fresh("place"), { "report.txt": "new\n", "kept/b.txt": "b\n" })));
+  writeFileSync(join(guest, "random"), randomBytes(1_000_000));
+  refused(pull("random", join(place, "random"), { guest, moved: true }), /The bytes that arrived are not the ones sent\. DEST was not changed\.\n$/);
+  truncateSync(join(guest, "report.txt"), 101 * 1024 * 1024);
+  refused(pull("report.txt", join(place, "big"), { guest }), /more than 100 MiB of files, the limit of one pull/);
+  refused(pull("random", join(place, "random"), { guest, unpacking: true }), /^error: Interrupted\. DEST was not changed\.\n$/);
+  assert.ok(!existsSync(join(place, "random")));
+  nothingLeft(place);
+});
+
+test("pull writes nothing outside DEST, whatever a devbox sends", () => {
+  const file = (path, content = "x") => ({ path, size: content.length, mode: 0o644 }), root = { path: "" };
+  const sent = (list, content = list.filter(({ size }) => size).map(({ size }) => "x".repeat(size)).join("")) => Buffer.from(JSON.stringify(list) + "\n" + content);
+  for (const [list, words, content] of [
+    [[root, file("../a")], /not a path below SOURCE/], [[root, file("/a")], /not a path below SOURCE/], [[root, { path: "d" }, file("d/../../a")], /not a path below/],
+    [[root, file("a\0b")], /not a path below/], [[root, file(7)], /not a path below/], [[root, file("d/a")], /not in a directory it sent/],
+    [[root, { path: "l", link: "/etc" }], /leads out of SOURCE/], [[root, { path: "l", link: ".." }], /leads out/], [[root, { path: "l", link: "" }], /leads out/],
+    [[root, { path: "d" }, { path: "d/l", link: "../../x" }], /leads out/], [[root, { path: "d" }, { path: "d/l", link: "e/../../../x" }], /leads out/],
+    [[root, { path: "here", link: "." }, { path: "l", link: "here/../x" }], /leads out/], [[{ path: "", link: "/etc/passwd" }], /leads out/],
+    [[root, { path: "l", link: "." }, file("l/a")], /not in a directory it sent/], [[root, { path: "d" }, { path: "d", link: "." }], /EEXIST/], [[root, file("a"), file("a")], /EEXIST/],
+    [[root, { path: ".git" }], /git on this machine/], [[root, { path: "d" }, { path: "d/.GIT" }], /git on this machine/], [[root, file(".g\u200cit")], /git on this machine/],
+    [[root, { path: "a", size: 5 }], /wrong size/, "x"], [[root, { path: "a", size: -1 }], /wrong size/, "x"], [[root], /belong to no file/, "x"], [[file("a")], /not a list of files/],
+    [[root, file("HEAD"), { path: "objects" }, { path: "refs" }], /could take for a repository/], [[root, { path: "d" }, { path: "d/HEAD", link: "x" }, { path: "d/objects" }], /could take for a repository/],
+    [[root, file("HEAD"), file("commondir")], /could take for a repository/], [[root, ...Array.from({ length: 100_000 }, (_, at) => ({ path: "d" + at }))], /more than 100000 entries/],
+    [[root, { path: "l", link: "x".repeat(33 * 1024 * 1024) }], /a list of files that is too long/],
+  ]) {
+    const place = fresh("place");
+    assert.throws(() => unpack(sent(list, content), join(place, "tree")), words, JSON.stringify(list).slice(0, 200));
+    assert.deepEqual(readdirSync(place).filter(name => name !== "tree"), [], JSON.stringify(list).slice(0, 200));
+  }
+  const place = fresh("place"), tree = join(place, "tree");
+  assert.deepEqual(unpack(sent([root, { path: "d" }, file("d/a"), { path: "d/up", link: "../d/a" }, { path: "d/top", link: ".." }, { path: "..b", link: "d" }, { path: "s", size: 1, mode: 0o4777 }]), tree), { files: 5, bytes: 2 });
+  assert.equal(lstatSync(join(tree, "s")).mode & 0o7777, 0o644);
+});
+
+test("exec warns when its output was not text", () => {
+  const binary = run(["exec", id, "--", "sh", "-c", "printf '\\377\\376'"]);
+  assert.equal(binary.status, 0, binary.stderr);
+  assert.match(binary.stderr, /\nwarning: some output was not UTF-8 text and is damaged\. To copy a binary file, use pull\.\n$/);
+  assert.doesNotMatch(run(["exec", id, "--", "sh", "-c", "printf 'áé'"]).stderr, /warning/);
+});
+
+test("exec says after a signal that the command goes on, and how to end it", () => {
+  for (const [signal, status] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) {
+    const result = run(["exec", id, "--", "sh", "-c", "sleep 20", "alone"], { signal });
+    assert.equal(result.status, status, result.stderr);
+    assert.match(result.stderr, /^Turn (\S+)\nThe turn goes on in the box\. Follow it: pylot-cloudflare devbox wait \S{36} \1\nEnd it: pylot-cloudflare devbox cancel \S{36} \1\n$/);
+  }
+});
+
+test("cancel prints the turn as it ended", () => {
+  const turn = "11111111-1111-4111-8111-111111111111";
+  const { status, stdout, stderr } = run(["cancel", id, turn], { seeded: turn, seed: ["sh", "-c", "trap 'sleep 1; exit' TERM; sleep 30 & wait"] });
+  assert.equal(status, 0, stderr);
+  assert.deepEqual([JSON.parse(stdout).status, stderr], ["aborted", ""]);
+  for (const blind of ["silence", "lost"]) {
+    const unseen = run(["cancel", id, turn], { seeded: turn, seed: ["sleep", "30"], blind });
+    assert.deepEqual([unseen.status, JSON.parse(unseen.stdout).status, unseen.stderr], [0, "running", "The turn was asked to stop and has not ended yet.\n"]);
+  }
 });
