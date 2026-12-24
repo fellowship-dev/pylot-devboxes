@@ -47,6 +47,7 @@ globalThis.fetch = async (url, { body }) => {
   const next = states.length > 1 ? states.shift() : states[0];
   if (!next) return new Response(null, { status: 404 });
   if (next === "lost") throw new TypeError("fetch failed", { cause: Object.assign(new Error("private detail"), { code: "ECONNRESET" }) });
+  if (next === "error") return new Response(null, { status: 500 });
   return Response.json({ devbox: box(searchParams.get("id"), next) });
 };`);
 
@@ -134,14 +135,17 @@ test("a failed up --wait says which case it was and whether the box still runs",
   assert.match(failedUp({ states: [], up: 409 }).error, /^Refused\. Devbox ID: \S{36}\. If it started.* devbox status \S{36}$/);
 });
 
-test("a dropped status read does not end the wait or stop a healthy box", () => {
-  const result = run({ states: [booting, "lost", "lost", booting, "lost", ready] }, ["up", "web", "--wait", "--down-on-failure"]);
-  assert.deepEqual([result.status, result.calls.includes("down")], [0, false], result.stderr);
-  const gone = failedUp({ states: ["lost"] });
-  assert.equal(gone.calls.filter(call => call === "status").length, 3);
+test("one or two bad status reads do not end the wait or stop a healthy box", () => {
+  for (const [bad, words] of [["lost", /failed \(ECONNRESET\)/], ["error", /^Cloudflare status\S* returned HTTP 500\. .*may still be running/]]) {
+    const result = run({ states: [booting, bad, bad, booting, bad, ready] }, ["up", "web", "--wait", "--down-on-failure"]);
+    assert.deepEqual([result.status, result.calls.includes("down")], [0, false], result.stderr);
+    const gone = failedUp({ states: [bad] });
+    assert.match(gone.error, words);
+    assert.equal(gone.calls.filter(call => call === "status").length, 3);
+  }
 });
 
-test("only a read is sent again after a lost connection, and never after an HTTP answer", async t => {
+test("a lost connection repeats reads, up and down, and a 5xx answer repeats only reads", async t => {
   const outage = cause => new TypeError("fetch failed", { cause });
   const refusedTo = { code: "UND_ERR_CONNECT_TIMEOUT", message: "https://fixture.invalid" };
   let answers, pauses, sent;
@@ -158,23 +162,37 @@ test("only a read is sent again after a lost connection, and never after an HTTP
     return [result, sent, pauses];
   };
   const lost = outage(refusedTo), timeout = new DOMException("late", "TimeoutError");
+  // The headers arrive and the rest does not.
+  const cutOff = () => new Response(new ReadableStream({ start: body =>
+    body.error(Object.assign(new TypeError("terminated"), { cause: { code: "UND_ERR_SOCKET" } })) }));
   for (const [call, body] of [[() => provider.list(), { devboxes: [] }], [() => provider.recipes(), { recipes: {} }],
     [() => provider.get(id), { devbox: { id } }], [() => provider.lifecycle("web"), { attempts: [] }]]) {
-    const [result, ...counts] = await ask(call, lost, timeout, Response.json(body));
-    assert.deepEqual([result, counts], [Object.values(body)[0], [3, 2]]);
+    for (const bad of [[lost, timeout], [cutOff(), cutOff()], [new Response(null, { status: 500 }), new Response("busy", { status: 503 })], [lost, new Response(null, { status: 502 })]]) {
+      const [result, ...counts] = await ask(call, ...bad, Response.json(body));
+      assert.deepEqual([result, counts], [Object.values(body)[0], [3, 2]]);
+    }
     const [error, ...failed] = await ask(call, lost);
     assert.deepEqual([error.message, failed], ["The connection to the Worker failed (UND_ERR_CONNECT_TIMEOUT). This is not an answer from the Worker.", [3, 2]]);
   }
   assert.match((await ask(() => provider.recipeSecrets("web"), lost))[0].message, /UND_ERR_CONNECT_TIMEOUT/);
   assert.match((await ask(() => provider.list(), timeout))[0].message, /\(TIMEOUT\)/);
-  // An answer, a refused redirect and every POST get one send.
-  const [failed, ...once] = await ask(() => provider.list(), new Response(null, { status: 500 }));
-  assert.deepEqual([failed.message, once], ["Cloudflare status returned HTTP 500", [1, 0]]);
+  const [failed, ...tried] = await ask(() => provider.list(), new Response(null, { status: 500 }));
+  assert.deepEqual([failed.message, tried], ["Cloudflare status returned HTTP 500", [3, 2]]);
+  assert.deepEqual((await ask(() => provider.terminate(id), cutOff(), Response.json({ id, running: false }))), [{ verified: true, state: "terminated" }, 2, 1]);
+  const [unread, ...single] = await ask(() => provider.submit(id, id, "task"), cutOff());
+  assert.match(unread.message, /\(UND_ERR_SOCKET\).* Inspect the devbox before retrying\.$/);
+  assert.deepEqual(single, [1, 0]);
+  // A 4xx and a refused redirect are final at once.
+  for (const status of [400, 404, 409, 429]) assert.deepEqual((await ask(() => provider.list(), new Response(null, { status }))).slice(1), [1, 0]);
   assert.deepEqual((await ask(() => provider.list(), outage(new Error("unexpected redirect")))).slice(1), [1, 0]);
-  for (const call of [() => provider.create({ devboxId: id, recipe: "web" }), () => provider.terminate(id), () => provider.submit(id, id, "task")]) {
+  for (const [call, ...expected] of [[() => provider.create({ devboxId: id, recipe: "web" }), 3, 2], [() => provider.terminate(id), 3, 2],
+    [() => provider.submit(id, id, "task"), 1, 0], [() => provider.revokeInference(id), 1, 0]]) {
     const [error, ...counts] = await ask(call, lost);
     assert.match(error.message, /\(UND_ERR_CONNECT_TIMEOUT\).* Inspect the devbox before retrying\.$/);
-    assert.deepEqual(counts, [1, 0]);
+    assert.deepEqual(counts, expected);
+    const [answered, ...posted] = await ask(call, new Response(null, { status: 500 }));
+    assert.match(answered.message, /returned HTTP 500$/);
+    assert.deepEqual(posted, [1, 0]);
   }
 });
 

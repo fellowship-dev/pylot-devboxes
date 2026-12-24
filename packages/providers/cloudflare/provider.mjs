@@ -44,12 +44,15 @@ export const DEFAULT_WAIT_SECONDS = 180;
 const POLL_MS = 1500;
 
 // Sends a request that is safe to repeat up to `tries` times while the
-// connection fails. Any HTTP answer, and any other error, ends it. The error
-// names only the code: a cause can hold addresses.
-export async function overConnection(send, { tries = 3, pause = sleep } = {}) {
+// connection fails, and for a read also while the answer is a 5xx. The last 5xx
+// is returned as it is. Any other answer or error ends it. The error names only
+// the code: a cause can hold addresses.
+export async function overConnection(send, { tries = 3, read = false, pause = sleep } = {}) {
   for (;;) {
     try {
-      return await send();
+      const answer = await send();
+      if (!read || answer.status < 500 || --tries <= 0) return answer;
+      await pause(POLL_MS);
     } catch (error) {
       const code = error?.name === "TimeoutError" ? "TIMEOUT" : /^[A-Z][A-Z0-9_]{2,63}$/.exec(error?.cause?.code)?.[0];
       if (!code) throw error;
@@ -111,25 +114,31 @@ export class CloudflareProvider {
     this.#pause = pause;
   }
 
-  async #control(route, payload, { allowMissing = false, operator = false } = {}) {
+  async #control(route, payload, { allowMissing = false, operator = false, repeatable = !payload } = {}) {
     if (operator && (!/^[a-f0-9]{64}$/.test(this.#bakeAccess) || this.#bakeAccess === this.#access)) {
       throw new Error("Set PYLOT_CLOUDFLARE_BAKE_ACCESS to a separate 64-hex operator binding");
     }
     let response;
     try {
-      // Only a read is sent again. A lost POST may have been carried out.
-      response = await overConnection(() => fetch(this.#origin + "/__devbox/" + route, {
-        method: payload ? "POST" : "GET",
-        headers: {
-          "content-type": "application/json",
-          "user-agent": "Pylot-Cloudflare/0.1 (Node.js)",
-          "x-devbox-access": this.#access,
-          ...(operator ? { "x-bake-access": this.#bakeAccess } : {}),
-        },
-        body: payload ? JSON.stringify(payload) : undefined,
-        redirect: "error",
-        signal: AbortSignal.timeout(20_000),
-      }), { tries: payload ? 1 : 3, pause: this.#pause });
+      // A lost POST may have been carried out, so only a read or a request the
+      // caller marks as repeatable is sent again.
+      response = await overConnection(async () => {
+        const answer = await fetch(this.#origin + "/__devbox/" + route, {
+          method: payload ? "POST" : "GET",
+          headers: {
+            "content-type": "application/json",
+            "user-agent": "Pylot-Cloudflare/0.1 (Node.js)",
+            "x-devbox-access": this.#access,
+            ...(operator ? { "x-bake-access": this.#bakeAccess } : {}),
+          },
+          body: payload ? JSON.stringify(payload) : undefined,
+          redirect: "error",
+          signal: AbortSignal.timeout(20_000),
+        });
+        // Read here, so that a connection lost after the headers counts as lost.
+        const text = await answer.text();
+        return { ok: answer.ok, status: answer.status, json: async () => JSON.parse(text) };
+      }, { tries: repeatable ? 3 : 1, read: !payload, pause: this.#pause });
     } catch (error) {
       throw Object.assign(new Error((error.connection ? error.message : "The Cloudflare control request failed.") +
         (payload ? " Inspect the devbox before retrying." : "")), { connection: error.connection });
@@ -186,7 +195,9 @@ export class CloudflareProvider {
 
   async create({ devboxId, recipe, buildId, label }) {
     if (buildId !== undefined && !uuidPattern.test(buildId)) throw new Error("Invalid build ID");
-    const response = await this.#control("up", { id: devboxId, recipe, buildId, label });
+    // Repeatable because the caller chose the ID: the Worker keeps one row and
+    // one container per ID, and never starts one that has stopped.
+    const response = await this.#control("up", { id: devboxId, recipe, buildId, label }, { repeatable: true });
     if (response.id !== devboxId || !response.running || (buildId && response.buildId !== buildId)) {
       throw new Error("Cloudflare did not confirm the requested devbox start");
     }
@@ -249,7 +260,8 @@ export class CloudflareProvider {
 
   // Waits only while the devbox boots, up to the limit and never past its
   // lease. Every other state fails at once. `check` can refuse a box early.
-  // A dropped status read does not end a long wait: #control sends it again.
+  // One or two bad status reads, dropped or answered with a 5xx, do not end a
+  // long wait: #control sends them again.
   async waitUntilReady(id, { started = false, stopHint = true, check } = {}) {
     const begun = Date.now();
     let booting = started;
@@ -306,7 +318,8 @@ export class CloudflareProvider {
   }
 
   async terminate(id) {
-    const result = await this.#control("down", { id }, { allowMissing: true });
+    // Repeatable: the Worker keeps the time and the reason of the first stop.
+    const result = await this.#control("down", { id }, { allowMissing: true, repeatable: true });
     if (!result) throw new Error("Cloudflare rejected this devbox ID or access binding");
     if (result.id !== id || result.running !== false) {
       throw new Error("Cloudflare did not confirm shutdown of this devbox");
