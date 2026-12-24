@@ -330,11 +330,12 @@ async function runProject(config, provider, { recipe, label, seconds, argv, ...a
   let code;
   const end = (exitCode, reason = "Interrupted") => { code ??= exitCode; stop.abort(new Error(reason)); };
   onLostOutput(end);
-  // A second signal ends the client at once, as usual.
-  for (const [name, exitCode] of [["SIGHUP", 129], ["SIGINT", 130], ["SIGTERM", 143]]) process.once(name, () => {
+  const interrupt = exitCode => () => {
     console.error("Stopping " + id + ". If you interrupt again, it may run until its lease ends.");
     end(exitCode);
-  });
+  };
+  // A second signal ends the client at once, as usual. But a terminal that closes sends SIGHUP more than once.
+  process.on("SIGHUP", interrupt(129)).once("SIGINT", interrupt(130)).once("SIGTERM", interrupt(143));
   const unlessStopped = work => Promise.race([work, stopped]);
   console.error("Starting " + id);
   let failure;

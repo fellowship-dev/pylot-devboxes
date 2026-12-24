@@ -448,6 +448,10 @@ test("run stops its box after every kind of failure, and says so", () => {
   const twice = runInBox(source, ["sleep", "20"], { signal: "SIGINT", again: true, slow: 5000 });
   assert.deepEqual([twice.signal, twice.calls.at(-1)], ["SIGINT", "down"], twice.stderr);
   assert.match(twice.stderr, /\nStopping \S{36}\. If you interrupt again, it may run until its lease ends\.\n$/);
+  // A terminal that closes sends SIGHUP more than once.
+  const closed = runInBox(source, ["sleep", "20"], { signal: "SIGHUP", again: true, slow: 2500 });
+  assert.deepEqual([closed.status, closed.calls.at(-1)], [129, "down"], closed.stderr);
+  assert.match(closed.stderr, /\nerror: Interrupted\. .* It has now been stopped\.\n$/);
   // No slot became free, so there is no box to stop.
   for (const [signal, status] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) {
     const waiting = runInBox(source, ["true"], { full: true, signal });
