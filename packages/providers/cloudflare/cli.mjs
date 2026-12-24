@@ -130,24 +130,28 @@ async function forward(config, provider, box, port) {
   await handle.close();
 }
 
-async function runtimeClient(config, provider, id, check) {
+// Returns a function that makes a client, around another fetch if it is given one.
+async function runtimeClients(config, provider, id, check) {
   const entry = pathToFileURL(join(config.pylotCliDir, "dist", "runtime-client.js")).href;
   const { httpRuntimeClient } = await import(entry);
-  return httpRuntimeClient(await provider.runtimeEndpoint(id, check));
+  const endpoint = await provider.runtimeEndpoint(id, check);
+  return fetchImpl => httpRuntimeClient(endpoint, fetchImpl);
 }
+
+const runtimeClient = async (...args) => (await runtimeClients(...args))();
 
 const remainingLease = seen => seen.remainingSeconds ?? Math.floor((Date.parse(seen.expiresAt) - Date.now()) / 1000);
 
 async function runPush(config, provider, box, args) {
   const packed = pack(args);
-  const client = await runtimeClient(config, provider, box.id, seen => {
+  const connect = await runtimeClients(config, provider, box.id, seen => {
     if (!(remainingLease(seen) >= packed.seconds)) {
       throw new Error("Nothing was sent: this push needs about " + packed.seconds + " seconds of lease and " + remainingLease(seen) + " remain");
     }
     box = seen;
   });
   const begun = Date.now();
-  const dest = await push(client, packed, { ...args, expiresAt: box.expiresAt });
+  const dest = await push(connect, packed, { ...args, lease: remainingLease(box) });
   console.log("Sent " + packed.files + (packed.files === 1 ? " file, " : " files, ") + packed.bytes + " bytes in " +
     ((Date.now() - begun) / 1000).toFixed(1) + " s to " + dest + (packed.from ? " from commit " + packed.from : ""));
 }
@@ -368,7 +372,10 @@ async function main([group, command, ...args]) {
   if (boxes[0].state === "booting") console.error("Waiting for " + boxes[0].id + " to finish booting");
   if (pushArgs) return runPush(config, provider, boxes[0], pushArgs);
   if (["prompt", "submit", "submit-once", "submit-exec", "turns", "exec", "wait", "cancel"].includes(command)) {
-    await runTurn(config, provider, boxes[0], command, args.slice(1));
+    // These requests are sent once. fetch keeps the reason of a failure in its cause.
+    await runTurn(config, provider, boxes[0], command, args.slice(1)).catch(error => {
+      throw error.cause?.code ? new Error(error.message + " (" + error.cause.code + "). Devbox ID: " + boxes[0].id) : error;
+    });
     return;
   }
   const port = [boxes[0].port, boxes[0].previewPort].find(p => p && args[1] === String(p));

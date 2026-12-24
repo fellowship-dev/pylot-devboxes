@@ -94,9 +94,15 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   matches that ID" means the token was accepted and the id is wrong or too old
   to be listed. An older client can say it for a refused token too: run `ls`.
 - **"The connection to the Worker failed (CODE)"** (a client newer than 2.11.0)
-  is this machine's network, not the Worker. Reads and `push` have already been
-  tried three times. `up` and `down` were sent once and may have been carried
-  out: run `status` or `ls` before repeating them.
+  is this machine's network, not the Worker. `ls`, `status`, `recipes`,
+  `builds`, `lifecycle`, `usage`, `export`, `up`, `down` and `push` have already
+  been tried three times. `up` may still have started a box: check the id in
+  its error with `status` before starting another.
+- **"fetch failed (CODE). Devbox ID: ..."** is the same problem between this
+  machine and the box's runtime. `turns`, `wait`, `exec`, `prompt`, `submit`,
+  `submit-exec` and `cancel` send that request once. Repeat `turns` and `wait`
+  freely. After `exec` or `prompt`, reattach with `wait` if a turn id was
+  printed; if not, look in `turns` before sending it again.
 - **No retry loop while a box boots.** `exec`, `prompt`, `submit`,
   `submit-once`, `submit-exec`, `push`, `turns`, `wait`, `cancel` and `forward` wait
   for a booting box, and fail at once with the state on a `failed`,

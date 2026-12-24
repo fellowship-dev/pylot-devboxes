@@ -15,6 +15,7 @@ const MAX_BYTES = 100 * MiB, MAX_PACKED = 20 * MiB;
 // one request at 1 MiB (MAX_BODY_BYTES). This is 983040 characters a request.
 const PART_BYTES = 720 * 1024, ARGUMENT = 131_000;
 const PARALLEL = 4;
+const ANSWER_MS = 60_000; // For one request that starts a step.
 // Never sent from a directory outside git, where nothing says what to ignore.
 const PRIVATE = /^(?:\.env(?!\.(?:example|sample)$)(?:\..+)?|\.git|\.ssh|\.aws|\.netrc)$/;
 
@@ -38,23 +39,41 @@ function git(directory, args, input) {
   }
 }
 
-// A name that is not UTF-8 is an error here, never a file left out silently.
-const text = bytes => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-const lines = bytes => text(bytes).split("\0").filter(Boolean);
+// A name or a link that is not UTF-8 is an error, never a file left out silently.
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+function text(bytes, link) {
+  try {
+    return utf8.decode(bytes);
+  } catch {
+    throw new Error("Cannot send " + JSON.stringify(link ?? bytes.toString()) + ": its " + (link === undefined ? "name" : "target") + " is not UTF-8");
+  }
+}
+// What git separates with zero bytes, one character for each byte.
+const rowsOf = bytes => bytes.toString("latin1").split("\0").filter(Boolean);
+const nameOf = row => text(Buffer.from(row, "latin1"));
 
 // Tracked files plus the untracked ones git does not ignore, or undefined
 // outside a repository.
 function worktree(directory) {
   let found;
   try {
-    found = new Set(lines(git(directory, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])));
+    found = new Set(rowsOf(git(directory, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])).map(nameOf));
   } catch (error) {
-    if (/not a git repository/.test(error.message)) return undefined;
+    // Without "(or any" a repository is named here and cannot be read.
+    if (/not a git repository \(or any/.test(error.message)) return undefined;
     throw error;
   }
-  // The index still lists files below a directory that is now a file or a link.
-  const replaced = path => path !== "." && (found.has(path) || replaced(dirname(path)));
-  return [...found].filter(path => !replaced(dirname(path)));
+  // The index still lists files below a directory that is now a file or a
+  // link, and a tracked file can now be a directory. Only the disk decides.
+  const directories = new Map([[".", true]]);
+  const isDirectory = path => {
+    if (!directories.has(path)) {
+      directories.set(path, isDirectory(dirname(path)) &&
+        Boolean(lstatSync(join(directory, path), { throwIfNoEntry: false })?.isDirectory()));
+    }
+    return directories.get(path);
+  };
+  return [...found].filter(path => isDirectory(dirname(path)));
 }
 
 function tooLarge(bytes) {
@@ -72,7 +91,7 @@ function fromDisk(source) {
     const found = lstatSync(file, { throwIfNoEntry: !tracked });
     if (!found) return;
     if (found.isSymbolicLink()) {
-      entries.push({ path, link: text(readlinkSync(file, "buffer")) });
+      entries.push({ path, link: text(readlinkSync(file, "buffer"), file) });
     } else if (found.isFile()) {
       tooLarge(bytes += found.size);
       entries.push({ path, mode: found.mode & 0o111 ? 0o755 : 0o644, content: readFileSync(file) });
@@ -80,7 +99,7 @@ function fromDisk(source) {
       entries.push({ path });
       // Inside a repository git names a directory only for a nested repository
       // or a submodule. One without .git is a submodule nobody checked out.
-      const names = !tracked ? readdirSync(file) : !path ? tracked : existsSync(join(file, ".git")) ? worktree(file) : [];
+      const names = !tracked ? readdirSync(file, "buffer").map(name => text(name)) : !path ? tracked : existsSync(join(file, ".git")) ? worktree(file) : [];
       const secret = !tracked && names.find(name => PRIVATE.test(name));
       if (secret) {
         throw new Error("SOURCE is not in a git repository and holds " + JSON.stringify(join(path, secret)) +
@@ -97,21 +116,22 @@ function fromDisk(source) {
 
 function fromCommit(source, ref) {
   if (!lstatSync(realpathSync(source)).isDirectory()) throw new Error("--ref needs a directory as SOURCE");
-  const commit = text(git(source, ["rev-parse", "--verify", ref + "^{commit}"])).trim();
-  const rows = lines(git(source, ["ls-tree", "-r", "-l", "-z", commit]))
+  const commit = git(source, ["rev-parse", "--verify", ref + "^{commit}"]).toString().trim();
+  const rows = rowsOf(git(source, ["ls-tree", "-r", "-l", "-z", commit]))
     .map(row => /^(\d+) (\w+) (\w+) +(\S+)\t(.*)$/s.exec(row).slice(1));
   const blobs = rows.filter(([, type]) => type === "blob");
   tooLarge(blobs.reduce((sum, [, , , size]) => sum + Number(size), 0));
   const out = git(source, ["cat-file", "--batch"], blobs.map(([, , object]) => object + "\n").join(""));
   let at = 0;
-  const entries = rows.map(([mode, type, object, size, path]) => {
+  const entries = rows.map(([mode, type, object, size, name]) => {
+    const path = nameOf(name);
     if (type !== "blob") return { path }; // A submodule is an empty directory.
     const header = object + " blob " + size + "\n";
     const start = at + header.length;
     if (out.toString("latin1", at, start) !== header) throw new Error("git cat-file: " + object + " cannot be read");
     at = start + Number(size) + 1;
     const content = out.subarray(start, at - 1);
-    return mode === "120000" ? { path, link: text(content) } : { path, mode: mode === "100755" ? 0o755 : 0o644, content };
+    return mode === "120000" ? { path, link: text(content, path) } : { path, mode: mode === "100755" ? 0o755 : 0o644, content };
   });
   return { entries: [{ path: "" }, ...entries], commit };
 }
@@ -161,20 +181,25 @@ function pylotPush(step, ...args) {
       fs.renameSync(own, file);
     },
     // The rename lets exactly one copy of this step do the work. The others wait
-    // for it and report what became of DEST. It also puts the work out of reach
-    // of a late part or drop.
+    // for it and report its error, or what became of DEST: a DEST that somebody
+    // else made meanwhile is not a success. The rename also puts the work out of
+    // reach of a late part or drop.
     close(staging, dest, ...rest) {
-      const work = staging + "-work";
+      const work = staging + "-work", failed = staging + "-failed";
       try {
         fs.renameSync(staging, work);
       } catch (error) {
         if (error.code !== "ENOENT") throw error;
         while (fs.existsSync(work)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-        if (fs.lstatSync(dest, { throwIfNoEntry: false })) return;
-        throw new Error("The copy was not completed");
+        const reason = fs.existsSync(failed) && fs.readFileSync(failed, "utf8");
+        if (reason === false && fs.lstatSync(dest, { throwIfNoEntry: false })) return;
+        throw new Error(reason || "The copy was not completed");
       }
       try {
         place(work, dest, ...rest);
+      } catch (error) {
+        fs.writeFileSync(failed, error.message);
+        throw error;
       } finally {
         fs.rmSync(work, { recursive: true, force: true });
       }
@@ -225,9 +250,25 @@ function pylotPush(step, ...args) {
 }
 const GUEST = "(" + pylotPush.toString() + ")(...process.argv.slice(1))";
 
-async function run(client, signal, ...args) {
+// The client sets no limit on a request that is accepted and never answered, so
+// it gets one here, and `signal` ends it at once. The timer and the listener
+// keep the controller alive, which AbortSignal.any does not promise.
+async function start(connect, signal, argv) {
   signal.throwIfAborted();
-  const { turnId } = await client.exec({ argv: ["node", "-e", GUEST, "--", ...args] });
+  const own = new AbortController();
+  const stop = () => own.abort(signal.reason);
+  const timer = setTimeout(() => own.abort(new DOMException("No answer", "TimeoutError")), ANSWER_MS);
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    return (await connect((url, init) => fetch(url, { ...init, signal: own.signal })).exec({ argv })).turnId;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+  }
+}
+
+async function run(connect, signal, ...args) {
+  const turnId = await start(connect, signal, ["node", "-e", GUEST, "--", ...args]);
   // Another part may have failed meanwhile. The client must not open a stream
   // with an aborted signal: its rejected request would end the process.
   signal.throwIfAborted();
@@ -235,7 +276,7 @@ async function run(client, signal, ...args) {
   let exitCode;
   // Event 0 repeats the arguments. Asking for what follows it saves reading
   // every part back.
-  for await (const { kind, event, end } of client.events(turnId, { signal, lastEventId: 0 })) {
+  for await (const { kind, event, end } of connect().events(turnId, { signal, lastEventId: 0 })) {
     if (event?.type === "tool_result") output[event.name] += event.output;
     if (event?.type === "done") ({ exitCode } = event);
     if (kind !== "end") continue;
@@ -246,13 +287,15 @@ async function run(client, signal, ...args) {
 }
 
 // Returns the absolute DEST in the devbox. Every step is safe to send again.
-export async function push(client, { data, parts }, { dest, commit, expiresAt }) {
+// `connect` makes a runtime client, around another fetch if it is given one.
+// `lease` is in seconds, as the Worker counts them: this clock can be wrong.
+export async function push(connect, { data, parts }, { dest, commit, lease }) {
   const stop = new AbortController();
-  const lease = setTimeout(() => stop.abort(new Error("The lease ended")), Math.max(1, Date.parse(expiresAt) - Date.now()));
+  const end = setTimeout(() => stop.abort(new Error("The lease ended")), lease * 1000);
   // A second signal ends the client at once, as usual.
   const interrupt = () => stop.abort(new Error("Interrupted"));
   process.once("SIGINT", interrupt).once("SIGTERM", interrupt);
-  const step = (signal, ...args) => overConnection(() => run(client, signal, ...args));
+  const step = (signal, ...args) => overConnection(() => run(connect, signal, ...args));
   const name = ".pylot-push-" + randomUUID();
   let staging, closing = false;
   try {
@@ -277,14 +320,14 @@ export async function push(client, { data, parts }, { dest, commit, expiresAt })
       createHash("sha256").update(data).digest("hex"), commit ? "commit" : "");
     return opened.dest;
   } catch (error) {
-    // A last step that did not answer may still be at work, and cleans up itself.
+    // A last step that did not answer may still be at work, and removes that itself.
     const left = staging
-      ? await step(AbortSignal.timeout(20_000), "drop", staging, ...(error.answered ? [staging + "-work"] : [])).then(() => "",
+      ? await step(AbortSignal.timeout(20_000), "drop", staging, staging + "-failed", ...(error.answered ? [staging + "-work"] : [])).then(() => "",
         () => " Temporary files may remain in " + staging + " until the devbox stops.")
-      : error.connection ? " An empty directory " + name + " may remain near DEST." : "";
+      : error.answered ? "" : " An empty directory " + name + " may remain near DEST.";
     throw new Error(error.message.replace(/\.?$/, ".") + (closing && !error.answered
       ? " The last step was not confirmed: check whether DEST exists before pushing again." : " DEST was not changed.") + left);
   } finally {
-    clearTimeout(lease);
+    clearTimeout(end);
   }
 }

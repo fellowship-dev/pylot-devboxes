@@ -19,15 +19,21 @@ writeFileSync(file("profile.json"), JSON.stringify({ origin: "https://fixture.in
   pylotCliDir: fileURLToPath(dist("cli")) }));
 writeFileSync(file("operator.json"), JSON.stringify({ DEVBOX_ACCESS: "a".repeat(64) }), { mode: 0o600 });
 writeFileSync(file("control.mjs"), `
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
 import { ExecRegistry } from "${dist("runtime/dist/exec.js")}";
 import { createRuntimeServer } from "${dist("runtime/dist/server.js")}";
-const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, seed } = JSON.parse(process.env.SCRIPT);
+const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, seed } = JSON.parse(process.env.SCRIPT);
 const env = { PATH: process.env.PATH, HOME: process.env.GUEST };
 const log = line => appendFileSync(process.env.CALLS, line + "\\n");
 const execs = new ExecRegistry();
-const start = argv => execs.start({ argv, cwd: process.env.GUEST, timeoutMs: 60000, env });
+const start = argv => execs.start({ argv, cwd: process.env.GUEST, timeoutMs: 50000, env });
 let parts = 0, interrupted = false;
+function interruptOnce() {
+  if (!interrupted) process.kill(process.pid, "SIGINT");
+  interrupted = true;
+}
 const runtime = {
   exec({ argv }) {
     const step = argv[4];
@@ -35,10 +41,8 @@ const runtime = {
     if (step === "part") parts++;
     if ((step === "part" && parts === fail) || (down && parts >= down)) throw new Error("scripted failure");
     if (step === "part" && damage) argv[7] = "A".repeat(argv[7].length);
-    if (step === interrupt && !interrupted) {
-      interrupted = true;
-      process.kill(process.pid, "SIGINT");
-    }
+    if (step === interrupt) interruptOnce();
+    if (step === "close" && appear) writeFileSync(join(process.env.GUEST, "copy"), "theirs\\n");
     if (step === twice) start(argv);
     const { id: turnId, status } = start(argv);
     if (step === lost) throw new Error("the answer is lost");
@@ -47,15 +51,26 @@ const runtime = {
   turn: id => execs.get(id), turns: () => execs.list(), subscribe: (id, listener) => execs.subscribe(id, listener),
 };
 if (seed) start(seed);
-const server = createRuntimeServer({ runtime, apiToken: "fixture" });
-server.on("connection", socket => socket.unref());
-await new Promise(done => server.listen(0, "127.0.0.1", done));
-server.unref();
-const local = "http://127.0.0.1:" + server.address().port, real = globalThis.fetch;
+async function listen(server) {
+  server.on("connection", socket => socket.unref());
+  await new Promise(done => server.listen(0, "127.0.0.1", done));
+  server.unref();
+  return "http://127.0.0.1:" + server.address().port;
+}
+const local = await listen(createRuntimeServer({ runtime, apiToken: "fixture" })), real = globalThis.fetch;
+// Accepts every request and answers none. \`limits\` shortens a limit of the client.
+const silent = await listen(createServer(() => {}));
+const later = globalThis.setTimeout, limit = AbortSignal.timeout;
+globalThis.setTimeout = (done, ms, ...rest) => later(done, limits[ms] ?? ms, ...rest);
+AbortSignal.timeout = ms => limit.call(AbortSignal, limits[ms] ?? ms);
 globalThis.fetch = async (url, init) => {
   const { pathname } = new URL(url);
   if (!pathname.startsWith("/__devbox/")) {
     const kind = init.body ? JSON.parse(init.body).argv[4] : "events";
+    if (hang[kind]-- > 0) {
+      if (interrupt === "silence") setTimeout(interruptOnce, 200);
+      return real(silent + pathname, init);
+    }
     const answer = await real(local + pathname, { ...init, headers: { ...init.headers, authorization: "Bearer fixture" } });
     // The request was carried out and its answer is lost.
     if (cut[kind]-- > 0) throw new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNRESET" }) });
@@ -106,6 +121,7 @@ function snapshot(root, below = "") {
 test("a worktree arrives identical, without what git ignores", () => {
   const source = write(fresh("source"), {
     ".gitignore": ".env\ndist/\n", ".env": "SECRET=1\n", "dist/out.js": "built\n", "deleted.txt": "gone\n", "moved/old.txt": "old\n",
+    "vendor/a.txt": "tracked\n", "was a file": "old\n",
     "run me.sh": "#!/bin/sh\n", "it's \"quoted\" $(id) `id` \\n.txt": "quotes\n", "two\nlines": "newline\n", "-n": "dash\n",
     "ñandú/日本語.txt": "名前\n", "empty": "", "deep/er/file": "deep\n",
   });
@@ -114,21 +130,33 @@ test("a worktree arrives identical, without what git ignores", () => {
   git(source, "commit", "-qm", "first");
   chmodSync(join(source, "run me.sh"), 0o755);
   symlinkSync("run me.sh", join(source, "link"));
+  symlinkSync("run me.sh", join(source, "was a link"));
+  git(source, "add", "was a link");
   symlinkSync("/nowhere/at all", join(source, "dangling"));
   // Uncommitted work: a deletion, a directory that became a link, and a file
   // that needs several requests. Random bytes do not compress.
   rmSync(join(source, "deleted.txt"));
   rmSync(join(source, "moved"), { recursive: true });
   symlinkSync("deep", join(source, "moved"));
+  // Tracked names that are now directories, and a tracked directory that is now
+  // an ignored link to files outside SOURCE.
+  for (const name of ["was a file", "was a link"]) {
+    rmSync(join(source, name));
+    write(source, { [name + "/new.txt"]: "new\n", [name + "/deep/er.txt"]: "new\n" });
+  }
+  rmSync(join(source, "vendor"), { recursive: true });
+  symlinkSync(write(fresh("outside"), { "a.txt": "private\n" }), join(source, "vendor"));
+  write(source, { ".gitignore": ".env\ndist/\n/vendor\n" });
   writeFileSync(join(source, "untracked.bin"), randomBytes(1_600_000));
-  git(write(join(source, "nested"), { "inner.txt": "nested\n" }), "init", "-q");
+  // A nested repository has its own rules.
+  git(write(join(source, "nested"), { "inner.txt": "nested\n", ".gitignore": "secret\n", "secret": "private\n" }), "init", "-q");
   git(join(source, "nested"), "add", "-A");
   git(join(source, "nested"), "commit", "-qm", "nested");
 
   const { status, stdout, stderr, calls, guest } = push(source, "new parent/copy");
   assert.deepEqual([status, stderr], [0, ""]);
   const expected = snapshot(source);
-  for (const path of [".env", "dist", "dist/out.js"]) delete expected[path];
+  for (const path of [".env", "dist", "dist/out.js", "vendor", "nested/secret"]) delete expected[path];
   assert.deepEqual(snapshot(join(guest, "new parent/copy")), expected);
   const files = Object.values(expected).filter(kind => kind !== "directory").length;
   assert.match(stdout, new RegExp("^Sent " + files + " files, 1600\\d{3} bytes in [\\d.]+ s to "));
@@ -176,6 +204,22 @@ test("a directory outside git is sent whole, and refused when it holds private n
     const holder = write(fresh("source"), { "a.txt": "a\n", ["sub/" + name]: "private\n" });
     sentNothing(refused(push(holder, "copy"), /not in a git repository and holds "sub\/\.\w+.*may be private/));
   }
+  // A worktree whose repository is gone still has ignored files, so it is not
+  // a directory outside git.
+  const broken = write(fresh("source"), { ".git": "gitdir: /nowhere/at all\n", "sub/a.txt": "a\n" });
+  sentNothing(refused(push(join(broken, "sub"), "copy"), /git ls-files: .*not a git repository: /));
+});
+
+test("a name that is not UTF-8 is refused and shown", { skip: process.platform !== "linux" && "the file system refuses such names" }, () => {
+  const source = write(fresh("source"), { "a.txt": "a\n" });
+  writeFileSync(Buffer.concat([Buffer.from(source + "/caf"), Buffer.from([0xe9]), Buffer.from(".txt")]), "name\n");
+  const words = /Cannot send "caf\ufffd\.txt": its name is not UTF-8/;
+  sentNothing(refused(push(source, "copy"), words));
+  git(source, "init", "-q");
+  sentNothing(refused(push(source, "copy"), words));
+  git(source, "add", "-A");
+  git(source, "commit", "-qm", "first");
+  sentNothing(refused(push(source, "copy", { flags: ["--ref", "HEAD"] }), words));
 });
 
 test("one file is sent under the name DEST, and nothing that exists is replaced", () => {
@@ -221,10 +265,32 @@ test("a step whose answer is lost is sent again without harm", () => {
     assert.deepEqual([status, stderr], [0, ""], JSON.stringify(script));
     assert.deepEqual([readdirSync(guest), snapshot(join(guest, "copy"))], [["copy"], snapshot(source)], JSON.stringify(script));
   }
+  // Somebody else makes DEST before the last step, whose first answer is lost.
+  const taken = refused(push(source, "copy", { appear: true, cut: { close: 1 } }), /copy already exists\. DEST was not changed\.\n$/);
+  assert.deepEqual([readdirSync(taken.guest), readFileSync(join(taken.guest, "copy"), "utf8")], [["copy"], "theirs\n"]);
+  assert.equal(taken.calls.filter(step => step === "close").length, 2);
   const { guest, calls } = refused(push(source, "copy", { cut: { part: 99 } }), /failed \(ECONNRESET\)\. This is not an answer from the Worker\. DEST was not changed\.\n$/);
   assert.deepEqual(readdirSync(guest), []);
   assert.ok(calls.filter(step => step === "part").length <= 9);
   assert.match(refused(push(source, "copy", { cut: { open: 3 } }), /DEST was not changed\. An empty directory \.pylot-push-\S+ may remain near DEST/).calls.join(), /open,open,open$/);
+});
+
+test("a request that is never answered is sent again, and an interrupt ends it at once", () => {
+  const source = write(fresh("source"), { "big.bin": randomBytes(2_000_000) });
+  const timed = (script, check) => {
+    const begun = Date.now(), result = check(push(source, "copy", script));
+    assert.ok(Date.now() - begun < 20_000, "took " + (Date.now() - begun) + " ms");
+    return result;
+  };
+  const sent = timed({ hang: { open: 1, close: 1 }, limits: { 60000: 1000 } }, result => result);
+  assert.deepEqual([sent.status, sent.stderr, readdirSync(sent.guest)], [0, "", ["copy"]]);
+  const stopped = timed({ hang: { part: 9 }, interrupt: "silence" }, result => refused(result, /^error: Interrupted\. DEST was not changed\.\n$/));
+  assert.deepEqual([readdirSync(stopped.guest), stopped.calls.at(-1)], [[], "drop"]);
+  timed({ hang: { open: 9 }, interrupt: "silence" }, result =>
+    refused(result, /^error: Interrupted\. DEST was not changed\. An empty directory \.pylot-push-\S+ may remain near DEST\.\n$/));
+  // The removal of temporary files has a limit of its own.
+  timed({ hang: { part: 9, drop: 9 }, limits: { 20000: 1000 }, interrupt: "silence" }, result =>
+    refused(result, /^error: Interrupted\. DEST was not changed\. Temporary files may remain in \S+ until the devbox stops\.\n$/));
 });
 
 test("a source over a limit or too long for the lease is refused before anything is sent", () => {
@@ -237,6 +303,9 @@ test("a source over a limit or too long for the lease is refused before anything
   writeFileSync(join(source, "sparse"), "small");
   sentNothing(refused(push(source, "copy", { states: [{ state: "ready", remainingSeconds: 5 }] }), /Nothing was sent.* 12 seconds of lease and 5 remain/));
   assert.deepEqual(refused(run(["push", id, source]), /Use push <id> SOURCE DEST/).calls, []);
+  // The Worker counts the seconds. A clock that is wrong here changes nothing.
+  const late = push(source, "copy", { states: [{ state: "ready", remainingSeconds: 600, expiresAt: "2020-01-01T00:00:00.000Z" }] });
+  assert.deepEqual([late.status, late.stderr], [0, ""]);
 });
 
 test("push waits for a booting box and fails at once on a stopped one", () => {
@@ -253,4 +322,6 @@ test("turns prints the start of a long command", () => {
   assert.equal(status, 0, stderr);
   assert.match(JSON.parse(stdout)[0].prompt, /^\$ true x{193}\.\.\. \(5007 characters\)$/);
   assert.equal(JSON.parse(run(["turns", id], { seed: ["true", "short"] }).stdout)[0].prompt, "$ true short");
+  // It is asked for once. Its error names the cause and the box.
+  assert.equal(refused(run(["turns", id], { cut: { events: 1 } }), /fetch failed/).stderr, "error: fetch failed (ECONNRESET). Devbox ID: " + id + "\n");
 });

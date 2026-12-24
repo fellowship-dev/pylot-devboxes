@@ -254,8 +254,10 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
   `.env.sample`), `.git`, `.ssh`, `.aws` or `.netrc`; then nothing is sent. A
   single file named as SOURCE is always sent. Links stay links, executable
   bits are kept, and empty directories arrive only from outside a repository.
+  A repository nested in SOURCE is sent too, under its own ignore rules.
 - **`--ref REF`** sends the files of a commit instead, below SOURCE and
-  without the changes on disk. Submodules arrive as empty directories.
+  without the changes on disk. Submodules arrive as empty directories, and
+  files kept in Git LFS as their pointers.
 - **`--commit`** makes DEST a git repository with one commit, for tools that
   need one.
 - **DEST** is the name the copy gets, not a directory to put it in. A relative
@@ -267,8 +269,10 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
 - **Failure.** DEST appears only after the size and SHA-256 of what arrived
   match, so a failed or interrupted push leaves no part of it, exits 1 and
   removes its temporary files. The error says when it could not confirm that.
-  While the connection fails, each request is sent up to three times. That is
-  safe for the last step too: one copy does the work and the others wait for it.
+  While the connection fails, or a step is not accepted within 60 seconds, its
+  request is sent up to three times. That is safe for the last step too: one
+  copy does the work and the others wait for it. Ctrl-C stops the push at once
+  and then takes up to about 25 seconds to remove the temporary files.
 
 The bytes travel as arguments of ordinary commands. The runtime keeps the last
 50 command records, and the largest push adds about 30, so read the result of
@@ -309,12 +313,18 @@ token. To test the token, run `ls`.
 
 **When the connection drops.** After 2.11.0, a request that only reads (`ls`,
 `status`, `recipes`, `usage` and the like, and the status check before `exec`)
-is sent up to three times while the connection fails. If it still fails, the
-error says "The connection to the Worker failed" with the code, such as
-`ETIMEDOUT`: look at your own network first. `up`, `down`, `exec`, `prompt`
-and the other requests that change something are sent once, so check the box
-before repeating them. Only `push` repeats its own. An HTTP error from the
-Worker is never retried.
+is sent up to three times while the connection fails or the Worker answers
+with a 5xx error. After the last try, a 5xx error keeps its HTTP status. A
+failed connection reads "The connection to the Worker failed" with the code,
+such as `ETIMEDOUT`: look at your own network first. `up`, `down` and `push`
+repeat their requests the same way, but only when the connection fails: a
+repeated `up` finds the box that was started under its ID, and a repeated
+`down` changes nothing. `build`, `promote`, `rollback` and the commands that
+reach the runtime (`exec`, `prompt`, `submit`, `submit-exec`, `turns`, `wait`,
+`cancel`) send their own request once. Those to the runtime fail with the code
+and the box: "fetch failed (ECONNRESET). Devbox ID: ...". `turns` and `wait`
+only read, so repeat them. Before repeating another, check the box. A 4xx error
+is final at once.
 
 **While a box boots.** After 2.11.0, `exec` and the other commands that
 need a ready box wait for one that is booting: 180 seconds by default, never
