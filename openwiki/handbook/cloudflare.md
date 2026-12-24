@@ -454,7 +454,8 @@ say goes to stderr.
   command itself exits with a code other than 0 or reaches its time limit.
   stderr then has the box ID, the seconds left on the lease, and the `exec` and
   `down` commands. The exit code stays the command's. After a command that
-  worked, a signal, or a failure before the command ran, the box is stopped as usual.
+  worked, a signal, a reader that closed the pipe, or a failure before the
+  command ran, the box is stopped as usual.
 - `--label`, `--ref` and `--commit` work as in `up` and `push`.
 
 **Ctrl-C** on `exec`, `prompt` or `wait` ends only the client. The turn goes on

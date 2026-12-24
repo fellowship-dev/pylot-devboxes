@@ -470,6 +470,9 @@ test("run --keep leaves the box running only when the command itself failed or r
     [["true"], {}, 0],
     [["sleep", "20"], { signal: "SIGINT" }, 130],
     [["sh", "-c", "head -c 900000 /dev/zero; exit 7"], { reader: "| (sleep 2.5; wc -c)", signal: "SIGTERM" }],
+    [["sh", "-c", "head -c 900000 /dev/zero >&2; exit 7"], { reader: "2>&1 >/dev/null | (sleep 2.5; wc -c)", signal: "SIGTERM" }],
+    [["sh", "-c", "sleep 1; exit 7"], { reader: "2>&1 | head -1" }],
+    [["sh", "-c", "head -c 300000 /dev/zero; exit 7"], { reader: "| (sleep 2; head -c 1)" }],
     [["false"], { fail: 1 }, 1],
     [["false"], { states: [{ state: "failed", failure: "clone" }] }, 1],
     [["false"], { drop: 4, after: 0 }, 1], // Nobody knows how the command ended.
