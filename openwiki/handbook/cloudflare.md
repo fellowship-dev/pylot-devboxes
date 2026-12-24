@@ -742,7 +742,7 @@ pylot-cloudflare devbox usage --turns --account preview \
 
 The operator token reads this Worker's `pylot.usage.v1` records in namespace
 `pylot-cloudflare`, region `global`. SQLite in the registry Durable Object
-retains them beyond Container teardown and recent-box list eviction. There
+retains them beyond Container teardown and the 90-day box retention. There
 is no automatic expiry. A devbox session may submit only its own turns.
 Exact retries count once. Conflicting totals leave a gap. Unknown token
 counts and harness cost estimates remain null. Operator exec and app-only
@@ -893,9 +893,9 @@ each box before continuing. A lost acknowledgement, changed generation or
 unconfirmed teardown fails verification. Use the returned IDs to reconcile.
 
 `pylot-cloudflare devbox lifecycle rails` returns JSON Lines for baked
-consumers in the recent box inventory. Save it before the 200-entry history
-rotates. Join on provider, account, namespace, application, recipe, build ID
-and box ID. Readiness records the first successful status observation.
+consumers in the box registry. A stopped box is kept for 90 days after it
+stops, then dropped. Save the output before then. Join on provider,
+account, namespace, application, recipe, build ID and box ID. Readiness records the first successful status observation.
 Unobserved launches stay distinct from failures. Use the existing usage
 export for model turns. Synthetic walks have no model charges recorded.
 

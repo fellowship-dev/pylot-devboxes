@@ -10,6 +10,9 @@ import { text } from "node:stream/consumers";
 import { registerHooks } from "node:module";
 import { CloudflareProvider } from "./provider.mjs";
 import { defaultConfig } from "./recipes.mjs";
+import { BoxTable, RETENTION_MS } from "./boxes.mjs";
+import { operation } from "./bakes.mjs";
+import { fakeStorage } from "./fake-storage.mjs";
 
 const hooks = registerHooks({
   resolve(name, context, next) {
@@ -50,7 +53,7 @@ function fixture(t) {
     return objects.get(id);
   } } };
   registry.env = env;
-  registry.ctx = { storage: store() };
+  registry.ctx = { storage: fakeStorage() };
   const send = (url, init) => worker.fetch(new Request(url, init), env);
   const call = async (path, body, key = access) => {
     const response = await send(origin + "/__devbox/" + path, {
@@ -198,7 +201,7 @@ test("rows written before end reasons list and read unchanged", async t => {
   // One box whose object still holds its record, one whose object is empty.
   const kept = legacy(30, { stoppedAt: new Date(Date.now() - 25 * 60000).toISOString() });
   const bare = legacy(60, { stoppedAt: new Date(Date.now() - 50 * 60000).toISOString() });
-  await registry.ctx.storage.put("boxes", [kept, bare]);
+  registry.ctx.storage.kv.put("boxes", [kept, bare]);
   const { storage } = box(kept.id).ctx;
   const { stoppedAt, ...record } = kept;
   await storage.put("record", { record, recipe: { kind: "runtime", profile: "fixture" } });
@@ -489,4 +492,169 @@ test("a token the Worker does not know is not reported as an unknown box", async
   // An unreadable recipe map does not hide that answer.
   env.PYLOT_CONFIG = "{";
   assert.equal(await accepted.get(crypto.randomUUID()), undefined);
+});
+
+// The registry as it was before the table: one stored list, newest first.
+const old = (n, extra = i => ({})) => Array.from({ length: n }, (_, i) => ({
+  id: crypto.randomUUID(), recipe: "runtime-probe", operator: "op" + (i % 3), label: "l" + i,
+  createdAt: new Date(Date.parse("2025-06-01T00:00:00.000Z") + (n - i) * 60000).toISOString(),
+  expiresAt: new Date(Date.parse("2025-06-01T00:00:00.000Z") + (n - i) * 60000 + LEASE).toISOString(),
+  ...extra(i),
+}));
+const again = (registry, storage = registry.ctx.storage) => {
+  const next = new DevboxRegistry();
+  next.env = registry.env;
+  next.ctx = { storage };
+  return next;
+};
+const count = storage => storage.db.prepare("SELECT count(*) AS n FROM boxes").get().n;
+const DAYS = 86400000;
+
+test("250 boxes started and stopped are all listed, newest first", async t => {
+  const { up, down, ls, status } = fixture(t);
+  const ids = [];
+  for (let i = 0; i < 250; i++) {
+    const id = await up();
+    ids.push(id);
+    await down(id);
+    t.mock.timers.tick(1000);
+  }
+  const boxes = await ls();
+  assert.deepEqual(boxes.map(item => item.id), ids.reverse());
+  assert.equal((await status(ids[249])).state, "terminated");
+  assert.deepEqual(await ls(false), []);
+});
+
+test("the old list moves over once with every field and its order, and stays as it was", async t => {
+  const { registry } = fixture(t);
+  const { storage } = registry.ctx;
+  const list = old(230, i => i % 2 ? { stoppedAt: "2025-06-02T00:00:00.000Z", endReason: "operator_stop", readyAt: "2025-06-01T00:01:00.000Z", extra: { n: i } } : {});
+  storage.kv.put("boxes", list);
+  const bytes = JSON.stringify(storage.kv.get("boxes"));
+  assert.deepEqual(await registry.list(), list);
+  assert.deepEqual(await registry.list({ active: true }), list.filter(item => !item.stoppedAt));
+  // A change made after the copy is not undone by another object over the same storage.
+  const target = list[0];
+  await registry.stop(target.id, "operator_stop");
+  const stopped = (await registry.get(target.id)).stoppedAt;
+  let reads = 0;
+  const get = storage.kv.get;
+  storage.kv.get = key => { if (key === "boxes") reads++; return get(key); };
+  const next = again(registry);
+  assert.equal((await next.get(target.id)).stoppedAt, stopped);
+  assert.deepEqual((await next.list()).slice(1), list.slice(1));
+  assert.equal(reads, 0);
+  storage.kv.get = get;
+  assert.equal(JSON.stringify(storage.kv.get("boxes")), bytes);
+  assert.equal(count(storage), 230);
+});
+
+test("a copy that stops halfway leaves nothing, and the next object finishes it", async t => {
+  const { registry } = fixture(t);
+  const { storage } = registry.ctx;
+  const list = old(120);
+  storage.kv.put("boxes", list);
+  let inserts = 0;
+  storage.failSql = query => { if (/INTO boxes/.test(query) && ++inserts === 60) throw new Error("restart"); };
+  await assert.rejects(registry.list(), /restart/);
+  assert.equal(inserts, 60);
+  const tables = () => storage.db.prepare("SELECT name FROM sqlite_master WHERE name IN ('boxes','box_meta')").all();
+  assert.deepEqual(tables(), []);
+  storage.failSql = null;
+  const next = again(registry);
+  assert.deepEqual(await next.list(), list);
+  assert.equal(count(storage), 120);
+  assert.deepEqual(await again(registry).list(), list);
+  assert.equal(count(storage), 120);
+});
+
+test("a claim that fails after its insert leaves no row", async t => {
+  const { registry, call } = fixture(t);
+  const { storage } = registry.ctx;
+  storage.kv.put("boxes", old(3));
+  storage.failSql = query => { if (/^\s*DELETE FROM boxes/.test(query)) throw new Error("late"); };
+  await assert.rejects(call("up", { id: crypto.randomUUID(), recipe: "runtime-probe" }), /late/);
+  // The copy committed on its own before the claim began.
+  assert.equal(count(storage), 3);
+  storage.failSql = null;
+  assert.equal((await registry.list()).length, 3);
+});
+
+test("a stopped box goes 90 days after it stopped, and a box that never stopped stays", async t => {
+  const { registry, up, ls } = fixture(t);
+  const at = days => new Date(Date.now() - days * DAYS).toISOString();
+  const [gone, kept, never] = old(3, i => [
+    { stoppedAt: at(91) }, { stoppedAt: at(89) }, { createdAt: at(400), expiresAt: at(399) },
+  ][i]);
+  registry.ctx.storage.kv.put("boxes", [gone, kept, never]);
+  assert.equal(RETENTION_MS, 90 * DAYS);
+  // Nothing is dropped before a claim.
+  assert.equal((await registry.list()).length, 3);
+  const id = await up();
+  assert.deepEqual((await ls()).map(item => item.id), [id, kept.id, never.id]);
+});
+
+test("the concurrency limit counts migrated rows and builds that hold slots", async t => {
+  const { registry, call } = fixture(t);
+  const { storage } = registry.ctx;
+  const live = () => ({ expiresAt: new Date(Date.now() + LEASE).toISOString() });
+  storage.kv.put("boxes", [...old(2, live), ...old(5, i => ({ ...live(), stoppedAt: now() })), ...old(1, () => ({ expiresAt: new Date(Date.now() - 1).toISOString() }))]);
+  const claim = () => call("up", { id: crypto.randomUUID(), recipe: "runtime-probe" });
+  assert.equal(defaultConfig.maxConcurrent, 4);
+  assert.equal((await claim()).http, 202);
+  assert.equal((await claim()).http, 202);
+  const full = await claim();
+  assert.deepEqual([full.http, full.error], [409, "The configured concurrent devbox limit has been reached"]);
+  assert.equal(count(storage), 10);
+});
+
+test("a build that holds two slots leaves room for two boxes", async t => {
+  const { registry, call } = fixture(t);
+  registry.ctx.storage.kv.put("bakes", [{ buildId: "b", scope: "s" }]);
+  const claim = () => call("up", { id: crypto.randomUUID(), recipe: "runtime-probe" });
+  assert.deepEqual([(await claim()).http, (await claim()).http, (await claim()).http], [202, 202, 409]);
+});
+
+test("an ID that is already known returns its earlier row", async t => {
+  const { registry, call, up } = fixture(t);
+  const id = await up();
+  const before = await registry.get(id);
+  assert.equal((await call("up", { id, recipe: "runtime-probe" })).http, 202);
+  assert.deepEqual(await registry.get(id), before);
+  assert.equal((await registry.list()).length, 1);
+});
+
+test("lifecycle for a baked recipe reads the table rows", async t => {
+  const { registry } = fixture(t);
+  const { storage } = registry.ctx;
+  const scope = JSON.stringify(["trial", "ns", "app", "runtime-probe"]);
+  storage.kv.put("bakes", [{ buildId: "build-1", scope, cleanedAt: 1 }]);
+  const created = now();
+  storage.kv.put("boxes", [
+    { id: "c", recipe: "runtime-probe", buildId: "build-1", createdAt: created, expiresAt: created },
+    { id: "b", recipe: "runtime-probe", buildId: "build-1", createdAt: created, expiresAt: created, stoppedAt: created },
+    { id: "a", recipe: "runtime-probe", buildId: "build-2", createdAt: created, expiresAt: created },
+  ]);
+  t.mock.timers.tick(5000);
+  await registry.observed("c", "ready");
+  const input = { scope, recipe: "runtime-probe" };
+  const { attempts } = await operation(storage, "lifecycle", {}, input, defaultConfig);
+  const expected = (boxId, fields) => ({ provider: "cloudflare", account: "trial", namespace: "ns", application: "app",
+    recipe: "runtime-probe", buildId: "build-1", boxId, attemptId: boxId, startedAt: created, resources: null,
+    costUsd: null, costSource: null, meterComplete: false, ...fields });
+  assert.deepEqual(attempts, [
+    expected("c", { finishedAt: null, status: "ready", durationsMs: { observedReady: 5000 }, cleanup: false }),
+    expected("b", { finishedAt: created, status: "unobserved", durationsMs: { observedReady: null }, cleanup: true }),
+  ]);
+});
+
+test("one box is read by ID without the rest of the history", async t => {
+  const { registry, call, up } = fixture(t);
+  const { storage } = registry.ctx;
+  const id = await up();
+  const statements = [];
+  storage.failSql = query => statements.push(query);
+  assert.equal((await call("status?id=" + id)).http, 200);
+  assert.ok(statements.every(query => !/FROM boxes\s*(ORDER|WHERE stopped)/.test(query)), statements.join("\n"));
+  assert.ok(BoxTable);
 });

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { inputs, occupied, operation, reserved, resolveBuild, tick } from "./bakes.mjs";
+import { BoxTable } from "./boxes.mjs";
+import { savepoints, sqlFacade } from "./fake-storage.mjs";
+import { DatabaseSync } from "node:sqlite";
 import { defaultConfig, parseConfig } from "./recipes.mjs";
 
 const recipe = "runtime-probe";
@@ -22,7 +25,12 @@ const changed = overrides => inputs(env, { ...config, recipes: {
 function registry() {
   let data = new Map();
   let tail = Promise.resolve();
+  const db = new DatabaseSync(":memory:");
+  const marks = savepoints(db);
   const storage = {
+    sql: sqlFacade(db),
+    kv: { get: key => structuredClone(data.get(key)) },
+    transactionSync: marks.sync,
     get: key => structuredClone(data.get(key)),
     setAlarm: when => data.set("alarm", when),
     transaction(fn) {
@@ -81,7 +89,7 @@ function fixture() {
   const list = async (source = input) => (await op("builds", {}, source)).builds;
   const select = (buildId, source = input) => op("promote", { buildId }, source);
   const resolve = (requested, previous, source = input, now = Date.now()) =>
-    storage.transaction(txn => resolveBuild(txn, source, requested, previous, now));
+    resolveBuild(key => storage.get(key), source, requested, previous, now);
   const alarm = current => tick(storage, { ...env, PONY }, current);
   async function finish() {
     for (let i = 0; i < 12 && reserved(storage.get("bakes")); i++) await alarm();
@@ -206,7 +214,8 @@ test("builders and consumers share capacity across scopes, excluding expired and
   const { build, storage, finish } = fixture();
   const now = Date.now();
   const live = { expiresAt: new Date(now + 60000).toISOString() };
-  const entries = [live, { ...live, stoppedAt: now }, { expiresAt: new Date(now).toISOString() }];
+  const entries = [live, { ...live, stoppedAt: now }, { expiresAt: new Date(now).toISOString() }]
+    .map((entry, index) => ({ id: "box-" + index, ...entry }));
   assert.equal(occupied(entries, now), 1);
   await storage.transaction(txn => txn.put("boxes", entries));
   const other = await changed({ namespace: "elsewhere" });
@@ -296,8 +305,8 @@ test("a missing handle cannot be joined or used, even for an otherwise verified 
 
 test("tenant, artifact, runtime and expiry checks apply to explicit and implicit resolution", async () => {
   const { release, resolve, op, list, storage } = fixture();
-  assert.deepEqual(await resolveBuild(storage, undefined, undefined, undefined, Date.now()), {});
-  assert.ok((await resolveBuild(storage, undefined, "id", undefined, Date.now())).conflict);
+  assert.deepEqual(resolveBuild(key => storage.get(key), undefined, undefined, undefined, Date.now()), {});
+  assert.ok(resolveBuild(key => storage.get(key), undefined, "id", undefined, Date.now()).conflict);
   const id = await release();
   const [row] = await list();
   const other = await inputs({ ...env, PYLOT_USAGE_ACCOUNT: "foreign" }, config, recipe);
@@ -333,9 +342,7 @@ test("cleanup preview protects active, previous and in-use builds", async () => 
   assert.equal((await previous()).cleanupCandidate, false);
   const find = async () => (await list()).find(row => row.buildId === oldest);
   assert.equal((await find()).cleanupCandidate, true);
-  await storage.transaction(txn => txn.put("boxes", [
-    { buildId: oldest, expiresAt: new Date(Date.now() + 60000).toISOString() },
-  ]));
+  BoxTable.open(storage).insert({ id: "pinning", buildId: oldest, expiresAt: new Date(Date.now() + 60000).toISOString() });
   assert.equal((await find()).pinned, true);
   assert.equal((await find()).cleanupCandidate, false);
 });

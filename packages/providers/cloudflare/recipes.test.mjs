@@ -40,6 +40,7 @@ test("build memory applies to the selected recipe only", () => {
 import { DatabaseSync } from "node:sqlite";
 import { registerHooks } from "node:module";
 import { usageExport, exportTurn } from "../../core/dist/usage-export.js";
+import { fakeStorage } from "./fake-storage.mjs";
 import { UsageLedger, normalizeTurn, validWindow } from "./usage.mjs";
 
 function database() {
@@ -249,7 +250,7 @@ test("operator-only Worker path captures once, verifies two restores and launche
     } };
     return obj;
   }
-  bind(registry);
+  bind(registry).ctx.storage = fakeStorage();
   async function post(path, body, operator = false) {
     const headers = { "x-devbox-access": env.DEVBOX_ACCESS };
     if (operator) headers["x-bake-access"] = env.BAKE_ACCESS;

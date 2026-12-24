@@ -3,7 +3,7 @@ import { DurableObject } from "cloudflare:workers";
 import { recipeBindings, recipeInstance, recipeLease, workerConfig } from "./recipes.mjs";
 import { SkillLedger, SKILL_BODY_LIMIT, skillRecords, validSkillPage, skillCaptureEnabled } from "./skills.mjs";
 import { UsageLedger, normalizeTurn, validAccount, validTurnId, validWindow } from "./usage.mjs";
-
+import { BoxTable } from "./boxes.mjs";
 import { inputs, occupied, operation, reserved, resolveBuild, tick } from "./bakes.mjs";
 import { guestCommand } from "./guest.mjs";
 import { operatorTokens } from "./operators.mjs";
@@ -285,61 +285,72 @@ export class DevboxRegistry extends DurableObject {
 
   async alarm() { await tick(this.ctx.storage, this.env, workerConfig(this.env)); }
 
+  // Every method opens the table first, which copies the old list once.
+  #table() { return BoxTable.open(this.ctx.storage); }
+
   async claim(id, recipe, limit, leaseSeconds, requested, caller) {
     const options = workerConfig(this.env);
     const input = await inputs(this.env, options, recipe);
     if (options.recipes[recipe]?.bake && !input) return { conflict: "Incomplete bake configuration" };
-    return this.ctx.storage.transaction(async (txn) => {
+    const table = this.#table();
+    // The decision and the insert are one synchronous transaction. Nothing
+    // inside it may await, and no state outside it changes before it commits.
+    return this.ctx.storage.transactionSync(() => {
       const now = Date.now();
-      const rows = (await txn.get("boxes")) ?? [];
-      const previous = rows.find((item) => item.id === id);
+      table.prune(now);
+      const previous = table.get(id);
       if (previous && previous.recipe !== recipe) return { conflict: "ID belongs to another recipe" };
-      const { binding, conflict } = await resolveBuild(txn, input, requested, previous, now);
+      const kv = this.ctx.storage.kv;
+      const { binding, conflict } = resolveBuild(key => kv.get(key), input, requested, previous, now);
       if (conflict) return { conflict };
-      const handle = binding && await txn.get("snapshot:" + binding.buildId);
+      const handle = binding && kv.get("snapshot:" + binding.buildId);
       if (previous) return { row: previous, handle };
-      if (occupied(rows, now) + reserved(await txn.get("bakes") ?? []) >= limit) {
+      if (occupied(table.list({ active: true }), now) + reserved(kv.get("bakes") ?? []) >= limit) {
         return { conflict: "The configured concurrent devbox limit has been reached" };
       }
       const row = { id, recipe, ...caller, ...binding, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + leaseSeconds * 1000).toISOString() };
-      const retained = rows.filter((item, index) => index < 199 || (!item.stoppedAt && Date.parse(item.expiresAt) > now));
-      await txn.put("boxes", [row, ...retained]);
+      table.insert(row);
       return { row, handle };
     });
   }
 
   async observed(id, state) {
-    return this.ctx.storage.transaction(async txn => {
-      const rows = await txn.get("boxes") ?? [];
-      const row = rows.find(item => item.id === id);
+    const table = this.#table();
+    return this.ctx.storage.transactionSync(() => {
+      const row = table.get(id);
       if (!row || row.stoppedAt || row.readyAt || row.failedAt) return;
       row[state === "ready" ? "readyAt" : "failedAt"] = new Date().toISOString();
-      await txn.put("boxes", rows);
+      table.save(row);
     });
   }
 
   // The first stop sets the time and the reason. Later stops change neither.
   // `failure` is the boot stage of a container that exited before it was ready.
   async stop(id, reason, failure) {
-    return this.ctx.storage.transaction(async (txn) => {
-      const rows = (await txn.get("boxes")) ?? [];
-      const row = rows.find((item) => item.id === id);
+    const table = this.#table();
+    return this.ctx.storage.transactionSync(() => {
+      const row = table.get(id);
       if (row && !row.stoppedAt) {
         row.stoppedAt = new Date().toISOString();
         if (END_REASONS.includes(reason)) row.endReason = reason;
         if (failure && !row.readyAt) row.failure = failure;
-        await txn.put("boxes", rows);
+        table.save(row);
       }
     });
   }
 
-  async list() { return (await this.ctx.storage.get("boxes")) ?? []; }
+  // `{ active: true }` skips the stopped boxes.
+  async list(options) { return this.#table().list(options); }
+
+  async get(id) { return this.#table().get(id); }
+
+  async byIds(ids) { return this.#table().byIds(ids); }
 }
 
 // The registry row holds the observed times and the end reason. The record a
 // box keeps from its start has none of them.
 function withLifecycle(box, rows) {
-  const row = rows.find((item) => item.id === box.id) ?? {};
+  const row = rows.get(box.id) ?? {};
   return { ...box, ...Object.fromEntries(["readyAt", "failedAt", "stoppedAt", "endReason", "failure"]
     .filter((key) => row[key] !== undefined).map((key) => [key, row[key]])) };
 }
@@ -780,19 +791,23 @@ export default {
       }
       if (url.pathname === CONTROL + "status" && request.method === "GET") {
         const wanted = url.searchParams.get("id");
-        const rows = await registry.list();
         if (wanted) {
-          const row = rows.find((candidate) => candidate.id === wanted);
+          const row = await registry.get(wanted);
           if (!row) return missing();
           const box = await env.PONY.getByName(row.id).status(row);
           // The observation may have just recorded a time or the end.
-          return json({ devbox: withRemainingLease(withLifecycle(box, row.stoppedAt ? rows : await registry.list())) });
+          const current = row.stoppedAt ? row : await registry.get(wanted) ?? row;
+          return json({ devbox: withRemainingLease(withLifecycle(box, new Map([[current.id, current]]))) });
         }
-        const included = rows.filter((row) => !row.stoppedAt || url.searchParams.get("all") === "1");
+        const all = url.searchParams.get("all") === "1";
+        const included = await registry.list({ active: !all });
         const boxes = await Promise.all(included.map((row) => row.stoppedAt
           ? { ...row, state: "terminated" }
           : env.PONY.getByName(row.id).status(row)));
-        const current = included.some((row) => !row.stoppedAt) ? await registry.list() : rows;
+        // Only the boxes that were running can have changed.
+        const current = new Map(included.map((row) => [row.id, row]));
+        const live = included.filter((row) => !row.stoppedAt).map((row) => row.id);
+        for (const row of await registry.byIds(live)) current.set(row.id, row);
         return json({ devboxes: boxes.map((box) => withRemainingLease(withLifecycle(box, current))) });
       }
       if (request.method !== "POST") return missing();
@@ -815,7 +830,7 @@ export default {
         return await stub.revokeInference(payload.id) ? json({ id: payload.id, revoked: true }) : missing();
       }
       if (url.pathname === CONTROL + "down") {
-        if (!(await registry.list()).some((row) => row.id === payload.id)) return missing();
+        if (!await registry.get(payload.id)) return missing();
         const stopped = await stub.stop("operator_stop");
         if (stopped) await registry.stop(payload.id, "operator_stop");
         return json({ id: payload.id, running: !stopped });

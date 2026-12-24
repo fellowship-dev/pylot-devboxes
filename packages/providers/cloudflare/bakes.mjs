@@ -1,5 +1,6 @@
 import { recipeInstance, recipeLease } from "./recipes.mjs";
 import { guestCommand } from "./guest.mjs";
+import { BoxTable } from "./boxes.mjs";
 import { validAccount } from "./usage.mjs";
 
 const DAY = 86400000;
@@ -41,19 +42,21 @@ const available = (row, input, now) => row?.state === "verified" && row.scope ==
 // The registry is a single writer. Retain all trial receipts and stop accepting
 // work at capacity rather than evicting a reference or retrying a lost capture.
 export async function operation(storage, action, payload, input, config) {
+  // The box rows are only read here. The table is ready before the transaction.
+  const table = BoxTable.open(storage);
   return storage.transaction(async txn => {
     const now = Date.now();
     const book = await txn.get("bakes") ?? [];
     const rows = book.filter(row => row.scope === input.scope);
-    const boxes = await txn.get("boxes") ?? [];
     const pointerKey = "pointer:" + input.scope;
     const pointer = await txn.get(pointerKey) ?? { generation: 0 };
-    const show = row => view(row, pointer, boxes, now);
+    const running = table.list({ active: true });
+    const show = row => view(row, pointer, running, now);
     const find = id => rows.find(row => row.buildId === id);
     const active = find(pointer.active);
     if (action === "lifecycle") {
       const [account, namespace, application] = JSON.parse(input.scope);
-      const attempts = boxes.filter(box => box.recipe === input.recipe && find(box.buildId)).map(box => ({
+      const attempts = table.byBuilds(rows.map(row => row.buildId)).filter(box => box.recipe === input.recipe).map(box => ({
         provider: "cloudflare", account, namespace, application, recipe: box.recipe, buildId: box.buildId,
         boxId: box.id, attemptId: box.id, startedAt: box.createdAt, finishedAt: box.stoppedAt ?? null,
         status: box.failedAt ? "failed" : box.readyAt ? "ready" : box.stoppedAt ? "unobserved" : "pending",
@@ -74,7 +77,7 @@ export async function operation(storage, action, payload, input, config) {
           (!payload.refresh && row.generation === pointer.generation && available(row, input, now) && row.expiresAt > now + 3 * DAY)));
       if (join && (busy(join) || join.state === "quarantined" || await txn.get(key(join)))) return { build: show(join) };
       if (fresh && !payload.refresh) return { build: show(active) };
-      if (book.length >= 32 || reserved(book) + occupied(boxes, now) + 2 > config.maxConcurrent) {
+      if (book.length >= 32 || reserved(book) + occupied(running, now) + 2 > config.maxConcurrent) {
         return { error: "Trial inventory or concurrency limit reached" };
       }
       const row = { ...input, buildId: crypto.randomUUID(), requestId: payload.requestId, state: "builder",
@@ -99,12 +102,14 @@ export async function operation(storage, action, payload, input, config) {
   });
 }
 
-export async function resolveBuild(txn, input, requested, previous, now) {
+// `get` reads a stored key synchronously, so a caller can run this inside
+// `transactionSync`.
+export function resolveBuild(get, input, requested, previous, now) {
   if (!input) return requested !== undefined || previous?.buildId ? { conflict: "Baking unavailable" } : {};
-  const id = previous?.buildId ?? requested ?? (await txn.get("pointer:" + input.scope))?.active;
-  const row = (await txn.get("bakes") ?? []).find(item => item.buildId === id);
+  const id = previous?.buildId ?? requested ?? get("pointer:" + input.scope)?.active;
+  const row = (get("bakes") ?? []).find(item => item.buildId === id);
   if ((previous && (previous.buildId !== id || previous.fingerprint !== row?.fingerprint)) || (requested !== undefined && requested !== id) ||
-      !available(row, input, now) || !await txn.get(key(row))) return { conflict: "Verified compatible build unavailable" };
+      !available(row, input, now) || !get(key(row))) return { conflict: "Verified compatible build unavailable" };
   return { binding: { buildId: id, fingerprint: row.fingerprint, revision: row.revision } };
 }
 
