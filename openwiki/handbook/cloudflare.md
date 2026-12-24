@@ -206,6 +206,17 @@ that includes a `PYLOT_CONFIG` edited on the deployed Worker.
 Run these commands in the package's `cloudflare` directory with
 `CLOUDFLARE_ACCOUNT_ID` set, as in [Setup](#setup).
 
+**Check the target first.** `name` in `wrangler.json` must be the first part
+of the host in your profile's `origin`. A freshly installed package always says
+`pylot-cloudflare`, also on a second operator machine. If they differ, correct
+`name`, or every command below acts on another Worker. If `origin` is a custom
+domain, take the name from the dashboard.
+
+```sh
+grep '"name"' wrangler.json
+grep '"origin"' "$HOME/.config/pylot-cloudflare/profile.json"
+```
+
 1. Save what runs now, before you install anything. The first command prints
    the ID of the deployed version. Use it in the second.
 
@@ -228,20 +239,24 @@ Run these commands in the package's `cloudflare` directory with
    diff "$HOME/pylot-wrangler-before.json" wrangler.json
    ```
 
-   The new package brings its own `wrangler.json`. Repeat any edit you had made
-   there. **If your Worker has another `name`, set it again before you deploy.**
-   Otherwise you deploy to the Worker called `pylot-cloudflare`.
+   The new package brings its own `wrangler.json`. Repeat every edit the `diff`
+   shows, `name` first.
 3. Let model turns finish (`turns ID` lists them), then deploy.
 
    ```sh
    wrangler deploy --keep-vars
    ```
 
-   `--keep-vars` keeps every plain-text and JSON variable that `wrangler.json`
-   does not set. If the Worker was last changed in the dashboard, Wrangler
-   shows a difference and asks whether to continue. It lists your variables as
-   removed even with the flag. Continue if it lists nothing else you want to
-   keep.
+   `--keep-vars` keeps the plain-text and JSON variables that `wrangler.json`
+   does not set, and no other binding. One added in the dashboard, such as
+   `CODEX_CUSTODY`, must be in `wrangler.json` before you deploy.
+   `pylot-worker-before.json` lists them all.
+
+   If the Worker was last changed in the dashboard, Wrangler shows what differs.
+   It lists your variables as removed even with the flag. In a terminal it then
+   asks whether to continue. Without one it deploys at once, so an agent
+   compares the bindings first, and gets the person's yes for this step and for
+   a rollback.
 
    **If the Worker was renamed after its first deploy**, its container
    application still has the old name. The deploy then stops with "… Container
@@ -267,12 +282,13 @@ Run these commands in the package's `cloudflare` directory with
 
    Always give the ID: each `wrangler secret put` also makes a version, so the
    previous one may already hold the new code. A version includes its variables
-   and secrets, so a rollback also undoes later changes to them. Delete again
+   and secrets, so a rollback also undoes later changes to them. Without a
+   terminal, Wrangler does not stop to ask, even when secrets changed. Delete again
    any operator token you revoked since. A rollback also brings back variables
    lost to a deploy without `--keep-vars`. Cloudflare
    [refuses a rollback](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
-   across a change to `migrations` in `wrangler.json`. That list has not changed
-   from 2.10.0 to 2.12.0.
+   across a change to `migrations` in `wrangler.json`. That list has been
+   the same since 2.10.0.
 
 **Boxes that are running.** In our tests a running command and booting boxes
 survived a code upload and a settings change. A model turn during an upload
@@ -741,10 +757,9 @@ variables during startup. Restart with a fresh devbox to consume changed
 values and stop old boxes to retire their copies. Removing a binding
 cannot revoke a value already delivered to a process.
 
-If you rename an existing Worker, preserve its Container application's name
-in the deployment configuration. A Worker rename can preserve both secrets
-and the existing Durable Object namespace while leaving that application's
-name unchanged.
+If you rename an existing Worker, keep its container application's name: see
+step 3 of [Upgrade a Worker](#upgrade-a-worker). The rename can preserve the
+secrets and the Durable Object namespace.
 
 
 ## Export model turns from a source build
