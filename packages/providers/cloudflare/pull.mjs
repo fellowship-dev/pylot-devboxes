@@ -13,6 +13,7 @@ import { overConnection } from "./provider.mjs";
 import { inParallel, MAX_BYTES, MAX_PACKED, PART_BYTES, runStep, sha256 } from "./push.mjs";
 
 const MAX_LIST = 32 * 1024 * 1024;
+const MAX_ENTRIES = 100_000;
 
 export function parsePull(args) {
   const { values: { replace }, positionals } = parseArgs({ args, allowPositionals: true, options: { replace: { type: "boolean" } } });
@@ -92,8 +93,10 @@ const IGNORED = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
 export function unpack(data, tree) {
   const refuse = (path, why) => { throw new Error("The devbox sent " + JSON.stringify(path) + ", " + why + ". Nothing was kept"); };
   let at = data.indexOf(10) + 1;
+  if (at > MAX_LIST) refuse("", "with a list of files that is too long");
   const list = JSON.parse(data.toString("utf8", 0, at));
   if (!Array.isArray(list) || !list.length || list[0].path !== "") refuse("", "which is not a list of files");
+  if (list.length > MAX_ENTRIES) refuse("", "with more than " + MAX_ENTRIES + " entries");
   const directories = new Set();
   let files = 0, bytes = 0;
   for (const [index, { path, link, size, mode }] of list.entries()) {
@@ -127,6 +130,12 @@ export function unpack(data, tree) {
     }
   }
   if (at !== data.length) refuse("", "with bytes that belong to no file");
+  // Git takes a directory with these names for a repository, without any ".git",
+  // and runs commands that its config names. The file system decides on case.
+  for (const directory of directories) {
+    const has = name => lstatSync(join(tree, directory, name), { throwIfNoEntry: false });
+    if (has("HEAD") && (has("objects") || has("commondir"))) refuse(directory, "which git on this machine could take for a repository");
+  }
   return { files, bytes };
 }
 
@@ -156,6 +165,10 @@ export async function pull(connect, { source, dest: name, replace, lease }) {
     while (!existsSync(near)) near = dirname(near);
     work = mkdtempSync(join(near, ".pylot-pull-"));
     const tree = join(work, "tree"), received = unpack(data, tree);
+    // A signal that came while it unpacked is seen when the event loop next waits
+    // for input, which lies for certain between two of these.
+    for (let turns = 2; turns > 0; turns--) await new Promise(setImmediate);
+    stop.signal.throwIfAborted();
     const directory = lstatSync(tree).isDirectory();
     if (replace && directory) throw new Error("--replace needs one file as SOURCE");
     checkDest(dest, replace);

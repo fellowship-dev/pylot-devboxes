@@ -355,8 +355,8 @@ export async function push(connect, { data, parts, replace }, { dest, commit, le
       ? await step(AbortSignal.timeout(20_000), "drop", staging, staging + "-failed", ...(error.answered ? [staging + "-work"] : [])).then(() => "",
         () => " Temporary files may remain in " + staging + " until the devbox stops.")
       : error.answered ? "" : " An empty directory " + name + " may remain near DEST.";
-    throw new Error(error.message.replace(/\.?$/, ".") + (closing && !error.answered
-      ? " The last step was not confirmed: " + (replace ? "DEST is the old file or the new one. Push it again." : "check whether DEST exists before pushing again.") : " DEST was not changed.") + left);
+    throw Object.assign(new Error(error.message.replace(/\.?$/, ".") + (closing && !error.answered
+      ? " The last step was not confirmed: " + (replace ? "DEST is the old file or the new one. Push it again." : "check whether DEST exists before pushing again.") : " DEST was not changed.") + left), { unsent: !staging });
   } finally {
     clearTimeout(end);
   }
