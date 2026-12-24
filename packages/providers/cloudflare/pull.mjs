@@ -134,7 +134,7 @@ export function unpack(data, tree) {
   // and runs commands that its config names. The file system decides on case.
   for (const directory of directories) {
     const has = name => lstatSync(join(tree, directory, name), { throwIfNoEntry: false });
-    if (has("HEAD") && (has("objects") || has("commondir"))) refuse(directory, "which git on this machine could take for a repository");
+    if (has("HEAD") && (has("objects") || has("commondir"))) refuse(directory || ".", "which git on this machine could take for a repository");
   }
   return { files, bytes };
 }

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { ABORTED_EXIT_CODE, EXEC_OUTPUT_MAX_BYTES, transitionTurn, type HarnessEvent, type Turn, type TurnStatus } from "@pylot-devboxes/core";
 import type { TurnListener, TurnUpdate } from "./turns.js";
@@ -34,6 +35,8 @@ export const FALLBACK_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:
 const EXIT_DRAIN_MS = 250;
 /** After the program exits, how long its pipes may stay open (a background child holding them) before the output is cut off. */
 export const EXEC_DRAIN_MS = 2_000;
+/** After the program exits, how long another process of its group may take to end by itself before it counts as left behind. */
+const LEFT_BEHIND_MS = 200;
 /** Exec records kept; the oldest finished ones are evicted beyond this. */
 export const EXEC_MAX_RECORDS = 50;
 
@@ -56,11 +59,31 @@ export interface SpawnedExec {
   readonly exited: Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: string }>;
   /** Resolves once stdout and stderr have both closed (all output delivered). Absent: treated as closed at exit. */
   readonly closed?: Promise<void>;
+  /** Names of the processes of the group that still run, without zombies. Absent or empty where the system does not tell. Never throws. */
+  leftBehind?(): string[];
   /** Signal the whole process group. Never throws. */
   killGroup(signal: NodeJS.Signals): void;
 }
 
 export type ExecSpawner = (argv: string[], opts: { cwd: string; env: Record<string, string>; uid?: number; gid?: number }) => SpawnedExec;
+
+/** Names of the running processes of a group, from Linux's /proc. A zombie has ended, although a signal still finds it. */
+function groupMembers(group: number): string[] {
+  try {
+    return readdirSync("/proc").filter((name) => /^\d+$/.test(name)).flatMap((pid) => {
+      try {
+        // pid (name) state parent group ...; the name may hold spaces and parentheses.
+        const stat = readFileSync(`/proc/${pid}/stat`, "utf8"), end = stat.lastIndexOf(")");
+        const [state, , pgrp] = stat.slice(end + 2).split(" ");
+        return Number(pgrp) === group && state !== "Z" && state !== "X" ? [stat.slice(stat.indexOf("(") + 1, end)] : [];
+      } catch {
+        return []; // It ended meanwhile.
+      }
+    });
+  } catch {
+    return [];
+  }
+}
 
 /** child_process.spawn in a new process group (detached), no stdin, exactly the given env. */
 export const nodeExecSpawner: ExecSpawner = (argv, opts) => {
@@ -88,6 +111,7 @@ export const nodeExecSpawner: ExecSpawner = (argv, opts) => {
     onOutput: (stream, listener) => void child[stream]!.on("data", listener),
     exited,
     closed,
+    leftBehind: () => (child.pid === undefined ? [] : groupMembers(child.pid)),
     killGroup(signal) {
       if (child.pid === undefined) return;
       try {
@@ -222,6 +246,13 @@ export class ExecRegistry {
         if (!drained && this.running.get(id) === r && !r.truncated) {
           r.truncated = true;
           this.record(turn, { type: "warning", message: "exec output pipes still open after the program exited (a background process holds them); its process group was killed and later output was dropped" });
+        } else if (drained && proc.leftBehind?.().length) {
+          // With its output redirected, a background process would otherwise vanish without a word.
+          await new Promise((res) => setTimeout(res, LEFT_BEHIND_MS));
+          const names = this.running.get(id) === r && !r.stop ? proc.leftBehind() : [];
+          if (names.length) {
+            this.record(turn, { type: "warning", message: `the program exited while its background processes still ran, and they were killed: ${[...new Set(names)].join(", ")}. Run a long command in the foreground of a tracked exec instead` });
+          }
         }
       }
       this.finish(r, r.stop ?? { status: "done", error: "", exitCode });

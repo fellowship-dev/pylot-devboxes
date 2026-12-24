@@ -206,7 +206,7 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   allows. `SECONDS` is a whole number up to 3,600 and is refused when it
   exceeds the remaining lease. Do not background a command inside `exec`
   instead: the runtime cleans up the process group when the exec ends. If that
-  process's output is redirected, nothing tells you that it was killed.
+  process's output is redirected, only a Worker newer than 2.15.0 tells you so.
 - **`wait ID TURN`** follows one turn until it ends or the lease does. For a
   command it exits with the command's exit code; for a model turn 0 when done,
   1 otherwise. If the stream closes early it says so: run it again. Each `wait`
