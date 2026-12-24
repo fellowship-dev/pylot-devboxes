@@ -420,6 +420,36 @@ unambiguous prefixes work with `status`, `exec <id> -- <argv...>`, and
 verbs. Use `up pony --wait` and `forward <id> 8787` for the standalone app.
 Port 8080 forwarding exposes read-only runtime status.
 
+**Run a command on a local project.** With a client at 2.14.0 or newer, one
+command does the whole round:
+
+```sh
+pylot devbox --provider cloudflare run workspace . -- sh -c 'npm ci && npm test'
+```
+
+It waits for a free slot, starts a box from the recipe, copies DIR to
+`/workspace/project` by the rules of `push` below, runs the command there and
+stops the box. The command's output arrives as it is written, stdout and stderr
+apart, and its exit code is the exit code of `run`. What `run` itself has to
+say goes to stderr.
+
+- **`run` stops its box** after a failure, Ctrl-C, `kill` or a closed terminal
+  too. If the stop was not confirmed, stderr says so and names the box. A client
+  ended by `kill -9`, or by a second Ctrl-C while it stops the box, may leave
+  the box running until its lease ends.
+- **Exit codes of its own:** 1 if the box could not start, the copy failed or
+  the output could not be written, 124 when the time limit ended the command,
+  129, 130 or 143 after a hangup, Ctrl-C or `kill`, and 141 when the reader of
+  its output closed the pipe.
+- **`--seconds N`** limits the command: 600 unless given, 3600 at most, and
+  never past the lease. Starting the box and copying are not counted.
+- **Files made in the box are lost.** Print what you need, or use `up`, `push`
+  and `exec` when you want to look around afterwards.
+- `--label`, `--ref` and `--commit` work as in `up` and `push`.
+
+If the connection drops while a command runs, `run`, `exec`, `prompt` and
+`wait` open the stream again up to three times and go on where it stopped.
+
 **Copy local files in.** With a client at 2.12.0 or newer, `push` copies a
 file or a directory from your machine into a ready box, on any runtime recipe
 and with no Worker change. Use it for uncommitted work, or for a private

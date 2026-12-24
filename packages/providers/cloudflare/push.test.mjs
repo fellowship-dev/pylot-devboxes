@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync,
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync,
   symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -25,20 +25,28 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { ExecRegistry } from "${dist("runtime/dist/exec.js")}";
 import { createRuntimeServer } from "${dist("runtime/dist/server.js")}";
-const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed } = JSON.parse(process.env.SCRIPT);
+const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed, full, unstopped, signal, again, after = 3, slow = 0 } = JSON.parse(process.env.SCRIPT);
+let { drop = 0 } = JSON.parse(process.env.SCRIPT), running;
+// Sends the scripted signal, and a second one if the script has \`again\`.
+function interruptIn(ms) {
+  if (!signal) return;
+  setTimeout(() => process.kill(process.pid, signal), ms);
+  if (again) setTimeout(() => process.kill(process.pid, signal), ms + 700);
+}
 const env = { PATH: process.env.PATH, HOME: process.env.GUEST };
 const log = line => appendFileSync(process.env.CALLS, line + "\\n");
 const execs = new ExecRegistry();
-const start = argv => execs.start({ argv, cwd: process.env.GUEST, timeoutMs: 50000, env });
+const start = (argv, timeoutMs = 50000) => execs.start({ argv, cwd: process.env.GUEST, timeoutMs, env });
 let parts = 0, interrupted = false;
 function interruptOnce() {
   if (!interrupted) process.kill(process.pid, "SIGINT");
   interrupted = true;
 }
 const runtime = {
-  exec({ argv }) {
+  exec({ argv, timeoutSeconds = 50 }) {
     const step = argv[4] ?? ""; // Only the commands of push name a step.
     log(step);
+    if (argv[3] === "run" && !drop) interruptIn(500);
     if (step === "part") parts++;
     if ((step === "part" && parts === fail) || (down && parts >= down)) throw new Error("scripted failure");
     if (step === "part" && damage) argv[7] = "A".repeat(argv[7].length);
@@ -46,7 +54,8 @@ const runtime = {
     if (step === "close" && appear) writeFileSync(join(process.env.GUEST, "copy"), "theirs\\n");
     if (step === "close" && vanish) rmSync(argv[5], { recursive: true });
     if (step === twice) start(argv);
-    const { id: turnId, status } = start(argv);
+    const { id: turnId, status } = start(argv, timeoutSeconds * 1000);
+    if (argv[3] === "run") running = turnId;
     if (step === lost) throw new Error("the answer is lost");
     return { turnId, status };
   },
@@ -74,24 +83,51 @@ globalThis.fetch = async (url, init) => {
       return real(silent + pathname, init);
     }
     const answer = await real(local + pathname, { ...init, headers: { ...init.headers, authorization: "Bearer fixture" } });
+    if (kind === "events" && running && pathname.includes(running) && drop-- > 0) {
+      const reader = answer.body.getReader();
+      let sent = 0;
+      return new Response(new ReadableStream({ async pull(to) {
+        const { value } = await reader.read();
+        if (++sent <= after) return to.enqueue(value);
+        log("dropped");
+        interruptIn(300); // While the client waits to open the stream again.
+        await reader.cancel();
+        to.error(Object.assign(new TypeError("terminated"), { cause: Object.assign(new Error(), { code: "UND_ERR_SOCKET" }) }));
+      } }), { status: answer.status, headers: answer.headers });
+    }
     // The request was carried out and its answer is lost.
     if (cut[kind]-- > 0) throw new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNRESET" }) });
     return answer;
   }
+  const route = pathname.split("/").at(-1);
+  if (route === "up") {
+    log("up " + JSON.parse(init.body).label);
+    if (full) interruptIn(300);
+    if (full) return Response.json({ error: "The configured concurrent devbox limit has been reached" }, { status: 409 });
+    return Response.json({ id: JSON.parse(init.body).id, running: true, label: JSON.parse(init.body).label }, { status: 202 });
+  }
+  if (route === "down") {
+    log("down");
+    await new Promise(done => setTimeout(done, slow));
+    if (unstopped) return new Response(null, { status: 500 });
+    states.splice(0, states.length, { state: "terminated", endReason: "operator_stop" });
+    return Response.json({ id: JSON.parse(init.body).id, running: false });
+  }
   log("status");
+  if (full) return Response.json({ devboxes: [] });
   const state = states.length > 1 ? states.shift() : states[0];
-  return Response.json({ devbox: { id: "${id}", recipe: "web", profile: "fixture", port: 8080, remainingSeconds: 600,
+  return Response.json({ devbox: { id: new URL(url).searchParams.get("id") ?? "${id}", recipe: "web", profile: "fixture", port: 8080, remainingSeconds: 600,
     expiresAt: new Date(Date.now() + 600000).toISOString(), ...state } });
 };`);
 
 const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
 const fresh = name => realpathSync(mkdtempSync(file(name + "-")));
-function run(args, { guest = fresh("guest"), ...script } = {}) {
+function run(args, { guest = fresh("guest"), stdio, ...script } = {}) {
   writeFileSync(file("calls"), "");
-  const { status, stdout, stderr } = spawnSync(process.execPath, ["--import", pathToFileURL(file("control.mjs")).href, cli, "devbox", ...args],
-    { encoding: "utf8", timeout: 60_000, env: { PATH: process.env.PATH, HOME: home, PYLOT_CLOUDFLARE_CONFIG: file("profile.json"),
+  const { status, signal, stdout, stderr } = spawnSync(process.execPath, ["--import", pathToFileURL(file("control.mjs")).href, cli, "devbox", ...args],
+    { encoding: "utf8", timeout: 60_000, stdio, env: { PATH: process.env.PATH, HOME: home, PYLOT_CLOUDFLARE_CONFIG: file("profile.json"),
       SCRIPT: JSON.stringify(script), CALLS: file("calls"), GUEST: guest } });
-  return { status, stdout, stderr, guest, calls: readFileSync(file("calls"), "utf8").split("\n").filter(Boolean) };
+  return { status, signal, stdout, stderr, guest, calls: readFileSync(file("calls"), "utf8").split("\n").filter(Boolean) };
 }
 const push = (source, dest, { flags = [], ...script } = {}) => run(["push", id, source, dest, ...flags], script);
 const sentNothing = ({ calls }) => assert.ok(!calls.includes("open"), calls.join());
@@ -367,6 +403,87 @@ test("a source over a limit or too long for the lease is refused before anything
   // The Worker counts the seconds. A clock that is wrong here changes nothing.
   const late = push(source, "copy", { states: [{ state: "ready", remainingSeconds: 600, expiresAt: "2020-01-01T00:00:00.000Z" }] });
   assert.deepEqual([late.status, late.stderr], [0, ""]);
+});
+
+// In a guest whose checkout is a repository of its own, as in a real box.
+function runInBox(source, argv, { flags = [], ...script } = {}) {
+  const guest = join(fresh("box"), "checkout");
+  mkdirSync(guest);
+  return run(["run", "web", source, ...flags, "--", ...argv], { guest, ...script });
+}
+
+test("run sends a project, runs a command there, passes on its output and exit code, and stops the box", () => {
+  const source = write(fresh("source"), { "a.txt": "a\n", ".gitignore": "secret\n", "secret": "s\n" });
+  git(source, "init", "-q");
+  const done = runInBox(source, ["sh", "-c", 'pwd; ls -A; echo "$1" >&2; exit 7', "x", "two words"], { flags: ["--label", "mine"] });
+  assert.deepEqual([done.status, done.stdout], [7, join(done.guest, "../project") + "\n.gitignore\na.txt\n"], done.stderr);
+  assert.match(done.stderr, /^Starting \S{36}\nSent 2 files, .*\nTurn \S+\ntwo words\n$/);
+  assert.deepEqual([done.calls[0], done.calls.at(-1)], ["up mine", "down"]);
+  assert.equal(runInBox(source, ["true"]).status, 0);
+  assert.equal(runInBox(source, ["no-such-command"]).status, 127);
+  const late = runInBox(source, ["sleep", "20"], { flags: ["--seconds", "1"] });
+  assert.deepEqual([late.status, late.calls.at(-1)], [124, "down"], late.stderr);
+});
+
+test("run stops its box after every kind of failure, and says so", () => {
+  const source = write(fresh("source"), { "a.txt": "a\n" });
+  for (const [script, status, words] of [
+    [{ signal: "SIGINT" }, 130, /\nerror: Interrupted\. Devbox ID: \S{36}\. It has now been stopped\.\n$/],
+    [{ signal: "SIGTERM" }, 143, /\nerror: Interrupted\. .* It has now been stopped\.\n$/],
+    [{ signal: "SIGHUP" }, 129, /\nStopping \S{36}\. If you interrupt again, .*\nerror: Interrupted\. .* It has now been stopped\.\n$/],
+    [{ signal: "SIGINT", drop: 1, after: 0, slow: 2500 }, 130, /\nerror: Interrupted\. .* It has now been stopped\.\n$/],
+    [{ interrupt: "part" }, 130, /\nerror: Interrupted\. .* It has now been stopped\.\n$/],
+    [{ fail: 1 }, 1, /\nerror: .*HTTP 500.* DEST was not changed\. .*It has now been stopped\.\n$/],
+    [{ states: [{ state: "failed", failure: "clone" }] }, 1, /\nerror: .*failed to boot \(stage: clone\).* It has now been stopped\.\n$/],
+  ]) {
+    const result = runInBox(source, ["sleep", "20"], script);
+    assert.deepEqual([result.status, result.stdout, result.calls.filter(call => call === "down").length], [status, "", 1], result.stderr);
+    assert.match(result.stderr, words);
+  }
+  // A command that worked keeps its exit code. The box that may still run is not hidden.
+  const left = runInBox(source, ["true"], { unstopped: true });
+  assert.equal(left.status, 0);
+  assert.match(left.stderr, /\nwarning: Stopping it was not confirmed\. Check it with: pylot-cloudflare devbox status \S{36}\n$/);
+  // A second signal ends the client at once. The first one said what that means.
+  const twice = runInBox(source, ["sleep", "20"], { signal: "SIGINT", again: true, slow: 5000 });
+  assert.deepEqual([twice.signal, twice.calls.at(-1)], ["SIGINT", "down"], twice.stderr);
+  assert.match(twice.stderr, /\nStopping \S{36}\. If you interrupt again, it may run until its lease ends\.\n$/);
+  // A terminal that closes sends SIGHUP more than once.
+  const closed = runInBox(source, ["sleep", "20"], { signal: "SIGHUP", again: true, slow: 2500 });
+  assert.deepEqual([closed.status, closed.calls.at(-1)], [129, "down"], closed.stderr);
+  assert.match(closed.stderr, /\nerror: Interrupted\. .* It has now been stopped\.\n$/);
+  // No slot became free, so there is no box to stop.
+  for (const [signal, status] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) {
+    const waiting = runInBox(source, ["true"], { full: true, signal });
+    assert.deepEqual([waiting.status, waiting.calls.includes("down")], [status, false], waiting.stderr);
+    assert.match(waiting.stderr, /No devbox was started\.\n$/);
+  }
+  // Nothing starts for a request that cannot work.
+  for (const args of [["run", "web", join(source, "a.txt"), "--", "true"], ["run", "web", join(source, "none"), "--", "true"], ["run", "web", fresh("empty"), "--", "true"],
+    ["run", "web", source], ["run", "web", source, "--"], ["run", "web", source, "--seconds", "0", "--", "true"], ["run", "web", source, "--label", "a b", "--", "true"]])
+    assert.deepEqual(refused(run(args), /^error: /).calls, [], args.join(" "));
+});
+
+test("run stops its box when its output cannot be written", { skip: !existsSync("/dev/full") && "needs /dev/full" }, () => {
+  const source = write(fresh("source"), { "a.txt": "a\n" }), full = openSync("/dev/full", "w");
+  const output = runInBox(source, ["sh", "-c", "echo a; sleep 20"], { stdio: ["ignore", full, "pipe"] });
+  assert.deepEqual([output.status, output.calls.at(-1)], [1, "down"], output.stderr);
+  assert.match(output.stderr, /\nerror: The output could not be written \(ENOSPC\)\. .* It has now been stopped\.\n$/);
+  // Without stderr the work goes on.
+  const errors = runInBox(source, ["sh", "-c", "echo a; exit 3"], { stdio: ["ignore", "pipe", full] });
+  assert.deepEqual([errors.status, errors.stdout, errors.calls.at(-1)], [3, "a\n", "down"]);
+  closeSync(full);
+});
+
+test("run survives a lost output stream and prints nothing twice", () => {
+  const source = write(fresh("source"), { "a.txt": "a\n" });
+  const result = runInBox(source, ["sh", "-c", "for i in 1 2 3 4 5 6; do echo $i; sleep 0.5; done; exit 3"], { drop: 1 });
+  assert.deepEqual([result.status, result.stdout], [3, "1\n2\n3\n4\n5\n6\n"], result.stderr);
+  assert.ok(result.calls.includes("dropped"), result.calls.join());
+  // It opens the stream again three times when that brings nothing new.
+  assert.equal(runInBox(source, ["true"], { drop: 3, after: 0 }).status, 0);
+  const lost = runInBox(source, ["true"], { drop: 4, after: 0 });
+  assert.deepEqual([lost.status, lost.calls.at(-1)], [1, "down"], lost.stderr);
 });
 
 test("push waits for a booting box and fails at once on a stopped one", () => {

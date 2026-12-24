@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { execRequest, failedBuild, parseBuildCommand, runBuildCommand, verifyReleases } from "./build-cli.mjs";
+import { checkLabel, execRequest, failedBuild, parseBuildCommand, runBuildCommand, verifyReleases } from "./build-cli.mjs";
 import { operatorAccess } from "./operators.mjs";
 import { CloudflareProvider, DEFAULT_WAIT_SECONDS, protectForward } from "./provider.mjs";
 import { pack, parsePush, push } from "./push.mjs";
@@ -33,6 +35,12 @@ const usage = `pylot-cloudflare devbox <command>
   up pony [--wait]           Start the pinned Pony app on Cloudflare
   up runtime-probe [--wait] Exercise a Pylot runtime with a test broker
   up claude-pony [--wait]   Start a private Claude devbox for public Pony
+  run RECIPE DIR [--seconds N] [--label TEXT] [--ref REF] [--commit] -- <argv...>
+                             Run one command on a local project, in a box of its
+                             own: up --wait, push DIR, run the command there,
+                             pass on its output and exit code, and stop the box,
+                             after a failure or Ctrl-C too. N limits the command:
+                             600 unless given, at most 3600
   ls [--all]                 List active devboxes, or stopped ones too
                              (also: list)
   usage --turns --account ALIAS --since ISO --until ISO --json
@@ -47,8 +55,8 @@ const usage = `pylot-cloudflare devbox <command>
                              not exist, but --replace updates one file there.
                              In a git repository, ignored files are left out.
                              --ref sends the files of a commit instead. --commit
-                             makes DEST a git repository with one commit. Limit: 100 MiB of
-                             files, 20 MiB compressed
+                             makes DEST a git repository with one commit. Limit:
+                             100 MiB of files, 20 MiB compressed
   forward <id> <port>        Forward Pony (8787), status (8080) or declared previewPort
   prompt <id> <text>         Run a guest model turn and wait for completion
   submit <id> <text>         Queue one guest turn and print its ID
@@ -152,8 +160,7 @@ const runtimeClient = async (...args) => (await runtimeClients(...args))();
 
 const remainingLease = seen => seen.remainingSeconds ?? Math.floor((Date.parse(seen.expiresAt) - Date.now()) / 1000);
 
-async function runPush(config, provider, box, args) {
-  const packed = pack(args);
+async function runPush(config, provider, box, args, { packed = pack(args), say = console.log } = {}) {
   const connect = await runtimeClients(config, provider, box.id, seen => {
     if (!(remainingLease(seen) >= packed.seconds)) {
       throw new Error("Nothing was sent: this push needs about " + packed.seconds + " seconds of lease and " + remainingLease(seen) + " remain");
@@ -162,8 +169,9 @@ async function runPush(config, provider, box, args) {
   });
   const begun = Date.now();
   const dest = await push(connect, packed, { ...args, lease: remainingLease(box) });
-  console.log("Sent " + packed.files + (packed.files === 1 ? " file, " : " files, ") + packed.bytes + " bytes in " +
+  say("Sent " + packed.files + (packed.files === 1 ? " file, " : " files, ") + packed.bytes + " bytes in " +
     ((Date.now() - begun) / 1000).toFixed(1) + " s to " + dest + (packed.from ? " from commit " + packed.from : ""));
+  return dest;
 }
 
 // The record of a command repeats its arguments, up to 1 MiB for one request of
@@ -205,21 +213,49 @@ async function runTurn(config, provider, box, command, args) {
   } else {
     [turnId] = args;
   }
-  // A reader such as `head` may close the pipe early. End then as other commands do, with SIGPIPE's
-  // code. Only here: elsewhere a changed exit code could make a caller repeat an `up` that worked.
-  process.stdout.on("error", error => {
-    if (error.code !== "EPIPE") throw error;
-    process.exit(141);
+  onLostOutput((code, reason) => {
+    if (reason) console.error("error: " + reason);
+    process.exit(code);
   });
-  process.stderr.on("error", error => { if (error.code !== "EPIPE") throw error; }); // stdout goes on.
+  await follow(client, box, turnId, AbortSignal.timeout(Math.max(1, Date.parse(box.expiresAt) - Date.now())));
+}
+
+// A reader such as `head` may close the pipe early. End then as other commands do, with SIGPIPE's
+// code. Only for a turn's output: elsewhere a changed exit code could make a caller repeat an `up`
+// that worked.
+function onLostOutput(end) {
+  process.stdout.on("error", error => error.code === "EPIPE" ? end(141) : end(1, "The output could not be written (" + error.code + ")"));
+  process.stderr.on("error", () => {}); // There is nowhere left to say it, and stdout goes on.
+}
+
+// Prints a turn's output until it ends and takes over its exit code. A stream
+// that is lost is opened again after the last event it brought.
+async function follow(client, box, turnId, signal) {
   console.error("Turn " + turnId);
-  const timeout = Math.max(1, Date.parse(box.expiresAt) - Date.now());
-  const signal = AbortSignal.timeout(timeout);
-  let wroteText = false;
-  for await (const frame of client.events(turnId, { signal })) {
+  const state = { wroteText: false };
+  for (let tries = 3; ;) {
+    const before = state.lastEventId;
+    let lost;
+    try {
+      if (await printTurn(client, turnId, signal, state)) return;
+    } catch (error) {
+      if (signal.aborted || !error.cause?.code) throw error;
+      lost = error;
+    }
+    if (state.lastEventId !== before) tries = 3;
+    if (tries-- <= 0) throw lost ?? new Error("Turn stream closed. Reattach using wait " + box.id + " " + turnId);
+    await sleep(1500, undefined, { signal }).catch(() => {}); // An abort ends the pause.
+    signal.throwIfAborted();
+  }
+}
+
+// Returns whether the turn ended. If not, the stream closed early.
+async function printTurn(client, turnId, signal, state) {
+  for await (const frame of client.events(turnId, { signal, lastEventId: state.lastEventId })) {
+    if (frame.kind === "event") state.lastEventId = frame.id ?? state.lastEventId;
     if (frame.kind === "event" && frame.event.type === "text") {
       process.stdout.write(frame.event.text);
-      wroteText = true;
+      state.wroteText = true;
     }
     if (frame.kind === "event" && frame.event.type === "tool_result" && frame.event.output) {
       // A command's output arrives in chunks and is passed on as it came.
@@ -230,18 +266,18 @@ async function runTurn(config, provider, box, command, args) {
     if (frame.kind === "event" && frame.event.type === "warning") console.error("warning: " + frame.event.message);
     if (frame.kind === "end") {
       const outcome = await client.turn(turnId);
-      if (outcome.kind !== "exec" && !wroteText && frame.end.result) console.log(frame.end.result);
-      else if (wroteText) process.stdout.write("\n");
+      if (outcome.kind !== "exec" && !state.wroteText && frame.end.result) console.log(frame.end.result);
+      else if (state.wroteText) process.stdout.write("\n");
       if (frame.end.error) console.error(frame.end.error);
-      process.exitCode = outcome.exec?.exitCode ?? (frame.end.status === "done" ? 0 : 1);
-      return;
+      process.exitCode = outcome.exec?.timedOut ? 124 : outcome.exec?.exitCode ?? (frame.end.status === "done" ? 0 : 1);
+      return true;
     }
   }
-  throw new Error("Turn stream closed. Reattach using wait " + box.id + " " + turnId);
+  return false;
 }
 
-// Appended to the reason `up` failed. A refused start left no box to stop.
-async function stopUnready(provider, id) {
+// Appended to the reason a command failed. A refused start left no box to stop.
+async function stopAfter(provider, id) {
   try {
     const box = await provider.get(id).catch(() => null); // An unreadable box still gets a stop.
     if (box === undefined || box?.state === "terminated") return "";
@@ -267,6 +303,64 @@ async function startInFreeSlot(provider, request, stopHint) {
   } finally {
     process.off("SIGINT", interrupt).off("SIGTERM", interrupt);
   }
+}
+
+function parseRun(args) {
+  const end = args.indexOf("--");
+  const { values: { seconds = "600", label, ref, commit }, positionals } = parseArgs({ args: args.slice(0, end < 0 ? undefined : end),
+    allowPositionals: true, options: { seconds: { type: "string" }, label: { type: "string" }, ref: { type: "string" }, commit: { type: "boolean" } } });
+  const [recipe, source] = positionals, argv = end < 0 ? [] : args.slice(end + 1);
+  if (positionals.length !== 2 || !/^[a-z][a-z0-9-]{0,47}$/.test(recipe) || !source || ref === "" || ref?.startsWith("-") || !argv.length) {
+    throw new Error("Use run RECIPE DIR [--seconds N] [--label TEXT] [--ref REF] [--commit] -- <argv...>");
+  }
+  if (!/^[1-9][0-9]{0,3}$/.test(seconds) || Number(seconds) > 3600) throw new Error("--seconds must be a whole number from 1 to 3600");
+  if (!statSync(source, { throwIfNoEntry: false })?.isDirectory()) throw new Error("DIR must be a directory: " + source);
+  checkLabel(label);
+  return { recipe, source, seconds: Number(seconds), label, ref, commit, argv };
+}
+
+// One command on a local project, in a box that is stopped after a failure or a signal too.
+async function runProject(config, provider, { recipe, label, seconds, argv, ...args }) {
+  const packed = pack(args); // Before a box starts, so that a bad DIR costs nothing.
+  const id = randomUUID();
+  // A signal, or a reader that closed the pipe, ends the work and then the box.
+  const stop = new AbortController();
+  const stopped = new Promise((resolve, reject) => stop.signal.addEventListener("abort", () => reject(stop.signal.reason), { once: true }));
+  stopped.catch(() => {});
+  let code;
+  const end = (exitCode, reason = "Interrupted") => { code ??= exitCode; stop.abort(new Error(reason)); };
+  onLostOutput(end);
+  const interrupt = exitCode => () => {
+    console.error("Stopping " + id + ". If you interrupt again, it may run until its lease ends.");
+    end(exitCode);
+  };
+  // A second signal ends the client at once, as usual. But a terminal that closes sends SIGHUP more than once.
+  process.on("SIGHUP", interrupt(129)).once("SIGINT", interrupt(130)).once("SIGTERM", interrupt(143));
+  const unlessStopped = work => Promise.race([work, stopped]);
+  console.error("Starting " + id);
+  let failure;
+  try {
+    // This one waits for the Worker's answer even after a signal: a stop sent
+    // before the start has arrived would find no box.
+    const { bootSeconds } = await provider.createInFreeSlot({ devboxId: id, recipe, label },
+      { say: line => console.error(line), signal: stop.signal });
+    let box = await unlessStopped(provider.waitUntilReady(id, { started: true, stopHint: false, seconds: bootSeconds }));
+    // Beside the checkout, so that git in the project does not find the checkout's repository.
+    const dest = await unlessStopped(runPush(config, provider, box, { ...args, dest: "../project" }, { packed, say: console.error }));
+    const client = await unlessStopped(runtimeClient(config, provider, id, seen => { box = seen; }));
+    const { turnId } = await unlessStopped(client.exec({ argv: ["sh", "-c", 'cd "$1" && shift && exec "$@"', "run", dest, ...argv],
+      timeoutSeconds: Math.max(1, Math.min(seconds, remainingLease(box))) }));
+    await unlessStopped(follow(client, box, turnId, stop.signal));
+  } catch (error) {
+    if (error.refused) throw Object.assign(error, { exitCode: code }); // Nothing started, so there is no box to stop.
+    failure = error;
+  }
+  const outcome = await stopAfter(provider, id);
+  if (stop.signal.aborted) failure ??= stop.signal.reason; // It may also come while the box stops.
+  if (failure && code !== 141) console.error("error: " + failure.message.replace(/\.?$/, "") + (failure.cause?.code ? " (" + failure.cause.code + ")." : ".") +
+    (failure.message.includes(id) ? "" : " Devbox ID: " + id + ".") + outcome);
+  else if (/not confirmed/.test(outcome)) console.error("warning:" + outcome);
+  if (failure) process.exit(code ?? 1); // The work that was given up may still hold connections.
 }
 
 async function main([group, command, ...args]) {
@@ -345,13 +439,14 @@ async function main([group, command, ...args]) {
   const all = command === "ls" && ["--all", "-a"].includes(args.at(-1));
   if (all) args.pop();
   const pushArgs = command === "push" ? parsePush(args) : undefined;
+  const runArgs = command === "run" ? parseRun(args) : undefined;
   const lengths = { ls: 0, recipes: 0, version: 0, status: 1, forward: 2, down: 1, "revoke-inference": 1, "inference-receipt": 1, wait: 2, cancel: 2, turns: 1 };
   const valid = ["prompt", "submit"].includes(command) ? args.length >= 2
     : command === "submit-once" ? args.length >= 3
     : command === "submit-exec" ? args.length >= 4 && args[2] === "--"
     : command === "exec" ? args.length >= 3 && args[1] === "--"
       : Object.hasOwn(lengths, command) && args.length === lengths[command];
-  if (!valid && !buildArgs && !pushArgs) {
+  if (!valid && !buildArgs && !pushArgs && !runArgs) {
     throw new Error("Unsupported command or arguments. Run pylot-cloudflare devbox --help");
   }
   const { config, provider } = await openProvider();
@@ -368,6 +463,7 @@ async function main([group, command, ...args]) {
     console.log("worker " + (await provider.version() ?? "unknown"));
     return;
   }
+  if (runArgs) return runProject(config, provider, runArgs);
   if (command === "up") {
     const { recipe, buildId, label, wait, downOnFailure } = buildArgs;
 
@@ -381,7 +477,7 @@ async function main([group, command, ...args]) {
     } catch (error) {
       if (error.full) error.message += " Add --wait to wait for a free slot.";
       if (error.refused) throw error; // Nothing started, so there is no box to check or stop.
-      const stopped = downOnFailure ? await stopUnready(provider, id) : "";
+      const stopped = downOnFailure ? await stopAfter(provider, id) : "";
       const message = error.message.includes(id) ? error.message : error.message.replace(/\.?$/, ".") + " Devbox ID: " + id + "." +
         (stopped ? "" : " If it started, it runs until its lease ends. Check it with: pylot-cloudflare devbox status " + id);
       throw new Error(message + stopped);
@@ -430,5 +526,5 @@ async function main([group, command, ...args]) {
 
 main(process.argv.slice(2)).catch((error) => {
   console.error("error: " + error.message);
-  process.exitCode = 1;
+  process.exitCode = error.exitCode ?? 1;
 });

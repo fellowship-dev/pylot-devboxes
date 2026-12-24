@@ -11,6 +11,11 @@ const commands = {
   up: { build: { type: "string" }, label: { type: "string" }, wait: { type: "boolean" }, "down-on-failure": { type: "boolean" } },
 };
 
+export function checkLabel(label) {
+  if (label === undefined || validAccount(label)) return;
+  throw new Error("Invalid --label. Use 1 to 160 letters, digits and _ . : @ + -, starting with a letter, digit or _");
+}
+
 export function parseBuildCommand(command, args) {
   if (!Object.hasOwn(commands, command)) return;
   const { values, positionals, tokens } = parseArgs({ args, options: commands[command], allowPositionals: true, tokens: true });
@@ -21,9 +26,7 @@ export function parseBuildCommand(command, args) {
       (values["down-on-failure"] && !values.wait)) {
     throw new Error("Invalid " + command + " arguments. Run pylot-cloudflare devbox --help");
   }
-  if (values.label !== undefined && !validAccount(values.label)) {
-    throw new Error("Invalid --label. Use 1 to 160 letters, digits and _ . : @ + -, starting with a letter, digit or _");
-  }
+  checkLabel(values.label);
   return { command, recipe: positionals[0], buildId: selection ? positionals[1] : values.build,
     refresh: values.refresh, check: values.check, wait: values.wait, label: values.label, downOnFailure: values["down-on-failure"] };
 }
