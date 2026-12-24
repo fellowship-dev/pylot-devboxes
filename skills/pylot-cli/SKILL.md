@@ -110,6 +110,9 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   `terminating` or `terminated` one. The limit, also for `up --wait`, is
   180 s and never past the lease; `PYLOT_CLOUDFLARE_WAIT_SECONDS` (0 to 3600)
   changes it, and 0 checks once.
+- **`version`** (after 2.12.0) prints the client's version and the Worker's.
+  `worker unknown` means a Worker at 2.12.0 or older. Upgrading the Worker is
+  the owner's step: [Upgrade a Worker](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/handbook/cloudflare.md#upgrade-a-worker).
 - **`status`** states: `booting`, `ready`, `failed` (with `failure`),
   `terminating` (lease over), `terminated`. Without `--json` it prints one
   line: id, recipe, state, lease end, seconds remaining and the label if the
