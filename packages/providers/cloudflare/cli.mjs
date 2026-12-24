@@ -4,11 +4,10 @@ import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { execRequest, failedBuild, parseBuildCommand, runBuildCommand, verifyReleases } from "./build-cli.mjs";
 import { operatorAccess } from "./operators.mjs";
-import { CloudflareProvider, protectForward } from "./provider.mjs";
+import { CloudflareProvider, DEFAULT_WAIT_SECONDS, protectForward } from "./provider.mjs";
 import { skillExport } from "./skills.mjs";
 
 const usage = `pylot-cloudflare devbox <command>
@@ -18,7 +17,9 @@ const usage = `pylot-cloudflare devbox <command>
   builds RECIPE              List the recipe's builds
   promote RECIPE BUILD       Select a verified candidate
   rollback RECIPE BUILD      Restore a previous verified release
-  up RECIPE [--build BUILD] [--wait]  Launch the default or a verified build
+  up RECIPE [--build BUILD] [--wait [--down-on-failure]]
+                             Launch the default or a verified build. The last
+                             flag stops the box if it does not become ready
   up pony [--wait]           Start the pinned Pony app on Cloudflare
   up runtime-probe [--wait] Exercise a Pylot runtime with a test broker
   up claude-pony [--wait]   Start a private Claude devbox for public Pony
@@ -40,7 +41,18 @@ const usage = `pylot-cloudflare devbox <command>
   inference-receipt <full-id>  Read grant state and reserved requests and output tokens
   revoke-inference <id>      Revoke a scoped model grant without stopping the box
   down <id>                  Stop this exact devbox and verify shutdown
-IDs may be full UUIDs or unique prefixes. Use --json with ls or status.`;
+IDs may be full UUIDs or unique prefixes. Use --json with ls or status.
+up --wait, forward and the commands that reach the runtime wait while a box
+boots: ${DEFAULT_WAIT_SECONDS} seconds unless PYLOT_CLOUDFLARE_WAIT_SECONDS is set (0 to 3600, 0 checks
+once), and never past the lease. They fail at once in any other state.`;
+
+function waitLimit(value = process.env.PYLOT_CLOUDFLARE_WAIT_SECONDS) {
+  if (!value) return undefined;
+  if (!/^(0|[1-9][0-9]{0,3})$/.test(value) || Number(value) > 3600) {
+    throw new Error("PYLOT_CLOUDFLARE_WAIT_SECONDS must be a whole number of seconds from 0 to 3600");
+  }
+  return Number(value);
+}
 
 async function openProvider(operator = false) {
   const configPath = process.env.PYLOT_CLOUDFLARE_CONFIG ??
@@ -52,7 +64,7 @@ async function openProvider(operator = false) {
   }
   const access = operatorAccess(JSON.parse(await readFile(config.bindingsFile, "utf8")));
   const bakeAccess = operator ? process.env.PYLOT_CLOUDFLARE_BAKE_ACCESS : undefined;
-  return { config, provider: new CloudflareProvider({ origin: config.origin, access, bakeAccess }) };
+  return { config, provider: new CloudflareProvider({ origin: config.origin, access, bakeAccess, waitSeconds: waitLimit() }) };
 }
 
 async function resolve(provider, input) {
@@ -85,22 +97,27 @@ async function forward(config, provider, box, port) {
 
 async function runTurn(config, provider, box, command, args) {
   const prompt = ["prompt", "submit", "submit-once"].includes(command);
-  if (prompt && !["claude", "codex"].includes(box.profile)) {
-    throw new Error("Model turns require a Claude or Codex runtime with configured model access");
-  }
+  // Refuse what this box can never run before waiting for it to boot. A box
+  // whose start is not recorded yet has no profile.
+  const check = seen => {
+    if (prompt && (seen.profile || seen.state === "ready") && !["claude", "codex"].includes(seen.profile)) {
+      throw new Error("Model turns require a Claude or Codex runtime with configured model access");
+    }
+    if (command !== "submit-exec") return;
+    const remaining = seen.remainingSeconds ?? Math.floor((Date.parse(seen.expiresAt) - Date.now()) / 1000);
+    if (!/^[1-9][0-9]{0,3}$/.test(args[0]) || !(Number(args[0]) <= Math.min(3600, remaining))) {
+      throw new Error("Choose a whole number of seconds within the remaining lease (maximum 3600)");
+    }
+  };
   if (command === "submit-once") {
+    await provider.waitUntilReady(box.id, { check });
     return console.log(await provider.submit(box.id, args[0], args.slice(1).join(" ")));
   }
   const entry = pathToFileURL(join(config.pylotCliDir, "dist", "runtime-client.js")).href;
   const { httpRuntimeClient } = await import(entry);
-  const client = httpRuntimeClient(await provider.runtimeEndpoint(box.id));
+  const client = httpRuntimeClient(await provider.runtimeEndpoint(box.id, seen => { check(seen); box = seen; }));
   if (command === "submit-exec") {
-    const timeoutSeconds = Number(args[0]);
-    const remaining = box.remainingSeconds ?? Math.floor((Date.parse(box.expiresAt) - Date.now()) / 1000);
-    if (!/^[1-9][0-9]{0,3}$/.test(args[0]) || !(timeoutSeconds <= Math.min(3600, remaining))) {
-      throw new Error("Choose a whole number of seconds within the remaining lease (maximum 3600)");
-    }
-    return console.log((await client.exec({ argv: args.slice(2), timeoutSeconds })).turnId);
+    return console.log((await client.exec({ argv: args.slice(2), timeoutSeconds: Number(args[0]) })).turnId);
   }
   if (command === "cancel") return console.log(JSON.stringify(await client.abort(args[0])));
   if (command === "turns") return console.log(JSON.stringify(await client.turns()));
@@ -135,6 +152,18 @@ async function runTurn(config, provider, box, command, args) {
     }
   }
   throw new Error("Turn stream closed. Reattach using wait " + box.id + " " + turnId);
+}
+
+// Appended to the reason `up` failed. A refused start left no box to stop.
+async function stopUnready(provider, id) {
+  try {
+    const box = await provider.get(id).catch(() => null); // An unreadable box still gets a stop.
+    if (box === undefined || box?.state === "terminated") return "";
+    await provider.terminate(id);
+    return " It has now been stopped.";
+  } catch {
+    return " Stopping it was not confirmed. Check it with: pylot-cloudflare devbox status " + id;
+  }
 }
 
 async function main([group, command, ...args]) {
@@ -227,20 +256,17 @@ async function main([group, command, ...args]) {
     return;
   }
   if (command === "up") {
-    const { recipe, buildId, wait } = buildArgs;
+    const { recipe, buildId, wait, downOnFailure } = buildArgs;
 
     const id = randomUUID();
     console.error("Starting " + id);
-    await provider.create({ devboxId: id, recipe, buildId });
-    if (wait) {
-      const deadline = Date.now() + 180_000;
-      while (Date.now() < deadline) {
-        const box = await provider.get(id);
-        if (box?.state === "ready") break;
-        if (box?.state !== "booting") throw new Error("The devbox stopped before its service responded" + (box?.failure ? " (" + box.failure + ")" : ""));
-        await sleep(1500);
-      }
-      if ((await provider.get(id))?.state !== "ready") throw new Error("The service is still starting. Check status for " + id);
+    try {
+      await provider.create({ devboxId: id, recipe, buildId });
+      if (wait) await provider.waitUntilReady(id, { started: true, stopHint: !downOnFailure });
+    } catch (error) {
+      const message = error.message.includes(id) ? error.message : error.message.replace(/\.?$/, ".") +
+        " Devbox ID: " + id + ". If it started, it runs until its lease ends. Check it with: pylot-cloudflare devbox status " + id + ".";
+      throw new Error(message + (downOnFailure ? await stopUnready(provider, id) : ""));
     }
     console.log(id);
     return;
@@ -264,6 +290,7 @@ async function main([group, command, ...args]) {
     console.log(boxes[0].id + " terminated");
     return;
   }
+  if (boxes[0].state === "booting") console.error("Waiting for " + boxes[0].id + " to finish booting");
   if (["prompt", "submit", "submit-once", "submit-exec", "turns", "exec", "wait", "cancel"].includes(command)) {
     await runTurn(config, provider, boxes[0], command, args.slice(1));
     return;

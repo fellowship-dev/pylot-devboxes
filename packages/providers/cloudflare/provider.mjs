@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { validAccount, validTurnId, validWindow } from "./usage.mjs";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -38,14 +39,42 @@ export const CAPABILITIES = Object.freeze({
   maxLifetimeSeconds: 12 * 60,
 });
 
+// How long a command waits for a booting devbox unless the caller sets a limit.
+export const DEFAULT_WAIT_SECONDS = 180;
+const POLL_MS = 1500;
+
+// Says which devbox is not ready, in which state, why, and whether it still
+// runs. `booting` means the caller knows the box was never ready before this.
+function notReady(id, box, { booting, waited, stopHint }) {
+  if (!box) return "No Cloudflare devbox matches " + id;
+  const name = "The Cloudflare devbox " + id;
+  // The guest reports both labels, so print them only in the expected form.
+  const label = (kind, value) => /^[a-z][a-z-]{0,31}$/.test(value ?? "") ? " (" + kind + ": " + value + ")" : "";
+  const stage = label("stage", box.failure);
+  if (box.state === "terminating") return name + " is terminating: its lease has ended.";
+  if (box.state === "terminated") {
+    const during = !box.readyAt && (booting || stage);
+    const cause = box.endReason === "container_exited" && during ? ": its container exited during boot" + stage
+      : box.endReason ? " (" + box.endReason + ")" : during ? ": it stopped during boot" : "";
+    return name + " is terminated" + cause + ". It is no longer running.";
+  }
+  const problem = box.state === "failed" ? " failed to boot" + stage
+    : box.state === "booting" ? " is not ready: still booting " + waited + label("runtime phase", box.runtimePhase)
+    : " is not ready: " + box.state;
+  return name + problem + ". It is still running until its lease ends at " + box.expiresAt + "." +
+    (stopHint ? " Stop it with: pylot-cloudflare devbox down " + id : "");
+}
+
 export class CloudflareProvider {
   name = "cloudflare";
   capabilities = CAPABILITIES;
   #origin;
   #access;
   #bakeAccess;
+  #waitSeconds;
+  #pause;
 
-  constructor({ origin, access, bakeAccess }) {
+  constructor({ origin, access, bakeAccess, waitSeconds = DEFAULT_WAIT_SECONDS, pause = sleep }) {
     const url = new URL(origin);
     if (url.protocol !== "https:" || url.port || url.pathname !== "/" ||
         url.search || url.hash || url.username || url.password ||
@@ -56,6 +85,8 @@ export class CloudflareProvider {
     this.#origin = url.origin;
     this.#access = access;
     this.#bakeAccess = bakeAccess;
+    this.#waitSeconds = waitSeconds;
+    this.#pause = pause;
   }
 
   async #control(route, payload, { allowMissing = false, operator = false } = {}) {
@@ -183,6 +214,40 @@ export class CloudflareProvider {
     return result?.devbox;
   }
 
+  // Waits only while the devbox boots, up to the limit and never past its
+  // lease. Every other state fails at once. `check` can refuse a box early.
+  // One dropped status read must not end a long wait; three in a row do.
+  async waitUntilReady(id, { started = false, stopHint = true, check } = {}) {
+    const begun = Date.now();
+    let booting = started;
+    let lost = 0;
+    for (;;) {
+      let box;
+      try {
+        box = await this.get(id);
+        lost = 0;
+      } catch (error) {
+        if (++lost < 3 && Date.now() - begun < this.#waitSeconds * 1000) {
+          await this.#pause(POLL_MS);
+          continue;
+        }
+        throw new Error(error.message.replace(/\.?$/, ".") + " The Cloudflare devbox " + id +
+          " may still be running until its lease ends." + (stopHint ? " Stop it with: pylot-cloudflare devbox down " + id : ""));
+      }
+      if (["booting", "ready"].includes(box?.state)) check?.(box);
+      if (box?.state === "ready") return box;
+      const now = Date.now();
+      const lease = box?.remainingSeconds == null ? Date.parse(box?.expiresAt) - now : box.remainingSeconds * 1000;
+      const left = box?.state === "booting" ? Math.min(begun + this.#waitSeconds * 1000 - now, lease) : 0;
+      if (!(left > 0)) {
+        const waited = lease > 0 ? "after " + Math.round((now - begun) / 1000) + " seconds" : "at the end of its lease";
+        throw new Error(notReady(id, box, { booting, waited, stopHint }));
+      }
+      booting = true;
+      await this.#pause(Math.min(POLL_MS, left));
+    }
+  }
+
   async submit(id, requestId, prompt) {
     if (!uuidPattern.test(requestId) || !prompt.trim()) throw new Error("Expected a UUIDv4 request ID followed by a prompt");
     const result = await this.#control("submit", { id, requestId, prompt }, { allowMissing: true });
@@ -226,15 +291,20 @@ export class CloudflareProvider {
     return this.#endpoint(id, port, true);
   }
 
-  runtimeEndpoint(id) {
-    return this.#endpoint(id, 8080, false);
+  runtimeEndpoint(id, check) {
+    return this.#endpoint(id, 8080, false, check);
   }
 
-  async #endpoint(id, port, preview) {
-    const box = await this.get(id);
-    if (box?.state !== "ready") throw new Error("The specified Cloudflare devbox is not ready");
-    const app = preview && Number.isInteger(port) && port !== 8080 && port === box.previewPort;
-    if (!app && port !== box.port) throw new Error(box.recipe + " does not expose port " + port);
+  async #endpoint(id, port, preview, check) {
+    const isApp = box => preview && Number.isInteger(port) && port !== 8080 && port === box.previewPort;
+    // A box whose start is not recorded yet has no port to compare.
+    const box = await this.waitUntilReady(id, { check: seen => {
+      if ((seen.port || seen.state === "ready") && !isApp(seen) && port !== seen.port) {
+        throw new Error(seen.recipe + " does not expose port " + port);
+      }
+      check?.(seen);
+    } });
+    const app = isApp(box);
     return {
       baseUrl: this.#origin,
       headers: {

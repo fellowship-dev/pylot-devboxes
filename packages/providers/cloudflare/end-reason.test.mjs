@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+import { text } from "node:stream/consumers";
 import { registerHooks } from "node:module";
 import { CloudflareProvider } from "./provider.mjs";
 
@@ -9,7 +16,7 @@ const hooks = registerHooks({
     return { shortCircuit: true, url: "data:text/javascript,export class DurableObject {}" };
   },
 });
-const { default: worker, DevboxRegistry, PonyDevbox } = await import("./worker.mjs").finally(() => hooks.deregister());
+const { default: worker, DevboxRegistry, PonyDevbox, runtimeBoot } = await import("./worker.mjs").finally(() => hooks.deregister());
 
 const access = "a".repeat(64), origin = "https://worker.example";
 const LEASE = 720000;
@@ -35,7 +42,7 @@ function fixture(t) {
         running: false, phase: "starting",
         start() { if (this.broken) throw new Error("no capacity"); this.running = true; },
         destroy() { this.running = false; }, setInactivityTimeout() {},
-        getTcpPort() { return { fetch: async () => Response.json({ phase: this.phase, app: "verified", devboxId: id }) }; },
+        getTcpPort() { return { fetch: async () => Response.json({ phase: this.phase, failure: this.failure, app: "verified", devboxId: id }) }; },
       } };
       objects.set(id, box);
     }
@@ -229,4 +236,147 @@ test("the client reads the end of a stopped box from status and from ls --all", 
   const [listed] = await provider.list({ all: true });
   assert.deepEqual([listed.id, listed.readyAt, listed.stoppedAt, listed.endReason], [id, readyAt, stoppedAt, "operator_stop"]);
   assert.deepEqual(await provider.list(), []);
+});
+
+// A client whose wait moves the shared clock. `at` runs before each poll.
+function waiting(t, at = () => {}, options = {}) {
+  const box = fixture(t);
+  t.mock.method(globalThis, "fetch", box.send);
+  const begun = Date.now();
+  const provider = new CloudflareProvider({ origin, access, ...options,
+    pause: async ms => { box.tick(ms); await at((Date.now() - begun) / 1000, box); } });
+  return { ...box, provider, elapsed: () => (Date.now() - begun) / 1000 };
+}
+
+test("a command sent to a booting box proceeds once it is ready", async t => {
+  let id;
+  const { up, provider, elapsed } = waiting(t, (seconds, { container }) => { if (seconds >= 47) container(id).phase = "ready"; });
+  id = await up();
+  const endpoint = await provider.runtimeEndpoint(id);
+  assert.equal(endpoint.headers["x-devbox-id"], id);
+  assert.ok(elapsed() >= 47 && elapsed() < 50, String(elapsed()));
+  // What the box can never serve is refused without waiting for it.
+  id = await up();
+  await assert.rejects(provider.endpointForPort(id, 4000), /does not expose port 4000/);
+  assert.ok(elapsed() < 50);
+});
+
+test("the wait stops at its limit, and at the lease when that ends first", async t => {
+  const slow = waiting(t);
+  const id = await slow.up();
+  await assert.rejects(slow.provider.runtimeEndpoint(id), error => {
+    assert.match(error.message, /is not ready: still booting after 180 seconds \(runtime phase: starting\)/);
+    assert.ok(error.message.includes("still running until its lease ends at 2026-01-01T00:12:00.000Z"));
+    assert.ok(error.message.endsWith("devbox down " + id));
+    return true;
+  });
+  assert.equal(slow.elapsed(), 180);
+
+  t.mock.timers.reset();
+  t.mock.restoreAll();
+  const long = waiting(t, undefined, { waitSeconds: 3600 });
+  const leased = await long.up();
+  await assert.rejects(long.provider.runtimeEndpoint(leased), error =>
+    error.message.includes(leased) && /still booting at the end of its lease/.test(error.message));
+  assert.ok(long.elapsed() > LEASE / 1000 - 2 && long.elapsed() <= LEASE / 1000, String(long.elapsed()));
+
+  t.mock.timers.reset();
+  t.mock.restoreAll();
+  const once = waiting(t, undefined, { waitSeconds: 0 });
+  await assert.rejects(once.provider.runtimeEndpoint(await once.up()), /still booting after 0 seconds/);
+  assert.equal(once.elapsed(), 0);
+});
+
+test("a failed, stopped or unknown box fails at once with its state and ID", async t => {
+  const { up, down, container, provider, elapsed, status, tick } = waiting(t);
+  const refused = async (id, ...parts) => {
+    const before = elapsed();
+    await assert.rejects(provider.runtimeEndpoint(id), error => {
+      for (const part of [id, ...parts]) assert.ok(error.message.includes(part), error.message);
+      return true;
+    });
+    assert.equal(elapsed(), before);
+  };
+  const failed = await up();
+  Object.assign(container(failed), { phase: "failed", failure: { stage: "clone" } });
+  await refused(failed, "failed to boot (stage: clone)", "still running", "devbox down " + failed);
+  await down(failed);
+  await refused(failed, "terminated (operator_stop)", "no longer running");
+
+  // It was ready, so a later exit is not blamed on the boot.
+  const exited = await up();
+  container(exited).phase = "ready";
+  assert.equal((await status(exited)).state, "ready");
+  container(exited).running = false;
+  await refused(exited, "terminated (container_exited)");
+  await refused(crypto.randomUUID(), "No Cloudflare devbox matches");
+
+  const expired = await up();
+  tick(LEASE);
+  await refused(expired, "terminating");
+});
+
+test("a container that exits during boot is reported with the stage its boot script named", async t => {
+  let id, report;
+  const { up, provider, container, send, ls, box, status } = waiting(t, async seconds => {
+    if (seconds !== 3) return;
+    await report("root-setup");
+    container(id).running = false;
+  });
+  const post = async (stage, token) => {
+    const broker = (await box(id).ctx.storage.get("record")).access.broker;
+    return (await send(origin + "/__broker/" + id + "/v1/boot-exit", { method: "POST",
+      headers: { authorization: "Bearer " + (token ?? broker) }, body: JSON.stringify({ stage }) })).status;
+  };
+  report = async stage => {
+    assert.equal(await post(stage, "wrong"), 404);
+    assert.equal(await post("anything else"), 400);
+    assert.equal(await post(stage), 200);
+  };
+  id = await up();
+  await assert.rejects(provider.waitUntilReady(id), error => {
+    assert.equal(error.message, "The Cloudflare devbox " + id +
+      " is terminated: its container exited during boot (stage: root-setup). It is no longer running.");
+    return true;
+  });
+  const [listed] = await ls();
+  assert.deepEqual([listed.endReason, listed.failure], ["container_exited", "root-setup"]);
+
+  // The stage explains a boot. It is not kept for a box that had been ready.
+  report = async () => {};
+  id = await up();
+  assert.equal(await post("root-setup"), 200);
+  container(id).phase = "ready";
+  await status(id);
+  container(id).running = false;
+  const ended = await status(id);
+  assert.deepEqual([ended.endReason, "failure" in ended], ["container_exited", false]);
+});
+
+test("the boot script reports the stage it exited in and keeps its exit code", async t => {
+  const reports = [];
+  const server = createServer(async (req, res) => {
+    reports.push([req.method, req.url, req.headers.authorization, JSON.parse(await text(req)).stage]);
+    res.end("{}");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const env = { DEVBOX_BOOT_PAYLOAD: JSON.stringify({
+    brokerUrl: "http://127.0.0.1:" + server.address().port + "/box", sessionToken: "session" }) };
+  // Commands that would change the machine are stubs. One of them can fail.
+  const boot = async (failing, rootSetup) => {
+    const bin = mkdtempSync(join(tmpdir(), "pylot-boot-"));
+    for (const name of ["useradd", "id", "apt-get", "mkdir", "npm"]) {
+      writeFileSync(join(bin, name), "#!/bin/sh\nexit " + (name === failing ? 9 : name === "id" ? 1 : 0) + "\n", { mode: 0o700 });
+    }
+    const child = spawn("/bin/sh", ["-c", runtimeBoot(undefined, rootSetup)], { stdio: "ignore",
+      env: { ...env, PATH: [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter) } });
+    return (await once(child, "exit"))[0];
+  };
+  assert.equal(await boot("useradd"), 9);
+  assert.equal(await boot(undefined, "exit 1"), 1);
+  assert.equal(await boot("npm", "true"), 9);
+  assert.deepEqual(reports, ["system-packages", "root-setup", "runtime-install"]
+    .map(stage => ["POST", "/box/v1/boot-exit", "Bearer session", stage]));
 });
