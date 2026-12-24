@@ -336,7 +336,7 @@ grep '"origin"' "$HOME/.config/pylot-cloudflare/profile.json"
    ```
 
    Every recipe should still be there. A newer Worker can add fields to them.
-   `version` is new after 2.12.0. It prints the client's version and the
+   `version` is new in 2.13.0. It prints the client's version and the
    Worker's, and `worker unknown` for a Worker at 2.12.0 or older.
 5. To go back, name the version from step 1.
 
@@ -457,7 +457,7 @@ the flag is read only as the first word; later it is prompt text.
 `pylot-cloudflare --version` prints the version of the package the client was
 installed from. A package built with `npm run pack:cli` carries the last
 release's number even when its code is newer. Only a client installed directly
-from a source checkout says there is none. After 2.12.0,
+from a source checkout says there is none. Since 2.13.0,
 `pylot devbox --provider cloudflare version` also asks the Worker for its
 version. See [Upgrade a Worker](#upgrade-a-worker).
 `list` is the same as `ls`.
