@@ -155,8 +155,12 @@ Use Node.js 22 or newer, npm and Wrangler 4.172.1 or newer for this setup.
    The installer generates one operator token and writes it to an owner-only
    file. The public Worker URL answers only requests with that token or an
    expiring devbox session token. The installer uses an opt-in selector and
-   delegates ordinary commands to your existing Pylot executable. Use
-   `PYLOT_UPSTREAM` if your original Pylot isn't discoverable on PATH. If
+   delegates ordinary commands to a `pylot-cli` executable. It uses the
+   package the installer came in, then the one linked by an earlier install,
+   then `PATH`; `PYLOT_UPSTREAM` overrides all three. It prints the version
+   and directory it chose, and updates `pylotCliDir` in an existing profile.
+   The 2.11.0 installer prefers the earlier link and leaves `pylotCliDir`
+   alone, so upgrading with it into another directory can keep the old CLI. If
    your shell cached the previous executable, stay in this shell and run
    `hash -r` in Bash or `rehash` in zsh.
 
@@ -166,10 +170,8 @@ Use Node.js 22 or newer, npm and Wrangler 4.172.1 or newer for this setup.
    after `devbox`, and anywhere else the command goes to your existing Pylot
    and fails there. Rerunning `node install.mjs` replaces an older selector.
 
-   **A second operator machine** gets its own token instead of a copy. The
-   `--operator` option is newer than the 0.4.0 archive: install from
-   `packages/providers/cloudflare` in a checkout of `main` until the next
-   preview release. On that machine, sign Wrangler in to the Worker's account,
+   **A second operator machine** gets its own token instead of a copy.
+   On that machine, install the CLI as in step 1, sign Wrangler in to the Worker's account,
    install with a host name, then import that one binding from the same
    machine so the token never leaves it:
 
