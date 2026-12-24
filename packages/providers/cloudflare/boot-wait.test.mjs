@@ -21,7 +21,9 @@ const send = value => { writeFileSync(process.env.SENT, JSON.stringify(value)); 
 export const httpRuntimeClient = () => ({
   exec: async ({ argv }) => send(argv), prompt: async ({ prompt }) => send(prompt), turns: async () => [{ turnId: "one" }],
   turn: async () => ({ kind: "exec", exec: { exitCode: 0 } }),
-  async *events() { yield { kind: "end", end: { status: "done" } }; } });`);
+  async *events() {
+    for (const event of JSON.parse(process.env.EVENTS ?? "[]")) yield { kind: "event", event };
+    yield { kind: "end", end: { status: "done" } }; } });`);
 writeFileSync(file("package.json"), '{"type":"module"}');
 writeFileSync(file("control.mjs"), `
 import { appendFileSync, writeFileSync } from "node:fs";
@@ -314,4 +316,36 @@ test("turns on a stopped box says so and names the usage export", () => {
   }
   const running = run({ states: [ready] }, ["turns", id]);
   assert.deepEqual([running.status, running.stdout], [0, '[{"turnId":"one"}]\n'], running.stderr);
+});
+
+test("a command's output is passed on unchanged, and its stderr stays apart", () => {
+  const events = [["stdout", "one\ntw"], ["stderr", "bad"], ["stdout", "o\n \n\n"], ["stderr", " news\n"], ["stdout", "end"]]
+    .map(([name, output]) => ({ type: "tool_result", id: "one", name, output }));
+  events.push({ type: "warning", message: "exec output truncated" });
+  for (const args of [["exec", id, "--", "true"], ["wait", id, "one"]]) {
+    const result = run({ states: [ready] }, args, { EVENTS: JSON.stringify(events) });
+    assert.deepEqual([result.status, result.stdout], [0, "one\ntwo\n \n\nend"], result.stderr);
+    assert.equal(result.stderr, "Turn one\nbad news\nwarning: exec output truncated\n");
+  }
+  // The result of an agent's tool still ends its own line.
+  const tool = [{ type: "tool_result", id: "two", name: "Bash", output: "listed\n\n" }];
+  assert.equal(run({ states: [ready] }, ["prompt", id, "go"], { EVENTS: JSON.stringify(tool) }).stdout, "listed\n");
+});
+
+test("a reader that closes a pipe early ends exec quietly, and only exec", () => {
+  // More than a pipe holds, so a later write always finds the reader gone.
+  const lines = name => Array.from({ length: 90 }, () => ({ type: "tool_result", id: "one", name, output: "x".repeat(999) + "\n" }));
+  const piped = (script, events, args) => spawnSync("bash", ["-c", script, process.execPath,
+    "--import", pathToFileURL(file("control.mjs")).href, cli, "devbox", ...args], { encoding: "utf8", env: {
+    PATH: process.env.PATH, HOME: home, PYLOT_CLOUDFLARE_CONFIG: file("profile.json"),
+    SCRIPT: JSON.stringify({ states: [ready] }), CALLS: file("calls"), SENT: file("sent"), EVENTS: JSON.stringify(events) } });
+  const exec = ["exec", id, "--", "true"];
+  const out = piped('"$0" "$@" | head -c 1; echo " ${PIPESTATUS[0]}"', lines("stdout"), exec);
+  assert.deepEqual([out.stdout, out.stderr], ["x 141\n", "Turn one\n"]);
+  // Losing the reader of stderr does not cost the command's stdout.
+  const kept = piped('"$0" "$@" 2> >(head -c 1 >/dev/null)', [...lines("stderr"), { type: "tool_result", id: "one", name: "stdout", output: "kept" }], exec);
+  assert.deepEqual([kept.status, kept.stdout], [0, "kept"]);
+  // `up` did its work, so its exit code must not suggest otherwise.
+  const up = piped('"$0" "$@" | true; echo "${PIPESTATUS[0]}"', [], ["up", "web"]);
+  assert.equal(up.stdout, "0\n", up.stderr);
 });

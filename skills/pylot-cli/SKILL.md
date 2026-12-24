@@ -133,6 +133,9 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
 - **`exec ID -- argv`**: the `--` is required and there are no options
   (no `--cwd`, `--json`, `--timeout`). It exits with the command's exit code,
   or 1 when the command timed out or could not run.
+  On a client newer than 2.12.0 the command's stdout and stderr stay apart
+  and unchanged. Output past 1 MiB is dropped with a `warning:` on stderr,
+  and the exit code does not change.
 - **`prompt ID text` and `submit ID text`** need a recipe whose profile is
   `claude` or `codex`. Everything after the id is the prompt: a flag written
   there (`--wait`, `--model`, `--out`) is sent to the model as text. `prompt`
@@ -161,8 +164,9 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   the id, and `ls --all` shows it among recent stops. Stop only ids you
   started and recorded.
 - **Exit codes** are 0, or 1 with `error: <reason>` on stderr, plus the
-  command's own code from `exec` and `wait`. The AWS exit-code list below
-  does not apply.
+  command's own code from `exec` and `wait`. On a client newer than 2.12.0,
+  `exec`, `wait` and `prompt` exit 141 when the reader of their output, such as
+  `head`, closes the pipe first. The AWS exit-code list below does not apply.
 - **Not in this command set:** `prompt --wait`, `--out`, `turn`, `logs`,
   `abort` (use `cancel`), `recipe ls`, `recipe validate` and `recipe sync`
   (`recipes` only lists; recipes change in the Worker's configuration), `suspend`, `resume`, `persist`, `rerun`, `watch`, `shell`,
