@@ -42,6 +42,10 @@ export const CAPABILITIES = Object.freeze({
 // How long a command waits for a booting devbox unless the caller sets a limit.
 export const DEFAULT_WAIT_SECONDS = 180;
 const POLL_MS = 1500;
+// A slot is asked for less often than a boot. Whoever wins one late still gets this long to boot.
+const SLOT_POLL_MS = 5000, SLOT_NOTICE_MS = 60_000, LATE_BOOT_SECONDS = 60;
+// The Worker's exact words when every slot is taken. It has written nothing then.
+const LIMIT = "The configured concurrent devbox limit has been reached";
 
 // Sends a request that is safe to repeat up to `tries` times while the
 // connection fails, and for a read also while the answer is a 5xx. The last 5xx
@@ -156,7 +160,11 @@ export class CloudflareProvider {
       throw Object.assign(new Error("The Worker did not accept this operator token, or the origin is wrong. Check the origin in the profile, and that the token in " +
         (this.#bindingsFile ?? "the bindings file") + " is bound on the Worker."), { refused: true });
     }
-    if (response.status === 409) throw new Error((await response.json().catch(() => ({}))).error ?? "Cloudflare rejected the start. Inspect the devbox with ls --all.");
+    if (response.status === 409) {
+      const { error } = await response.json().catch(() => ({}));
+      if (route === "up" && error === LIMIT) throw Object.assign(new Error(LIMIT + ". No devbox was started."), { refused: true, full: true });
+      throw new Error(error ?? "Cloudflare rejected the start. Inspect the devbox with ls --all.");
+    }
     if (response.status === 412) {
       const { error } = (await response.json().catch(() => null)) ?? {};
       if (error === "CLAUDE_DEVBOX_OAUTH is required")
@@ -202,6 +210,42 @@ export class CloudflareProvider {
       throw new Error("Cloudflare did not confirm the requested devbox start");
     }
     return response;
+  }
+
+  // Repeats a start while every slot is taken, up to the wait limit. The ID
+  // stays the same: the Worker looks for it before it counts slots, so a start
+  // whose answer was lost is found again. Any other refusal ends it at once.
+  // `bootSeconds` is what is left for the boot.
+  async createInFreeSlot(request, { say, signal }) {
+    const begun = Date.now(), limit = this.#waitSeconds;
+    for (let told; ;) {
+      try {
+        const box = await this.create(request);
+        const left = limit - (told === undefined ? 0 : (Date.now() - begun) / 1000);
+        return { box, bootSeconds: Math.max(left, Math.min(limit, LATE_BOOT_SECONDS)) };
+      } catch (error) {
+        if (!error.full) throw error;
+      }
+      const waited = Math.round((Date.now() - begun) / 1000);
+      if (waited >= limit) {
+        throw Object.assign(new Error("No devbox slot became free in " + limit + " seconds. No devbox was started, so there is nothing to stop."), { refused: true });
+      }
+      if (told === undefined) {
+        told = Date.now();
+        say("Every devbox slot is taken. Waiting up to " + limit + " seconds for a free one.");
+        const boxes = await this.list().catch(() => []);
+        const next = Math.min(...boxes.map(box => box.remainingSeconds).filter(seconds => seconds > 0));
+        if (Number.isFinite(next)) say("The next lease ends in " + next + " seconds.");
+      } else if (Date.now() - told >= SLOT_NOTICE_MS) {
+        told = Date.now();
+        say("Still waiting for a free devbox slot after " + waited + " of " + limit + " seconds.");
+      }
+      const left = begun + limit * 1000 - Date.now();
+      await this.#pause(Math.max(0, Math.min(SLOT_POLL_MS, left)), undefined, { signal }).catch(() => {}); // An abort ends the pause.
+      if (signal.aborted) {
+        throw Object.assign(new Error("Interrupted while waiting for a free devbox slot. No devbox was started."), { refused: true });
+      }
+    }
   }
 
   skillPage(query) {
@@ -268,7 +312,7 @@ export class CloudflareProvider {
   // lease. Every other state fails at once. `check` can refuse a box early.
   // One or two bad status reads, dropped or answered with a 5xx, do not end a
   // long wait: #control sends them again.
-  async waitUntilReady(id, { started = false, stopHint = true, check } = {}) {
+  async waitUntilReady(id, { started = false, stopHint = true, check, seconds = this.#waitSeconds } = {}) {
     const begun = Date.now();
     let booting = started;
     for (;;) {
@@ -283,7 +327,7 @@ export class CloudflareProvider {
       if (box?.state === "ready") return box;
       const now = Date.now();
       const lease = box?.remainingSeconds == null ? Date.parse(box?.expiresAt) - now : box.remainingSeconds * 1000;
-      const left = box?.state === "booting" ? Math.min(begun + this.#waitSeconds * 1000 - now, lease) : 0;
+      const left = box?.state === "booting" ? Math.min(begun + seconds * 1000 - now, lease) : 0;
       if (!(left > 0)) {
         const waited = lease > 0 ? "after " + Math.round((now - begun) / 1000) + " seconds" : "at the end of its lease";
         throw new Error(notReady(id, box, { booting, waited, stopHint }));

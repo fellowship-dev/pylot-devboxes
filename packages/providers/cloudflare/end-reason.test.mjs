@@ -286,6 +286,80 @@ function waiting(t, at = () => {}, options = {}) {
   return { ...box, provider, elapsed: () => (Date.now() - begun) / 1000 };
 }
 
+// Every slot of a real Worker is taken by `others`. `start` asks for one more.
+async function fullWorker(t, at = () => {}, options) {
+  const said = [], stop = new AbortController();
+  const all = waiting(t, (seconds, box) => at(seconds, box, stop), options);
+  all.env.PYLOT_CONFIG = { ...defaultConfig, maxConcurrent: 2 };
+  const others = [await all.up(), await all.up()], id = crypto.randomUUID();
+  const start = () => all.provider.createInFreeSlot({ devboxId: id, recipe: "runtime-probe" }, { say: line => said.push(line), signal: stop.signal });
+  const ids = async () => (await all.registry.list()).map(row => row.id);
+  return { ...all, others, id, start, said, ids };
+}
+
+test("a start waits for a slot and gets the one that is freed", async t => {
+  let full;
+  full = await fullWorker(t, seconds => seconds === 90 && full.down(full.others[0]));
+  const { provider, id, start, said, elapsed, ids } = full;
+  // Without waiting, the refusal is final and leaves nothing on the Worker.
+  await assert.rejects(provider.create({ devboxId: id, recipe: "runtime-probe" }), error => error.refused && /limit has been reached\. No devbox was started\.$/.test(error.message));
+  assert.equal((await ids()).includes(id), false);
+  const { box, bootSeconds } = await start();
+  assert.deepEqual([box.id, elapsed(), bootSeconds, (await ids()).length], [id, 90, 90, 3]);
+  assert.deepEqual(said, ["Every devbox slot is taken. Waiting up to 180 seconds for a free one.", "The next lease ends in 720 seconds.",
+    "Still waiting for a free devbox slot after 60 of 180 seconds."]);
+});
+
+test("a slot freed at once keeps the whole wait for the boot, and one won late keeps 60 seconds", async t => {
+  let full;
+  full = await fullWorker(t, seconds => seconds === 175 && full.down(full.others[0]));
+  assert.equal((await full.start()).bootSeconds, 60);
+  await full.down(full.others[1]);
+  assert.equal((await full.provider.createInFreeSlot({ devboxId: crypto.randomUUID(), recipe: "runtime-probe" }, {})).bootSeconds, 180);
+});
+
+test("when no slot is freed the error says that nothing was started, and it is true", async t => {
+  for (const waitSeconds of [180, 7, 0]) await t.test(String(waitSeconds), async t => {
+    const { start, id, ids, elapsed, said } = await fullWorker(t, undefined, { waitSeconds });
+    await assert.rejects(start(), error => error.refused &&
+      error.message === "No devbox slot became free in " + waitSeconds + " seconds. No devbox was started, so there is nothing to stop.");
+    assert.deepEqual([elapsed(), (await ids()).includes(id), said.length > 0], [waitSeconds, false, waitSeconds > 0]);
+  });
+});
+
+test("any other refusal ends the wait at once", async t => {
+  const { env, start, elapsed } = await fullWorker(t, (seconds, { env }) => {
+    if (seconds === 10) env.PYLOT_CONFIG = { ...defaultConfig, maxConcurrent: 2, recipes: { pony: defaultConfig.recipes.pony } };
+  });
+  await assert.rejects(start(), /up returned HTTP 400/);
+  assert.equal(elapsed(), 10);
+  env.PYLOT_CONFIG = defaultConfig;
+  env.REGISTRY.getByName = () => ({ claim: async () => ({ conflict: "ID belongs to another recipe" }) });
+  await assert.rejects(start(), error => !error.refused && error.message === "ID belongs to another recipe");
+  assert.equal(elapsed(), 10);
+});
+
+test("a start whose answers are lost while waiting takes one slot, and is named when it stays unknown", async t => {
+  for (const [lost, known] of [[2, true], [3, false]]) await t.test(lost + " lost", async t => {
+    let full, lose = 0;
+    full = await fullWorker(t, async seconds => {
+      if (seconds !== 10) return;
+      await full.down(full.others[0]);
+      lose = lost;
+    });
+    const { id, start, send, ids, container } = full, begin = t.mock.method(container(id), "start");
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      const response = await send(url, init);
+      if (url.endsWith("/up") && lose-- > 0) throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
+      return response;
+    });
+    // Unknown is never reported as "nothing was started".
+    if (known) assert.equal((await start()).box.id, id);
+    else await assert.rejects(start(), error => !error.refused && /\(ECONNRESET\).* Inspect the devbox before retrying\.$/.test(error.message));
+    assert.deepEqual([begin.mock.callCount(), (await ids()).filter(row => row === id).length], [1, 1]);
+  });
+});
+
 test("a command sent to a booting box proceeds once it is ready", async t => {
   let id;
   const { up, provider, elapsed } = waiting(t, (seconds, { container }) => { if (seconds >= 47) container(id).phase = "ready"; });
