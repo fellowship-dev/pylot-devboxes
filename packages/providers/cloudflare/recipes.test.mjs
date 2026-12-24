@@ -38,15 +38,10 @@ test("build memory applies to the selected recipe only", () => {
 });
 
 import { readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { registerHooks } from "node:module";
 import { usageExport, exportTurn } from "../../core/dist/usage-export.js";
+import { database, registryStorage } from "./test-worker.mjs";
 import { UsageLedger, normalizeTurn, validWindow } from "./usage.mjs";
-
-function database() {
-  const db = new DatabaseSync(":memory:");
-  return { exec: (query, ...args) => db.prepare(query).all(...args) };
-}
 
 const since = "2026-12-01T00:00:00.000Z";
 const until = "2026-12-02T00:00:00.000Z";
@@ -250,7 +245,7 @@ test("operator-only Worker path captures once, verifies two restores and launche
     } };
     return obj;
   }
-  bind(registry);
+  bind(registry).ctx.storage = registryStorage();
   async function post(path, body, operator = false) {
     const headers = { "x-devbox-access": env.DEVBOX_ACCESS };
     if (operator) headers["x-bake-access"] = env.BAKE_ACCESS;

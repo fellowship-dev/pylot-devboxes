@@ -42,7 +42,7 @@
     {
       "type": "ESModule",
       "globs": [
-        "recipes.mjs", "usage.mjs", "skills.mjs", "bakes.mjs", "guest.mjs", "github-app.mjs", "inference.mjs", "operators.mjs"
+        "recipes.mjs", "usage.mjs", "skills.mjs", "bakes.mjs", "boxes.mjs", "guest.mjs", "github-app.mjs", "inference.mjs", "operators.mjs"
       ],
       "fallthrough": true
     }
