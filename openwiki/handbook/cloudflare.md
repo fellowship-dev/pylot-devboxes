@@ -508,6 +508,15 @@ at once and name it. When `up --wait` fails, the error says whether the box
 still runs; add `--down-on-failure` to have it stopped. Up to 2.11.0, these
 commands fail at once on a booting box.
 
+**When every slot is taken.** On a client newer than 2.13.0, `up --wait` also
+waits for a free slot, within the same limit. It says so on stderr, with when
+the next lease ends, and asks again every five seconds. A slot won late still
+leaves the box up to 60 seconds to boot, so the whole wait can be that much
+longer than the limit. If no slot is freed, the error says that no box was
+started. Ctrl-C ends the wait for a slot, and the error says whether a box was
+started. There is no queue: whoever asks first after a slot is freed gets it.
+Without `--wait`, and on earlier clients, `up` fails at once.
+
 **Why a box ended.** `ls --all --json` and `status <id> --json` return
 `readyAt` or `failedAt` for the first time a status check saw the box ready
 or failed, on every recipe. A stopped box also has `stoppedAt` and

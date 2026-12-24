@@ -66,7 +66,9 @@ const usage = `pylot-cloudflare devbox <command>
 IDs may be full UUIDs or unique prefixes. Use --json with ls or status.
 up --wait, forward and the commands that reach the runtime wait while a box
 boots: ${DEFAULT_WAIT_SECONDS} seconds unless PYLOT_CLOUDFLARE_WAIT_SECONDS is set (0 to 3600, 0 checks
-once), and never past the lease. They fail at once in any other state.`;
+once), and never past the lease. They fail at once in any other state.
+up --wait first waits for a free slot, within the same limit. A slot won late
+still leaves the box up to 60 seconds to boot.`;
 
 function waitLimit(value = process.env.PYLOT_CLOUDFLARE_WAIT_SECONDS) {
   if (!value) return undefined;
@@ -250,6 +252,23 @@ async function stopUnready(provider, id) {
   }
 }
 
+// Starts a box in the first free slot. Ctrl-C ends the wait for one. If it comes
+// while the Worker answers, that answer decides whether there is a box to name.
+async function startInFreeSlot(provider, request, stopHint) {
+  const stop = new AbortController();
+  const interrupt = () => stop.abort();
+  // A second signal ends the client at once, as usual.
+  process.once("SIGINT", interrupt).once("SIGTERM", interrupt);
+  try {
+    const started = await provider.createInFreeSlot(request, { say: line => console.error(line), signal: stop.signal });
+    if (!stop.signal.aborted) return started;
+    throw new Error("Interrupted, but the Cloudflare devbox " + request.devboxId + " had just started. It runs until its lease ends at " +
+      started.box.expiresAt + "." + (stopHint ? " Stop it with: pylot-cloudflare devbox down " + request.devboxId : ""));
+  } finally {
+    process.off("SIGINT", interrupt).off("SIGTERM", interrupt);
+  }
+}
+
 async function main([group, command, ...args]) {
   if (group === "--version") return console.log(await version());
   if (command === "list") command = "ls";
@@ -355,10 +374,12 @@ async function main([group, command, ...args]) {
     const id = randomUUID();
     console.error("Starting " + id);
     try {
-      const box = await provider.create({ devboxId: id, recipe, buildId, label });
+      const request = { devboxId: id, recipe, buildId, label };
+      const { box, bootSeconds } = wait ? await startInFreeSlot(provider, request, !downOnFailure) : { box: await provider.create(request) };
       if (box.label !== label) console.error("The Worker did not record the label. It needs a Worker at 2.12.0 or newer.");
-      if (wait) await provider.waitUntilReady(id, { started: true, stopHint: !downOnFailure });
+      if (wait) await provider.waitUntilReady(id, { started: true, stopHint: !downOnFailure, seconds: bootSeconds });
     } catch (error) {
+      if (error.full) error.message += " Add --wait to wait for a free slot.";
       if (error.refused) throw error; // Nothing started, so there is no box to check or stop.
       const stopped = downOnFailure ? await stopUnready(provider, id) : "";
       const message = error.message.includes(id) ? error.message : error.message.replace(/\.?$/, ".") + " Devbox ID: " + id + "." +

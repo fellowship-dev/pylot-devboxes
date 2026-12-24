@@ -27,7 +27,8 @@ export const httpRuntimeClient = () => ({
 writeFileSync(file("package.json"), '{"type":"module"}');
 writeFileSync(file("control.mjs"), `
 import { appendFileSync, writeFileSync } from "node:fs";
-const { states, up = 202, down = 200, labels = true, unknownToken, version } = JSON.parse(process.env.SCRIPT);
+const { states, up = 202, down = 200, labels = true, unknownToken, version, interrupt } = JSON.parse(process.env.SCRIPT);
+let { full = 0 } = JSON.parse(process.env.SCRIPT);
 const box = (id, state) => ({ id, recipe: "web", profile: "claude", port: 8080, remainingSeconds: 600,
   expiresAt: new Date(Date.now() + 600000).toISOString(), ...state });
 globalThis.fetch = async (url, { body }) => {
@@ -38,6 +39,12 @@ globalThis.fetch = async (url, { body }) => {
   if (route === "recipes") return Response.json({ version, recipes: {} });
   if (route === "status" && !searchParams.has("id"))
     return Response.json({ devboxes: states.map(state => box("${id}", state)) });
+  if (route === "up" && interrupt === "asleep") setTimeout(() => process.kill(process.pid, "SIGINT"), 300);
+  if (route === "up" && full-- > 0) return Response.json({ error: "The configured concurrent devbox limit has been reached" }, { status: 409 });
+  if (route === "up" && interrupt === "asking") {
+    process.kill(process.pid, "SIGINT");
+    await new Promise(done => setTimeout(done, 100));
+  }
   if (route === "up") return Response.json(up === 202 ? { id: payload.id, running: true, ...(labels && { label: payload.label }) } : { error: "Refused" }, { status: up });
   if (route === "submit") {
     writeFileSync(process.env.SENT, JSON.stringify(payload.prompt));
@@ -135,6 +142,32 @@ test("a failed up --wait says which case it was and whether the box still runs",
   assert.match(failedUp({ states: ["lost"] }).error,
     /connection to the Worker failed \(ECONNRESET\)\. This is not an answer from the Worker\. .*may still be running until its lease ends\. Stop it with: .* down \S{36}$/);
   assert.match(failedUp({ states: [], up: 409 }).error, /^Refused\. Devbox ID: \S{36}\. If it started.* devbox status \S{36}$/);
+});
+
+test("up at the limit names --wait, and up --wait waits on stderr and prints only the ID", () => {
+  const refused = run({ states: [ready], full: 1 }, ["up", "web"]);
+  assert.deepEqual([refused.status, refused.stdout, refused.calls], [1, "", ["up"]]);
+  assert.match(refused.stderr, /\nerror: The configured concurrent devbox limit has been reached\. No devbox was started\. Add --wait to wait for a free slot\.\n$/);
+  const won = run({ states: [ready], full: 1 }, ["up", "web", "--wait"]);
+  assert.equal(won.status, 0, won.stderr);
+  assert.match(won.stdout, /^\S{36}\n$/);
+  assert.equal(won.stderr, "Starting " + won.stdout + "Every devbox slot is taken. Waiting up to 180 seconds for a free one.\nThe next lease ends in 600 seconds.\n");
+  assert.deepEqual(won.calls, ["up", "status", "up", "status"]);
+  const never = run({ states: [ready], full: 99 }, ["up", "web", "--wait", "--down-on-failure"], { PYLOT_CLOUDFLARE_WAIT_SECONDS: "1" });
+  assert.deepEqual([never.status, never.stdout, never.calls], [1, "", ["up", "status", "up"]]);
+  assert.match(never.stderr, /\nerror: No devbox slot became free in 1 seconds\. No devbox was started, so there is nothing to stop\.\n$/);
+});
+
+test("Ctrl-C ends the wait for a slot, and names a box that started meanwhile", () => {
+  const asleep = run({ states: [ready], full: 99, interrupt: "asleep" }, ["up", "web", "--wait"]);
+  assert.deepEqual([asleep.status, asleep.stdout, asleep.calls], [1, "", ["up", "status"]]);
+  assert.match(asleep.stderr, /\nerror: Interrupted while waiting for a free devbox slot\. No devbox was started\.\n$/);
+  assert.ok(asleep.ms < 4000, String(asleep.ms));
+  const asking = failedUp({ states: [ready], interrupt: "asking" });
+  assert.match(asking.error, /^Interrupted, but the Cloudflare devbox \S{36} had just started\. .* Stop it with: pylot-cloudflare devbox down \S{36}$/);
+  const stopped = failedUp({ states: [ready], interrupt: "asking" }, ["--down-on-failure"]);
+  assert.match(stopped.error, /had just started\. .* It has now been stopped\.$/);
+  assert.equal(stopped.calls.at(-1), "down");
 });
 
 test("one or two bad status reads do not end the wait or stop a healthy box", () => {

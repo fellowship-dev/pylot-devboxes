@@ -80,7 +80,9 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   full id, the state or boot stage, and whether the box still runs. A box
   that still runs is yours to `down`, unless you passed `--down-on-failure`.
   A full Worker answers "The configured concurrent devbox limit has been
-  reached" (four boxes unless configured otherwise).
+  reached" (four boxes unless configured otherwise). On a client newer than
+  2.13.0, `--wait` waits for a free slot too: do not write a retry loop around
+  `up`. "No devbox was started" in its error means there is nothing to `down`.
 - **Label what you start** when others share the Worker: `up web --label
   run-42` (up to 160 letters, digits and `_ . : @ + -`, nothing private).
   `ls --json` and `status --json` return it as `label`, beside `operator`, the
