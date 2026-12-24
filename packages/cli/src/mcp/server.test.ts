@@ -1106,6 +1106,9 @@ describe("exec outcome parity: CLI exec --json and MCP wait (KTD2)", () => {
   }
 
   it("a wait that stopped before the end keeps the table code, never a command exit", () => {
+    for (const [message, truncated] of [["exec output truncated at 9 bytes; the rest was dropped", true], ["exec output pipes still open after the program exited", true], ["the program exited while its background processes still ran", false]] as const) {
+      expect(execOutcome({ result: "done", events: [{ type: "warning", message }] }).truncated).toBe(truncated);
+    }
     expect(execOutcome({ result: "timeout", events: [] })).toMatchObject({ exit: 5, command_exit: null, timedOut: false });
     expect(execOutcome({ result: "unreachable", events: [] })).toMatchObject({ exit: 4, command_exit: null, timedOut: false });
   });

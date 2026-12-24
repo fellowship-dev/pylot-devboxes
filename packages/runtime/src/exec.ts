@@ -75,7 +75,10 @@ function groupMembers(group: number): string[] {
         // pid (name) state parent group ...; the name may hold spaces and parentheses.
         const stat = readFileSync(`/proc/${pid}/stat`, "utf8"), end = stat.lastIndexOf(")");
         const [state, , pgrp] = stat.slice(end + 2).split(" ");
-        return Number(pgrp) === group && state !== "Z" && state !== "X" ? [stat.slice(stat.indexOf("(") + 1, end)] : [];
+        if (Number(pgrp) !== group || state === "Z" || state === "X") return [];
+        // The program as it was started: Node calls its own process "MainThread". Never an argument, which may be a secret.
+        const program = readFileSync(`/proc/${pid}/cmdline`, "utf8").split(/[\0 ]/)[0]!.split("/").pop();
+        return [(program || stat.slice(stat.indexOf("(") + 1, end)).replace(/[^\x20-\x7e]/g, "?").slice(0, 40)];
       } catch {
         return []; // It ended meanwhile.
       }
@@ -235,7 +238,8 @@ export class ExecRegistry {
         if (r.truncated) this.record(turn, { type: "warning", message: `exec output truncated at ${max} bytes; the rest was dropped` });
       });
     }
-    r.timers.push(setTimeout(() => this.stop(r, { status: "failed", error: `exec timed out after ${req.timeoutMs / 1000}s; its process group was killed`, exitCode: EXEC_TIMEOUT_EXIT_CODE, timedOut: true }), req.timeoutMs));
+    const limit = setTimeout(() => this.stop(r, { status: "failed", error: `exec timed out after ${req.timeoutMs / 1000}s; its process group was killed`, exitCode: EXEC_TIMEOUT_EXIT_CODE, timedOut: true }), req.timeoutMs);
+    r.timers.push(limit);
     void proc.exited.then(async ({ code, signal, error }) => {
       if (error) this.record(turn, { type: "tool_result", id, name: "stderr", output: `${error}\n` });
       const exitCode = code ?? 128 + (signal ? (osConstants.signals[signal] ?? 0) : 0);
@@ -246,12 +250,13 @@ export class ExecRegistry {
         if (!drained && this.running.get(id) === r && !r.truncated) {
           r.truncated = true;
           this.record(turn, { type: "warning", message: "exec output pipes still open after the program exited (a background process holds them); its process group was killed and later output was dropped" });
-        } else if (drained && proc.leftBehind?.().length) {
+        } else if (drained && !r.stop && proc.leftBehind?.().length) {
+          clearTimeout(limit); // The program has ended in time.
           // With its output redirected, a background process would otherwise vanish without a word.
           await new Promise((res) => setTimeout(res, LEFT_BEHIND_MS));
-          const names = this.running.get(id) === r && !r.stop ? proc.leftBehind() : [];
+          const names = [...new Set(this.running.get(id) === r && !r.stop ? proc.leftBehind() : [])];
           if (names.length) {
-            this.record(turn, { type: "warning", message: `the program exited while its background processes still ran, and they were killed: ${[...new Set(names)].join(", ")}. Run a long command in the foreground of a tracked exec instead` });
+            this.record(turn, { type: "warning", message: `the program exited while its background processes still ran, and they were killed: ${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}. Run a long command in the foreground, with a time limit that is long enough` });
           }
         }
       }

@@ -132,18 +132,18 @@ const TABLE: Record<TurnOutcome["result"], number> = { done: EXIT.DONE, failed: 
  */
 export function execOutcome(input: ExecOutcomeInput): ExecExit {
   const out = { stdout: "", stderr: "" };
-  let warned = false;
+  let cut = false;
   let doneExit: number | undefined;
   for (const e of input.events) {
     if (e.type === "tool_result" && (e.name === "stdout" || e.name === "stderr")) out[e.name] += e.output ?? "";
-    else if (e.type === "warning") warned = true;
+    else if (e.type === "warning") cut ||= /^exec output (truncated|pipes still open)/.test(e.message);
     else if (e.type === "done") doneExit = e.exitCode;
   }
   const completed = input.result === "done";
   const command_exit = completed ? (input.exec?.exitCode ?? doneExit ?? null) : null;
   const timedOut = input.result === "failed" && (input.exec?.timedOut ?? doneExit === EXIT.EXEC_TIMEOUT);
   const exit = completed ? (command_exit ?? EXIT.FAILED) : timedOut ? EXIT.EXEC_TIMEOUT : TABLE[input.result];
-  return { exit, command_exit, timedOut, ...out, truncated: input.exec?.truncated ?? warned };
+  return { exit, command_exit, timedOut, ...out, truncated: input.exec?.truncated ?? cut };
 }
 
 /** Stream a started exec to its end. Output events reach onEvent as they arrive. */

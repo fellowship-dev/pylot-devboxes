@@ -647,8 +647,9 @@ after an `exec`.
 turn finishes. A shell that backgrounds a build and exits will lose that
 build even if the box is healthy. If the build still held the command's output,
 a client at 2.13.0 or newer prints a `warning:` line about it. If its output was
-redirected, a box of a Worker newer than 2.15.0 names it in such a line, and an
-older one reports nothing. With the source companion, submit the
+redirected, only a runtime newer than 2.15.0 names it in such a line. A Worker
+without `PYLOT_RUNTIME_SHA256` runs 2.8.0 in its boxes, which reports nothing.
+No runtime ends or names a process in a session of its own (`setsid`). With the source companion, submit the
 foreground command as a tracked turn instead. Give it a timeout in whole
 seconds within the remaining lease. The CLI exits with a turn ID.
 The default `runtime-probe` recipe in this example has a 720-second lease.
