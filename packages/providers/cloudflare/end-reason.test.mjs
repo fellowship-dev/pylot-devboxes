@@ -394,8 +394,8 @@ test("a box keeps the operator and label it was started with, and no token", asy
     return id;
   };
   // The last one is what a client from before labels sends.
-  const ids = [await start(a, "run-42"), await start(b, "a".repeat(160)), await start(access)];
-  const expected = [["A", "run-42"], ["B", "a".repeat(160)], ["default", undefined]];
+  const ids = [await start(a, "run-42"), await start(b, "z".repeat(160)), await start(access)];
+  const expected = [["A", "run-42"], ["B", "z".repeat(160)], ["default", undefined]];
   const recorded = async () => {
     const { devboxes } = await ask("status?all=1", undefined, b);
     const listed = ids.map(id => devboxes.find(box => box.id === id));
