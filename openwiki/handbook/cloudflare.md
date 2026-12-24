@@ -129,7 +129,7 @@ Use Node.js 22 or newer, npm and Wrangler 4.172.1 or newer for this setup.
 
    ```bash
    prefix="$HOME/.local/share/pylot-preview" &&
-   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.11.0/pylot-cli-2.11.0.tgz &&
+   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.12.0/pylot-cli-2.12.0.tgz &&
    export PATH="$HOME/.local/bin:$prefix/bin:$PATH" &&
    export PYLOT_UPSTREAM="$prefix/bin/pylot" &&
    cd "$prefix/lib/node_modules/pylot-cli/cloudflare" &&
@@ -158,16 +158,14 @@ Use Node.js 22 or newer, npm and Wrangler 4.172.1 or newer for this setup.
    expiring devbox session token. The installer uses an opt-in selector and
    delegates ordinary commands to a `pylot-cli` executable.
    `PYLOT_UPSTREAM`, which step 1 sets, decides which one. Without it, the
-   2.11.0 installer takes the one linked by an earlier install, then `PATH`.
-   After 2.11.0, the installer tries the package it came in before those two,
-   prints the version and directory it chose, and updates `pylotCliDir` in an
-   existing profile. The 2.11.0 installer leaves `pylotCliDir` alone, so after
-   an upgrade into another directory the client still loads its runtime code
-   from the old one. If
+   installer tries the package it came in, then the one linked by an earlier
+   install, then `PATH`. It prints the version and directory it chose, and
+   updates `pylotCliDir` in an existing profile. The 2.11.0 installer does
+   neither and starts with the earlier link. If
    your shell cached the previous executable, stay in this shell and run
    `hash -r` in Bash or `rehash` in zsh.
 
-   The selector installed with 2.11.0 accepts `--provider cloudflare` or
+   The selector installed with 2.11.0 or newer accepts `--provider cloudflare` or
    `--provider=cloudflare` anywhere after `devbox` and before a `--`.
    Selectors from 2.10.1 and earlier read it only as the two words right
    after `devbox`, and anywhere else the command goes to your existing Pylot
@@ -227,7 +225,7 @@ pylot devbox --provider cloudflare prompt "$id" 'Summarize this repository.'
 pylot devbox --provider cloudflare down "$id"
 ```
 
-The 2.11.0 selector can default to Cloudflare. With
+The selector installed with 2.11.0 or newer can default to Cloudflare. With
 `export PYLOT_DEFAULT_PROVIDER=cloudflare`, a `pylot devbox` command that
 names no provider and no `--region` goes to Cloudflare, and one line on
 stderr says so. Pass `--region`, or unset the variable, to reach your
@@ -241,7 +239,7 @@ unambiguous prefixes work with `status`, `exec <id> -- <argv...>`, and
 verbs. Use `up pony --wait` and `forward <id> 8787` for the standalone app.
 Port 8080 forwarding exposes read-only runtime status.
 
-**Copy local files in.** With a client newer than 2.11.0, `push` copies a
+**Copy local files in.** With a client at 2.12.0 or newer, `push` copies a
 file or a directory from your machine into a ready box, on any runtime recipe
 and with no Worker change. Use it for uncommitted work, or for a private
 repository the box has no credential for.
@@ -282,7 +280,7 @@ The bytes travel as arguments of ordinary commands. The runtime keeps the last
 50 command records, and the largest push adds about 30, so read the result of
 an earlier command first. `turns` shortens the text of long commands.
 
-**Help and version.** After 2.11.0, `--help` or `-h` after any command prints
+**Help and version.** Since 2.12.0, `--help` or `-h` after any command prints
 the command list, exits 0 and needs no profile or Worker. Everything after a
 `--` belongs to the guest command. After `prompt`, `submit` and `submit-once`
 the flag is read only as the first word; later it is prompt text.
@@ -300,12 +298,12 @@ letters, digits and `_ . : @ + -`, starting with a letter, digit or
 underscore, and comes back as `label`. Without `--json`, the line of a
 labelled box shows `label run-42`. Every operator can read both fields, so
 put nothing private in a label. This is attribution, not access: any operator
-token can still stop any box. Both fields need a Worker newer than 2.11.0,
+token can still stop any box. Both fields need a Worker at 2.12.0 or newer,
 and boxes started before it was deployed have neither. With an older Worker,
 `up --label` starts the box and says on stderr that the label was not recorded.
 
 **When the token is refused.** The Worker answers 404 to a token it does not
-know, as it does for an unknown address. After 2.11.0, the client then says
+know, as it does for an unknown address. Since 2.12.0, the client then says
 that the Worker did not accept the token, or that the origin is wrong, and
 names the local bindings file to check. `No Cloudflare devbox matches that ID`
 means the token was accepted. A `DEVBOX_ACCESS_<NAME>` secret that is not 64
@@ -315,7 +313,7 @@ as `HTTP 404`, or as an unknown ID. `usage`, `export`, `lifecycle`,
 `builds`, `verify`, `promote`, `rollback`) keep their own errors for a refused
 token. To test the token, run `ls`.
 
-**When the connection drops.** After 2.11.0, a request that only reads (`ls`,
+**When the connection drops.** Since 2.12.0, a request that only reads (`ls`,
 `status`, `recipes`, `usage` and the like, and the status check before `exec`)
 is sent up to three times while the connection fails or the Worker answers
 with a 5xx error. After the last try, a 5xx error keeps its HTTP status. A
@@ -330,7 +328,7 @@ and the box: "fetch failed (ECONNRESET). Devbox ID: ...". `turns` and `wait`
 only read, so repeat them. Before repeating another, check the box. A 4xx error
 is final at once.
 
-**While a box boots.** After 2.11.0, `exec` and the other commands that
+**While a box boots.** Since 2.12.0, `exec` and the other commands that
 need a ready box wait for one that is booting: 180 seconds by default, never
 past its lease. Set `PYLOT_CLOUDFLARE_WAIT_SECONDS` (0 to 3600) to change
 the limit, also for `up --wait`; 0 checks once. In any other state they fail
@@ -347,9 +345,8 @@ container could not be started). The first cause is kept. For
 `container_exited`, `stoppedAt` is when the exit was seen by `status`, `ls`
 or `down`, not when it happened; an exit nobody saw before the lease ended
 is recorded as `lease_expired`. If the container exited during boot on a
-Worker newer than 2.11.0, `failure` names the stage: `system-packages`,
-`root-setup` or `runtime-install`. Boxes stopped by an earlier Worker have no
-`endReason`. Without `--json`, a stopped box's line ends with
+Worker at 2.12.0 or newer, `failure` names the stage: `system-packages`,
+`root-setup` or `runtime-install`. Boxes stopped by a Worker older than 2.11.0 have no `endReason`. Without `--json`, a stopped box's line ends with
 `ended <reason>`.
 
 **Background work.** Set `leaseSeconds` on the recipe (120–3600 seconds).
@@ -385,8 +382,8 @@ pylot devbox --provider cloudflare down "$id"
 ```
 
 An interrupted client can list `turns` before submitting more work. The list
-ends with the box: on a stopped one `turns` exits 1 and, with a client newer
-than 2.11.0, names
+ends with the box: on a stopped one `turns` exits 1 and, with a client at
+2.12.0 or newer, names
 [`usage --turns`](#export-model-turns-from-a-source-build), which keeps model
 turns without their text. Commands leave no record. Use
 `cancel` to stop a tracked command. The ordinary `exec` default stays at
@@ -441,7 +438,7 @@ Pylot and Claude Code releases. The client reads the recipe list from the
 Worker so a configuration change needs no client reinstall.
 For a longer build, set `leaseSeconds` on that recipe. The supported range
 is 120 through 3,600 seconds. Other recipes continue to use the Worker default.
-On a Worker newer than 2.11.0, `recipes` lists the `leaseSeconds` each recipe
+On a Worker at 2.12.0 or newer, `recipes` lists the `leaseSeconds` each recipe
 gets, so you can check that a job fits before starting a box. Startup time
 comes out of it.
 For memory-heavy builds, `instanceType` selects a named type from

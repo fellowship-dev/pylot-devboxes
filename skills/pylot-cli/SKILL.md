@@ -2,7 +2,7 @@
 name: pylot-cli
 description: Operate self-hosted devboxes with pylot-cli on either route. On AWS Lambda MicroVMs, use the pylot MCP tools when the host has them and the `pylot devbox` CLI otherwise. On Cloudflare Containers, use `pylot devbox --provider cloudflare`, which is a different command set and copies local files into a box with `push`. Use to build an image, boot a devbox, prompt the coding agent inside it, read results and logs, browse an app port, open a PR, and suspend, resume or tear it down. For writing or fixing an AWS recipe, use the devbox-recipe skill.
 metadata:
-  version: 2.11.0
+  version: 2.12.0
 ---
 
 # pylot-cli: operating devboxes
@@ -29,13 +29,13 @@ the route before the first command.
 - Write `--provider cloudflare` as the two words right after `devbox`. A
   launcher in front of the AWS CLI reads the flag, removes it and hands the
   rest to `pylot-cloudflare`. That position works with every launcher. The
-  launcher installed with 2.11.0 also accepts the flag, or
+  launcher installed with 2.11.0 or newer also accepts the flag, or
   `--provider=cloudflare`, anywhere after `devbox` and before a `--`; launchers
   from 2.10.1 and earlier match only the first position, and written anywhere
   else the whole command goes to the AWS CLI, which rejects it with an
   unknown-option error (exit 2). What follows `--` is the guest's command and
   is never read.
-- With the 2.11.0 launcher, `export PYLOT_DEFAULT_PROVIDER=cloudflare` sends a
+- With a launcher installed with 2.11.0 or newer, `export PYLOT_DEFAULT_PROVIDER=cloudflare` sends a
   `devbox` command that names no provider and no `--region` to Cloudflare,
   with one line on stderr saying so. `--region`, or unsetting the variable,
   reaches AWS. Older launchers ignore the variable, so keep writing the flag
@@ -70,8 +70,8 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
 - **The lease is short and fixed.** Each recipe has one, 120 to 3,600
   seconds (720 unless the Worker's config says otherwise). It starts when the
   box is allocated, nothing extends it, and the Worker stops the box when it
-  ends. `recipes` lists each recipe's `leaseSeconds` on a Worker newer than
-  2.11.0; startup time comes out of it. Read `expiresAt` and `remainingSeconds`
+  ends. `recipes` lists each recipe's `leaseSeconds` on a Worker at 2.12.0 or
+  newer; startup time comes out of it. Read `expiresAt` and `remainingSeconds`
   from `status "$id" --json` right after `up`, and size the work to what is
   left. There is no suspend, resume or checkpoint: push work before the
   lease ends.
@@ -85,19 +85,20 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   run-42` (up to 160 letters, digits and `_ . : @ + -`, nothing private).
   `ls --json` and `status --json` return it as `label`, beside `operator`, the
   name of the token that started the box (`default` for `DEVBOX_ACCESS`).
-  Both need a Worker newer than 2.11.0; an older one starts the box and `up`
+  Both need a Worker at 2.12.0 or newer; an older one starts the box and `up`
   says on stderr that the label was not recorded. Neither limits access: any
   operator token can stop any box, so check whose it is first.
 - **"The Worker did not accept this operator token, or the origin is wrong"**
   is about this machine's profile or the Worker's secrets, not the id. Do not
-  retry; report it. With a client newer than 2.11.0, "No Cloudflare devbox
+  retry; report it. With a client at 2.12.0 or newer, "No Cloudflare devbox
   matches that ID" means the token was accepted and the id is wrong or too old
   to be listed. An older client can say it for a refused token too: run `ls`.
-- **"The connection to the Worker failed (CODE)"** (a client newer than 2.11.0)
+- **"The connection to the Worker failed (CODE)"** (a client at 2.12.0 or newer)
   is this machine's network, not the Worker. `ls`, `status`, `recipes`,
   `builds`, `lifecycle`, `usage`, `export`, `up`, `down` and `push` have already
   been tried three times. `up` may still have started a box: check the id in
-  its error with `status` before starting another.
+  its error with `status` before starting another. `submit-once` is sent once;
+  repeat it with the same UUID.
 - **"fetch failed (CODE). Devbox ID: ..."** is the same problem between this
   machine and the box's runtime. `turns`, `wait`, `exec`, `prompt`, `submit`,
   `submit-exec` and `cancel` send that request once. Repeat `turns` and `wait`
@@ -117,8 +118,8 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   `stoppedAt` and `endReason` (`operator_stop`, `lease_expired`,
   `container_exited` or `start_failed`), `readyAt` if it was seen ready, and
   `failure` if its container exited in a known boot stage.
-- **Your local files in the box: `push ID SOURCE DEST`** (a client newer than
-  2.11.0). Do not pack and encode files into `exec` arguments yourself. From a
+- **Your local files in the box: `push ID SOURCE DEST`** (a client at
+  2.12.0 or newer). Do not pack and encode files into `exec` arguments yourself. From a
   git repository it sends tracked and untracked files and leaves ignored ones
   out; `--ref REF` sends a commit instead. `--commit` makes DEST a git
   repository, for tools that need one. DEST names the copy itself, is relative
@@ -139,8 +140,8 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   and returns; repeating it starts a second turn.
 - **`submit-once ID UUID text`** is the retry-safe submit: the same three
   values return the same turn id, and the same UUID with another prompt is
-  refused. Keep the UUID with the box id. If the reply is lost or it reports
-  the submission unconfirmed, read `turns` before sending anything again.
+  refused. Keep the UUID with the box id. If the reply is lost, repeat it with the same values. If it reports the
+  submission unconfirmed, read `turns` before sending anything again.
 - **`submit-exec ID SECONDS -- argv`** is for a command longer than `exec`
   allows. `SECONDS` is a whole number up to 3,600 and is refused when it
   exceeds the remaining lease. Do not background a command inside `exec`
@@ -150,7 +151,7 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   1 otherwise. If the stream closes early it says so: run it again.
   `cancel ID TURN` asks the runtime to abort a turn and leaves the box running.
 - **`turns ID`** works only while the box runs. On a stopped box it exits 1
-  and, with a client newer than 2.11.0, names `usage --turns`, which has model
+  and, with a client at 2.12.0 or newer, names `usage --turns`, which has model
   turns without their text and nothing about commands. Read results before
   `down`.
 - **Ids** are full UUIDs or unique prefixes of six characters or more;
@@ -168,7 +169,7 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   `secrets`, `init`, `config`, and the options `--region`, `--harness`,
   `--model`, `--cwd` and `--timeout`. An unknown command exits 1 and points
   at `pylot-cloudflare devbox --help`, which lists the whole set. With a client
-  newer than 2.11.0, `--help` after any of its commands prints the same list;
+  at 2.12.0 or newer, `--help` after any of its commands prints the same list;
   after `prompt`, `submit` and `submit-once` only as the first word, because
   later words are the prompt. `list` is the same as `ls`, and
   `pylot-cloudflare --version` prints the client's version.
