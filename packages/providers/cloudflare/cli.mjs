@@ -394,6 +394,12 @@ async function main([group, command, ...args]) {
   await forward(config, provider, boxes[0], port);
 }
 
+// A reader such as `head` may close the pipe early. End as other commands do then, with SIGPIPE's code.
+process.stdout.on("error", error => {
+  if (error.code !== "EPIPE") throw error;
+  process.exit(141);
+});
+
 main(process.argv.slice(2)).catch((error) => {
   console.error("error: " + error.message);
   process.exitCode = 1;

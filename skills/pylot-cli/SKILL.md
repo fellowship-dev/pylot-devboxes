@@ -133,6 +133,9 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
 - **`exec ID -- argv`**: the `--` is required and there are no options
   (no `--cwd`, `--json`, `--timeout`). It exits with the command's exit code,
   or 1 when the command timed out or could not run.
+  On a client newer than 2.12.0 the command's stdout and stderr stay apart
+  and unchanged. Output past 1 MiB is dropped with a `warning:` on stderr,
+  and the exit code does not change.
 - **`prompt ID text` and `submit ID text`** need a recipe whose profile is
   `claude` or `codex`. Everything after the id is the prompt: a flag written
   there (`--wait`, `--model`, `--out`) is sent to the model as text. `prompt`

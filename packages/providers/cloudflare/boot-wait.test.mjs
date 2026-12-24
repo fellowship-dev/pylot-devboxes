@@ -331,3 +331,13 @@ test("a command's output is passed on unchanged, and its stderr stays apart", ()
   const tool = [{ type: "tool_result", id: "two", name: "Bash", output: "listed\n\n" }];
   assert.equal(run({ states: [ready] }, ["prompt", id, "go"], { EVENTS: JSON.stringify(tool) }).stdout, "listed\n");
 });
+
+test("a reader that closes the pipe early ends exec without a stack trace", () => {
+  // More than a pipe holds, so the last write always finds the reader gone.
+  const events = Array.from({ length: 90 }, () => ({ type: "tool_result", id: "one", name: "stdout", output: "x".repeat(999) + "\n" }));
+  const piped = spawnSync("bash", ["-c", '"$0" "$@" | head -c 1; echo " ${PIPESTATUS[0]}"', process.execPath,
+    "--import", pathToFileURL(file("control.mjs")).href, cli, "devbox", "exec", id, "--", "true"], { encoding: "utf8", env: {
+    PATH: process.env.PATH, HOME: home, PYLOT_CLOUDFLARE_CONFIG: file("profile.json"),
+    SCRIPT: JSON.stringify({ states: [ready] }), CALLS: file("calls"), SENT: file("sent"), EVENTS: JSON.stringify(events) } });
+  assert.deepEqual([piped.stdout, piped.stderr], ["x 141\n", "Turn one\n"]);
+});
