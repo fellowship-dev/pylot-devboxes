@@ -25,8 +25,9 @@ import { httpRuntimeClient } from "./runtime-client.js";
 import { EXIT } from "./exit-codes.js";
 import { defaultStateDir, onceResolved, runMcpServer } from "./mcp/server.js";
 
-// Node drops a connection attempt after 250 ms when a host has several addresses, too soon
-// on a slow network. Keep a longer limit the operator set. The Cloudflare client does the same.
+// When a host has several addresses, Node 22 and 24 give each one but the last 250 ms to connect,
+// too short on a slow network. 2.5 s still leaves time for a fourth address within fetch's 10 s
+// connect limit. Keep a longer limit the operator set. The Cloudflare client does the same.
 setDefaultAutoSelectFamilyAttemptTimeout(Math.max(2_500, getDefaultAutoSelectFamilyAttemptTimeout()));
 
 /** Root of the installed @pylot-devboxes/runtime package (its main is dist/index.js). */

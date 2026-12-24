@@ -11,9 +11,10 @@ import { operatorAccess } from "./operators.mjs";
 import { CloudflareProvider, DEFAULT_WAIT_SECONDS, protectForward } from "./provider.mjs";
 import { skillExport } from "./skills.mjs";
 
-// Node drops a connection attempt after 250 ms when a host has several addresses.
-// A slow network needs longer, and then every request fails with ETIMEDOUT within
-// a second. Keep a longer limit the operator set. packages/cli/src/bin.ts does the same.
+// When a host has several addresses, Node 22 and 24 give each one but the last 250 ms to
+// connect. On a slow network that can drop every usable address, and the request fails with
+// ETIMEDOUT within a second. 2.5 s still leaves time for a fourth address within fetch's 10 s
+// connect limit. Keep a longer limit the operator set. packages/cli/src/bin.ts does the same.
 setDefaultAutoSelectFamilyAttemptTimeout(Math.max(2_500, getDefaultAutoSelectFamilyAttemptTimeout()));
 
 const usage = `pylot-cloudflare devbox <command>
