@@ -39,6 +39,7 @@ const usage = `pylot-cloudflare devbox <command>
   export --all --format json --limit N --from ISO --to ISO [--allow-partial]
   recipes                    List recipes, credential profiles and leases
   recipes --secrets NAME     Check declared recipe bindings by name without launching
+  version                    Print the versions of this client and of the Worker
   status <id>                Check Cloudflare state and service readiness
   push <id> SOURCE DEST [--ref REF] [--commit]
                              Copy a local file or directory into the devbox.
@@ -325,7 +326,7 @@ async function main([group, command, ...args]) {
   const all = command === "ls" && ["--all", "-a"].includes(args.at(-1));
   if (all) args.pop();
   const pushArgs = command === "push" ? parsePush(args) : undefined;
-  const lengths = { ls: 0, recipes: 0, status: 1, forward: 2, down: 1, "revoke-inference": 1, "inference-receipt": 1, wait: 2, cancel: 2, turns: 1 };
+  const lengths = { ls: 0, recipes: 0, version: 0, status: 1, forward: 2, down: 1, "revoke-inference": 1, "inference-receipt": 1, wait: 2, cancel: 2, turns: 1 };
   const valid = ["prompt", "submit"].includes(command) ? args.length >= 2
     : command === "submit-once" ? args.length >= 3
     : command === "submit-exec" ? args.length >= 4 && args[2] === "--"
@@ -341,6 +342,11 @@ async function main([group, command, ...args]) {
   }
   if (command === "recipes") {
     console.log(JSON.stringify(await provider.recipes(), null, 2));
+    return;
+  }
+  if (command === "version") {
+    console.log("client " + await version());
+    console.log("worker " + (await provider.version() ?? "unknown"));
     return;
   }
   if (command === "up") {
