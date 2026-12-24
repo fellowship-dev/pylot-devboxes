@@ -225,7 +225,7 @@ pylot devbox --provider cloudflare prompt "$id" 'Summarize this repository.'
 pylot devbox --provider cloudflare down "$id"
 ```
 
-The 2.11.0 selector can default to Cloudflare. With
+The selector installed with 2.11.0 or newer can default to Cloudflare. With
 `export PYLOT_DEFAULT_PROVIDER=cloudflare`, a `pylot devbox` command that
 names no provider and no `--region` goes to Cloudflare, and one line on
 stderr says so. Pass `--region`, or unset the variable, to reach your
@@ -346,8 +346,7 @@ container could not be started). The first cause is kept. For
 or `down`, not when it happened; an exit nobody saw before the lease ended
 is recorded as `lease_expired`. If the container exited during boot on a
 Worker at 2.12.0 or newer, `failure` names the stage: `system-packages`,
-`root-setup` or `runtime-install`. Boxes stopped by an earlier Worker have no
-`endReason`. Without `--json`, a stopped box's line ends with
+`root-setup` or `runtime-install`. Boxes stopped by a Worker older than 2.11.0 have no `endReason`. Without `--json`, a stopped box's line ends with
 `ended <reason>`.
 
 **Background work.** Set `leaseSeconds` on the recipe (120–3600 seconds).

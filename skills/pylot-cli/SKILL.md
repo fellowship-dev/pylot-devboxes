@@ -35,7 +35,7 @@ the route before the first command.
   else the whole command goes to the AWS CLI, which rejects it with an
   unknown-option error (exit 2). What follows `--` is the guest's command and
   is never read.
-- With the 2.11.0 launcher, `export PYLOT_DEFAULT_PROVIDER=cloudflare` sends a
+- With a launcher installed with 2.11.0 or newer, `export PYLOT_DEFAULT_PROVIDER=cloudflare` sends a
   `devbox` command that names no provider and no `--region` to Cloudflare,
   with one line on stderr saying so. `--region`, or unsetting the variable,
   reaches AWS. Older launchers ignore the variable, so keep writing the flag
@@ -140,8 +140,8 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   and returns; repeating it starts a second turn.
 - **`submit-once ID UUID text`** is the retry-safe submit: the same three
   values return the same turn id, and the same UUID with another prompt is
-  refused. Keep the UUID with the box id. If the reply is lost or it reports
-  the submission unconfirmed, read `turns` before sending anything again.
+  refused. Keep the UUID with the box id. If the reply is lost, repeat it with the same values. If it reports the
+  submission unconfirmed, read `turns` before sending anything again.
 - **`submit-exec ID SECONDS -- argv`** is for a command longer than `exec`
   allows. `SECONDS` is a whole number up to 3,600 and is refused when it
   exceeds the remaining lease. Do not background a command inside `exec`
