@@ -242,6 +242,13 @@ Run these commands in the package's `cloudflare` directory with
    shows a difference and asks whether to continue. It lists your variables as
    removed even with the flag. Continue if it lists nothing else you want to
    keep.
+
+   **If the Worker was renamed after its first deploy**, its container
+   application still has the old name. The deploy then stops with "… Container
+   application settings were not fully applied. Re-run the same `wrangler
+   deploy` …", and re-running fails the same way. The new code is already
+   live. Find the application's name with `wrangler containers list`, set it as
+   `"name"` in the `containers` entry of `wrangler.json`, and deploy again.
 4. Check the versions and your recipes.
 
    ```sh
@@ -271,11 +278,12 @@ Run these commands in the package's `cloudflare` directory with
 survived a code upload and a settings change. A model turn during an upload
 has not been tested.
 
-**Old code for a short while.** `version` and `recipes` are answered by the new
-code at once. The parts that keep state, which are the registry and each box's
-own object, can run the old code a little longer: about a minute in our test,
-and up to five by Wrangler's default. Until then, `up`, `ls` and `status` may
-lack what the new release adds.
+**Old code for a short while.** After a deploy or a rollback, any command can
+still be answered by the previous code, `version` and `recipes` included. About
+5 seconds after a rollback in our test, `version` still printed the newer
+release. The parts that keep state, which are the registry and each box's own
+object, took about a minute in our test and can take up to five by Wrangler's
+default. Wait and check again before you act on the answer.
 
 ## Private skill telemetry
 
