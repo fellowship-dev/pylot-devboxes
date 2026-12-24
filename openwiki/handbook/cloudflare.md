@@ -127,7 +127,7 @@ Use Node.js 22 or newer, npm and Wrangler 4.172.1 or newer for this setup.
 
    ```bash
    prefix="$HOME/.local/share/pylot-preview" &&
-   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.1/pylot-cli-2.10.1.tgz &&
+   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.10.2/pylot-cli-2.10.2.tgz &&
    export PATH="$HOME/.local/bin:$prefix/bin:$PATH" &&
    export PYLOT_UPSTREAM="$prefix/bin/pylot" &&
    cd "$prefix/lib/node_modules/pylot-cli/cloudflare" &&
@@ -159,11 +159,11 @@ Use Node.js 22 or newer, npm and Wrangler 4.172.1 or newer for this setup.
    your shell cached the previous executable, stay in this shell and run
    `hash -r` in Bash or `rehash` in zsh.
 
-   The selector installed with 2.10.1 reads `--provider cloudflare` only as
-   the two words right after `devbox`. Anywhere else, the command goes to
-   your existing Pylot and fails there. From the next release it accepts
-   `--provider cloudflare` or `--provider=cloudflare` anywhere before a
-   `--`, and rerunning `node install.mjs` replaces an older selector.
+   The selector installed with 2.10.2 accepts `--provider cloudflare` or
+   `--provider=cloudflare` anywhere before a `--`. Selectors from 2.10.1 and
+   earlier read it only as the two words right after `devbox`, and anywhere
+   else the command goes to your existing Pylot and fails there. Rerunning
+   `node install.mjs` replaces an older selector.
 
    **A second operator machine** gets its own token instead of a copy. The
    `--operator` option is newer than the 0.4.0 archive: install from
@@ -221,12 +221,12 @@ pylot devbox --provider cloudflare prompt "$id" 'Summarize this repository.'
 pylot devbox --provider cloudflare down "$id"
 ```
 
-From the next release, the selector can default to Cloudflare. With
+The 2.10.2 selector can default to Cloudflare. With
 `export PYLOT_DEFAULT_PROVIDER=cloudflare`, a `pylot devbox` command that
 names no provider and no `--region` goes to Cloudflare, and one line on
 stderr says so. Pass `--region`, or unset the variable, to reach your
-existing Pylot. Without the variable nothing changes, and the 2.10.1
-selector ignores it. Quote the prompt text as one argument; unquoted words
+existing Pylot. Without the variable nothing changes, and selectors from
+2.10.1 and earlier ignore it. Quote the prompt text as one argument; unquoted words
 `--provider`, `--region` or `--` are read as options.
 
 Run `ls` to find active boxes or `ls --all` for recent stops. Full IDs and

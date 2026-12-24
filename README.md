@@ -11,7 +11,7 @@ a box ID and a turn ID so you can come back for the patch.
 With Node.js 22 or newer, run this in any directory.
 
 ```sh
-npx --yes pylot-cli@2.10.1 try
+npx --yes pylot-cli@2.10.2 try
 ```
 
 An agent fixed a report title in a disposable [OpenSEO checkout](https://github.com/every-app/open-seo/tree/90ec204eea64ac7ee6347f01ddd50f3c8edbd246).
@@ -29,7 +29,7 @@ After:  SEO URL API (passed)
 The replay ends by printing the command that checks your setup.
 
 ```sh
-npx --yes pylot-cli@2.10.1 doctor
+npx --yes pylot-cli@2.10.2 doctor
 ```
 
 The check runs locally. It cannot verify account access.
@@ -53,7 +53,7 @@ The command below needs no clone. It reads the operator profile that setup
 wrote on this machine. Authorize one billable task.
 
 ```sh
-npx --yes pylot-cli@2.10.1 try --live --yes
+npx --yes pylot-cli@2.10.2 try --live --yes
 ```
 
 This starts a fresh box, asks Claude to fix the report title, checks the
