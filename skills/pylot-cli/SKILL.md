@@ -140,9 +140,10 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
 
   The oldest reflog entry is the commit `push` made. Do not diff from `HEAD`
   or the first commit: the guest may have committed or amended. Keep the
-  encoding: `exec` prints the guest's stdout and stderr together and changes
-  line ends (its own `Turn <id>` line goes to stderr). It also cuts output at
-  1 MiB; `gunzip` then fails, so add `-- PATH` after the `)"` and fetch parts.
+  encoding: `exec` carries UTF-8 text only, and up to 2.12.0 it also changes
+  line ends and mixes the guest's stderr into stdout. Its own `Turn <id>` line
+  goes to stderr. It cuts output at 1 MiB; `gunzip` then fails, so add
+  `-- PATH` after the `)"` and fetch parts.
   To read any other error, run the `exec` without the decoding.
 - **Only commands to run? Pick a recipe whose `profile` is `fixture`**, such as
   the default `runtime-probe`. It is the same machine as `claude-pony` without

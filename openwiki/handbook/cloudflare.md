@@ -640,30 +640,22 @@ empty public repository, and `push` brings in the project you are working on:
 ```json
 { "recipes": { "workspace": { "kind": "runtime", "profile": "claude", "leaseSeconds": 2400,
   "repo": "octocat/Hello-World", "ref": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
-  "rootSetup": "apt-get install -y -qq --no-install-recommends python3 curl jq ripgrep make unzip" } } }
+  "rootSetup": "apt-get install -y -qq --no-install-recommends python3 curl jq ripgrep make unzip && git config --system user.name \"Pylot devbox\" && git config --system user.email devbox@localhost" } } }
 ```
 
 ```sh
 id=$(pylot devbox --provider cloudflare up workspace)
 pylot devbox --provider cloudflare push "$id" . app --commit
-pylot devbox --provider cloudflare prompt "$id" 'Work in app/. Fix the failing test and show the diff.'
+pylot devbox --provider cloudflare prompt "$id" 'Work in app/. It is its own git repository, so run git there. Fix the failing test and show the diff.'
 ```
 
 `app` lands inside the agent's working directory, so the agent can work there
-and finds the project's own `CLAUDE.md`.
+and finds the project's own `CLAUDE.md`. The two `git config` commands give
+the agent an identity, without which `git commit` fails.
 
-Take the result out before the lease ends. This includes commits and new
-files, but not files git ignores:
-
-```sh
-pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd app && git add -A &&
-  git diff --cached --binary "$(git rev-list --max-parents=0 HEAD)" | gzip | base64' |
-  base64 --decode | gunzip > result.patch
-git apply result.patch
-```
-
-The encoding matters: `exec` changes line endings in long output. It stops at
-1 MiB, and `gunzip` then reports an error.
+Take the result out before the lease ends: use the command under "The changes
+back out" in the [pylot-cli skill](../../skills/pylot-cli/SKILL.md), with
+`cd app` in place of `cd /workspace/mine`.
 
 Set each value with `wrangler secret put RECIPE_SITE_DEPLOY`, one secret at a
 time. `up` refuses a recipe with a missing secret or App binding and names the
