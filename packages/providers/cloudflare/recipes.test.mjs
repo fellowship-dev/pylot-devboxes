@@ -194,7 +194,7 @@ test("private runtime uses a pinned archive and rejects malformed configuration"
   assert.throws(() => runtimeBoot("not-a-checksum"));
   const script = runtimeBoot("a".repeat(64));
   assert.match(script, /checksum mismatch/);
-  assert.ok(script.indexOf("checksum mismatch") < script.indexOf("npm install"));
+  assert.ok(script.indexOf("checksum mismatch") < script.indexOf("tar xzf /opt/pylot/runtime.tgz"));
   const node = script.split("node -e '")[1].split("'")[0];
   const { runInNewContext } = await import("node:vm");
   const { createRequire } = await import("node:module");
@@ -431,8 +431,18 @@ test("root setup runs before the runtime installs and only when declared", async
   const { runtimeBoot } = await loadWorker();
   const script = runtimeBoot(undefined, privateRecipe.rootSetup);
   assert.ok(script.indexOf(privateRecipe.rootSetup) > script.indexOf("apt-get update"));
-  assert.ok(script.indexOf(privateRecipe.rootSetup) < script.indexOf("npm install"));
+  assert.ok(script.indexOf(privateRecipe.rootSetup) > script.indexOf('wait "$agent_install"'));
+  assert.ok(script.indexOf(privateRecipe.rootSetup) < script.indexOf("npm pack"));
   assert.doesNotMatch(runtimeBoot(), /python3/);
+});
+
+test("a box downloads the runtime package alone, and an agent CLI only when it takes prompts", async () => {
+  const { runtimeBoot } = await loadWorker();
+  const installs = profile => runtimeBoot(undefined, undefined, profile).match(/npm install .*/g);
+  assert.match(installs("claude")[0], /@anthropic-ai\/claude-code@[\d.]+ & /);
+  assert.match(installs("codex")[0], /@openai\/codex@[\d.]+ & /);
+  assert.equal(installs("fixture"), null);
+  for (const profile of ["claude", "codex", "fixture"]) assert.doesNotMatch(runtimeBoot(undefined, undefined, profile), /npm install[^\n]*pylot-cli/);
 });
 
 test("pull requests default to the repository's branch and return an existing open one", async t => {

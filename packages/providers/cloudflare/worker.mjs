@@ -48,7 +48,8 @@ const reportBootExit = "node -e \"const p=JSON.parse(process.env.DEVBOX_BOOT_PAY
 export function runtimeBoot(digest, rootSetup, profile, browser) {
   if (digest !== undefined && !/^[a-f0-9]{64}$/.test(digest)) throw new Error("Invalid runtime digest");
   if (rootSetup !== undefined && typeof rootSetup !== "string") throw new Error("Invalid root setup");
-  const target = digest ? "/opt/pylot/runtime.tgz" : "pylot-cli@" + PYLOT_VERSION;
+  const agent = { codex: "@openai/codex@0.162.1", fixture: undefined }; // A fixture box takes no prompts.
+  const agentPackage = Object.hasOwn(agent, profile) ? agent[profile] : "@anthropic-ai/claude-code@" + CLAUDE_VERSION;
   return [
   "set -eu",
   "boot_stage=system-packages",
@@ -56,19 +57,31 @@ export function runtimeBoot(digest, rootSetup, profile, browser) {
   "trap report_boot_exit EXIT",
   "command -v useradd >/dev/null",
   "id devbox >/dev/null 2>&1 || useradd --create-home devbox",
+  "mkdir -p /opt/pylot/node_modules/.bin",
+  // The agent's CLI is the largest download, so it starts before the system packages.
+  ...(agentPackage ? ["npm install --prefix /opt/pylot --no-audit --no-fund " + agentPackage + " & agent_install=$!"] : [
+    "printf '%s\\n' '#!/bin/sh' 'echo \"This recipe has no model login, so no agent CLI is installed.\" >&2; exit 1' > /opt/pylot/node_modules/.bin/claude",
+    "chmod 755 /opt/pylot/node_modules/.bin/claude",
+  ]),
   "apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates",
   ...(browser === "chromium" ? [
     "apt-get install -y -qq --no-install-recommends chromium fontconfig fonts-liberation fonts-noto-core fonts-noto-cjk",
   ] : []),
+  ...(agentPackage ? ["boot_stage=runtime-install", "wait \"$agent_install\""] : []),
   // Operator-declared system packages and tools, run as root before the
   // runtime starts. It is trusted operator code: the container environment
   // holds this devbox's broker session, so pin every installer it fetches.
   ...(rootSetup ? ["boot_stage=root-setup", "(\n" + rootSetup + "\n)"] : []),
   "boot_stage=runtime-install",
-  "mkdir -p /opt/pylot",
-  ...(digest ? ["node -e '(" + stagePrivateRuntime.toString() + ")()'"] : []),
-  "npm install --prefix /opt/pylot --no-audit --no-fund " + target +
-    (profile === "codex" ? " @openai/codex@0.162.1" : " @anthropic-ai/claude-code@" + CLAUDE_VERSION),
+  // The package carries everything the guest runtime imports. Its other
+  // dependencies serve the operator's commands and are not installed here.
+  ...(digest ? ["node -e '(" + stagePrivateRuntime.toString() + ")()'"] : [
+    "cd /opt/pylot",
+    "package=$(npm pack --silent pylot-cli@" + PYLOT_VERSION + ")",
+    "mv \"$package\" runtime.tgz",
+  ]),
+  "mkdir -p /opt/pylot/node_modules/pylot-cli",
+  "tar xzf /opt/pylot/runtime.tgz --no-same-owner --strip-components=1 -C /opt/pylot/node_modules/pylot-cli",
   "cd /opt/pylot/node_modules/pylot-cli/node_modules/@pylot-devboxes/runtime/dist",
   "node -e \"const fs=require('node:fs'); const pkg=JSON.parse(fs.readFileSync('../../../../package.json')); fs.writeFileSync('build-info.json',JSON.stringify({version:pkg.version}));\"",
   "exec node main.js",
