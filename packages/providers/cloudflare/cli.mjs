@@ -218,14 +218,16 @@ async function runTurn(config, provider, box, command, args) {
   }
   if (command === "cancel") {
     let turn = await client.abort(args[0]);
-    // The runtime answers before the turn has ended.
-    for (let tries = 20; ["queued", "running"].includes(turn.status) && tries > 0; tries--) {
+    // The runtime answers before the turn has ended. The stop was accepted, so a
+    // status that cannot be read is no failure.
+    for (const until = Date.now() + 10_000; ["queued", "running"].includes(turn.status) && Date.now() < until;) {
       await sleep(500);
-      const { status } = await client.turn(args[0]);
-      turn = { ...turn, status };
+      const seen = await Promise.race([client.turn(args[0]).catch(() => {}), sleep(2000)]);
+      if (seen) turn = { ...turn, status: seen.status };
     }
     if (["queued", "running"].includes(turn.status)) console.error("The turn was asked to stop and has not ended yet.");
-    return console.log(JSON.stringify(turn));
+    process.stdout.write(JSON.stringify(turn) + "\n", () => process.exit()); // A read may still be open.
+    return;
   }
   if (command === "turns") return console.log(JSON.stringify((await client.turns()).map(shortCommand)));
   let turnId;

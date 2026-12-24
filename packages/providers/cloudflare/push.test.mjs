@@ -21,18 +21,25 @@ writeFileSync(file("profile.json"), JSON.stringify({ origin: "https://fixture.in
   pylotCliDir: fileURLToPath(dist("cli")) }));
 writeFileSync(file("operator.json"), JSON.stringify({ DEVBOX_ACCESS: "a".repeat(64) }), { mode: 0o600 });
 writeFileSync(file("control.mjs"), `
-import { appendFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { ExecRegistry } from "${dist("runtime/dist/exec.js")}";
 import { createRuntimeServer } from "${dist("runtime/dist/server.js")}";
-const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0 } = JSON.parse(process.env.SCRIPT);
+const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, blind } = JSON.parse(process.env.SCRIPT);
 let { drop = 0, refuse = 0 } = JSON.parse(process.env.SCRIPT), running;
 // Sends the scripted signal, and a second one if the script has \`again\`.
 function interruptIn(ms) {
   if (!signal) return;
   setTimeout(() => process.kill(process.pid, signal), ms);
   if (again) setTimeout(() => process.kill(process.pid, signal), ms + 700);
+}
+// The client is busy unpacking and cannot see the signal yet.
+if (unpacking) {
+  const { mkdtempSync } = fs;
+  fs.mkdtempSync = (...args) => (process.kill(process.pid, "SIGINT"), mkdtempSync(...args));
+  syncBuiltinESMExports();
 }
 const env = { PATH: process.env.PATH, HOME: process.env.GUEST };
 const log = line => appendFileSync(process.env.CALLS, line + "\\n");
@@ -84,6 +91,11 @@ globalThis.fetch = async (url, init) => {
     if (hang[kind]-- > 0) {
       if (interrupt === "silence") setTimeout(interruptOnce, 200);
       return real(silent + pathname, init);
+    }
+    // The state of a turn cannot be read.
+    if (blind && !init.body && pathname.endsWith("/" + first)) {
+      if (blind === "silence") return real(silent + pathname, init);
+      throw new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNRESET" }) });
     }
     const answer = await real(local + pathname, { ...init, headers: { ...init.headers, authorization: "Bearer fixture" } });
     if (kind === "events" && running && pathname.includes(running) && refuse-- > 0) return new Response("busy", { status: 503 });
@@ -579,6 +591,8 @@ test("pull replaces one file only when asked, and changes nothing when it fails"
   refused(pull("random", join(place, "random"), { guest, moved: true }), /The bytes that arrived are not the ones sent\. DEST was not changed\.\n$/);
   truncateSync(join(guest, "report.txt"), 101 * 1024 * 1024);
   refused(pull("report.txt", join(place, "big"), { guest }), /more than 100 MiB of files, the limit of one pull/);
+  refused(pull("random", join(place, "random"), { guest, unpacking: true }), /^error: Interrupted\. DEST was not changed\.\n$/);
+  assert.ok(!existsSync(join(place, "random")));
   nothingLeft(place);
 });
 
@@ -594,10 +608,13 @@ test("pull writes nothing outside DEST, whatever a devbox sends", () => {
     [[root, { path: "l", link: "." }, file("l/a")], /not in a directory it sent/], [[root, { path: "d" }, { path: "d", link: "." }], /EEXIST/], [[root, file("a"), file("a")], /EEXIST/],
     [[root, { path: ".git" }], /git on this machine/], [[root, { path: "d" }, { path: "d/.GIT" }], /git on this machine/], [[root, file(".g\u200cit")], /git on this machine/],
     [[root, { path: "a", size: 5 }], /wrong size/, "x"], [[root, { path: "a", size: -1 }], /wrong size/, "x"], [[root], /belong to no file/, "x"], [[file("a")], /not a list of files/],
+    [[root, file("HEAD"), { path: "objects" }, { path: "refs" }], /could take for a repository/], [[root, { path: "d" }, { path: "d/HEAD", link: "x" }, { path: "d/objects" }], /could take for a repository/],
+    [[root, file("HEAD"), file("commondir")], /could take for a repository/], [[root, ...Array.from({ length: 100_000 }, (_, at) => ({ path: "d" + at }))], /more than 100000 entries/],
+    [[root, { path: "l", link: "x".repeat(33 * 1024 * 1024) }], /a list of files that is too long/],
   ]) {
     const place = fresh("place");
-    assert.throws(() => unpack(sent(list, content), join(place, "tree")), words, JSON.stringify(list));
-    assert.deepEqual(readdirSync(place).filter(name => name !== "tree"), [], JSON.stringify(list));
+    assert.throws(() => unpack(sent(list, content), join(place, "tree")), words, JSON.stringify(list).slice(0, 200));
+    assert.deepEqual(readdirSync(place).filter(name => name !== "tree"), [], JSON.stringify(list).slice(0, 200));
   }
   const place = fresh("place"), tree = join(place, "tree");
   assert.deepEqual(unpack(sent([root, { path: "d" }, file("d/a"), { path: "d/up", link: "../d/a" }, { path: "d/top", link: ".." }, { path: "..b", link: "d" }, { path: "s", size: 1, mode: 0o4777 }]), tree), { files: 5, bytes: 2 });
@@ -624,4 +641,8 @@ test("cancel prints the turn as it ended", () => {
   const { status, stdout, stderr } = run(["cancel", id, turn], { seeded: turn, seed: ["sh", "-c", "trap 'sleep 1; exit' TERM; sleep 30 & wait"] });
   assert.equal(status, 0, stderr);
   assert.deepEqual([JSON.parse(stdout).status, stderr], ["aborted", ""]);
+  for (const blind of ["silence", "lost"]) {
+    const unseen = run(["cancel", id, turn], { seeded: turn, seed: ["sleep", "30"], blind });
+    assert.deepEqual([unseen.status, JSON.parse(unseen.stdout).status, unseen.stderr], [0, "running", "The turn was asked to stop and has not ended yet.\n"]);
+  }
 });
