@@ -495,7 +495,9 @@ On a Worker newer than 2.12.0, a longer map continues in `PYLOT_CONFIG_2` to
 `PYLOT_CONFIG_9`, set the same way. They hold `recipes` and `templates` only.
 A name may appear once in all of them, and a recipe may use a template from
 any of them. Without `PYLOT_CONFIG`, they add to the default map, so one
-extra recipe does not have to repeat the others.
+extra recipe does not have to repeat the others. A repeated name or an
+invalid part makes `recipes` and `up` fail until you correct it. Boxes that
+are already running still answer `status`, `exec` and `down`.
 
 Choose the account label once. After the first Claude prompt records usage,
 a missing or changed label blocks new prompts, as described under
@@ -597,8 +599,20 @@ pylot devbox --provider cloudflare prompt "$id" 'Work in app/. Fix the failing t
 ```
 
 `app` lands inside the agent's working directory, so the agent can work there
-and finds the project's own `CLAUDE.md`. Take the result out with
-`exec "$id" -- git -C app diff` before the lease ends.
+and finds the project's own `CLAUDE.md`.
+
+Take the result out before the lease ends. This includes commits and new
+files, but not files git ignores:
+
+```sh
+pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd app && git add -A &&
+  git diff --cached --binary "$(git rev-list --max-parents=0 HEAD)" | gzip | base64' |
+  base64 --decode | gunzip > result.patch
+git apply result.patch
+```
+
+The encoding matters: `exec` changes line endings in long output. It stops at
+1 MiB, and `gunzip` then reports an error.
 
 Set each value with `wrangler secret put RECIPE_SITE_DEPLOY`, one secret at a
 time. `up` refuses a recipe with a missing secret or App binding and names the

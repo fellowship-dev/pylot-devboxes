@@ -70,25 +70,29 @@ export function recipeBindings(recipe) {
  * longer map continues in PYLOT_CONFIG_2 to PYLOT_CONFIG_9. Those add recipes and
  * templates only: the limits stay in PYLOT_CONFIG, and no name may appear twice. */
 export function workerConfig(env) {
-  const read = value => typeof value === "string" ? JSON.parse(value) : value;
-  const config = read(env.PYLOT_CONFIG ?? defaultConfig);
+  const main = env.PYLOT_CONFIG ?? defaultConfig;
   const more = Object.keys(env).filter(name => /^PYLOT_CONFIG_[2-9]$/.test(name)).sort();
-  if (!more.length) return parseConfig(config);
-  const whole = { ...config, recipes: { ...config?.recipes }, templates: { ...config?.templates } };
+  if (!more.length) return parseConfig(main);
+  const read = value => typeof value === "string" ? JSON.parse(value) : value;
+  const isMap = value => value !== null && typeof value === "object" && !Array.isArray(value);
+  const config = read(main);
+  if (!isMap(config) || !isMap(config.recipes) || (config.templates !== undefined && !isMap(config.templates))) {
+    throw new Error("Invalid PYLOT_CONFIG limits or recipe map");
+  }
+  // Lists, so that a name such as __proto__ still reaches the checks in parseConfig.
+  const whole = { recipes: Object.entries(config.recipes), templates: Object.entries(config.templates ?? {}) };
   for (const name of more) {
     const part = read(env[name]);
-    if (!part || typeof part !== "object" || Array.isArray(part)) throw new Error("Invalid " + name);
+    if (!isMap(part) || !Object.keys(part).length) throw new Error("Invalid " + name);
     for (const [key, entries] of Object.entries(part)) {
-      if (!["recipes", "templates"].includes(key) || !entries || typeof entries !== "object" || Array.isArray(entries)) {
-        throw new Error(name + " holds recipes and templates only");
-      }
+      if (!Object.hasOwn(whole, key) || !isMap(entries)) throw new Error(name + " holds recipes and templates only");
       for (const [entry, spec] of Object.entries(entries)) {
-        if (Object.hasOwn(whole[key], entry)) throw new Error(name + " repeats " + entry);
-        whole[key][entry] = spec;
+        if (whole[key].some(([known]) => known === entry)) throw new Error(name + " repeats " + entry);
+        whole[key].push([entry, spec]);
       }
     }
   }
-  return parseConfig(whole);
+  return parseConfig({ ...config, recipes: Object.fromEntries(whole.recipes), templates: Object.fromEntries(whole.templates) });
 }
 
 export function parseConfig(value) {

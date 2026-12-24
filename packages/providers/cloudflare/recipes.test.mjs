@@ -489,6 +489,13 @@ test("a recipe map continues in numbered variables that add recipes and template
     [[], /Invalid PYLOT_CONFIG_2/], ["{", /JSON/], [{ recipes: { b: { ...site, ref: "main" } } }, /Invalid Cloudflare recipe: b/]]) {
     assert.throws(() => workerConfig({ PYLOT_CONFIG: first, PYLOT_CONFIG_2: part }), error);
   }
+  const proto = '{"recipes":{"__proto__":' + JSON.stringify(site) + "}}";
+  for (const part of [proto, "{}"]) assert.throws(() => workerConfig({ PYLOT_CONFIG: first, PYLOT_CONFIG_2: part }), /Invalid/);
+  // A broken main map is refused, not filled in from the parts.
+  for (const main of ["null", "[]", { recipe: { a: site } }]) {
+    assert.throws(() => workerConfig({ PYLOT_CONFIG: main, PYLOT_CONFIG_2: { templates, recipes: { b: site } } }), /Invalid PYLOT_CONFIG/);
+  }
+  assert.throws(() => workerConfig({ PYLOT_CONFIG: JSON.stringify(JSON.stringify(first)) }), /Invalid PYLOT_CONFIG/);
 });
 
 test("each named operator token opens the control API and is revoked alone", async () => {
