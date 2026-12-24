@@ -255,7 +255,7 @@ test("one file is sent under the name DEST, and nothing that exists is replaced"
   const guest = write(fresh("guest"), { "taken": "mine\n", "full/file": "mine\n" });
   const before = snapshot(guest);
   for (const dest of ["taken", "full", ".", join(guest, "taken")]) {
-    const result = refused(push(join(source, "tool"), dest, { guest }), /already exists\. DEST was not changed\./);
+    const result = refused(push(join(source, "tool"), dest, { guest }), /already exists\. (Replace this file with --replace\. )?DEST was not changed\./);
     assert.deepEqual(result.calls, ["status", "status", "open"]);
     refused(push(source, dest, { guest }), /already exists/);
   }
@@ -263,6 +263,33 @@ test("one file is sent under the name DEST, and nothing that exists is replaced"
   const sent = push(join(source, "tool"), "renamed", { guest });
   assert.match(sent.stdout, /^Sent 1 file, 10 bytes in /);
   assert.equal(snapshot(guest).renamed, snapshot(source).tool);
+});
+
+test("--replace updates one file in place, whole or not at all, and nothing else", () => {
+  const source = write(fresh("source"), { "tool": "#!/bin/sh\n", "big.bin": randomBytes(2_000_000) });
+  chmodSync(join(source, "tool"), 0o755);
+  const flags = ["--replace"];
+  const guest = write(fresh("guest"), { "app/tool": "old\n", "app/kept": "mine\n" });
+  symlinkSync("kept", join(guest, "app/link"));
+  const before = snapshot(guest);
+  // Refused as a new file, with the way to do it.
+  refused(push(join(source, "tool"), "app/tool", { guest }), /app\/tool already exists\. Replace this file with --replace\. DEST was not changed\.\n$/);
+  for (const dest of ["app", "app/link", "."])
+    refused(push(join(source, "tool"), dest, { guest, flags }), /is not a regular file, so --replace leaves it alone\. DEST was not changed\.\n$/);
+  sentNothing(refused(push(source, "app/tool", { guest, flags }), /--replace needs one file as SOURCE/));
+  for (const script of [{ fail: 2 }, { damage: true }, { interrupt: "part" }])
+    refused(push(join(source, "big.bin"), "app/tool", { guest, flags, ...script }), /DEST was not changed\.\n$/);
+  assert.deepEqual(snapshot(guest), before);
+  for (const script of [{}, { twice: "close" }, { cut: { open: 1, close: 1 } }]) {
+    writeFileSync(join(guest, "app/tool"), "old\n");
+    const { status, stderr } = push(join(source, "tool"), "app/tool", { guest, flags, ...script });
+    assert.deepEqual([status, stderr], [0, ""], JSON.stringify(script));
+    assert.deepEqual(snapshot(guest), { ...before, "app/tool": snapshot(source).tool });
+  }
+  const unsure = refused(push(join(source, "tool"), "app/tool", { guest, flags, cut: { close: 9 } }), /not confirmed: DEST is the old file or the new one\. Push it again\.\n$/);
+  assert.equal(readFileSync(join(unsure.guest, "app/tool"), "utf8"), "#!/bin/sh\n");
+  // A DEST that does not exist yet is created.
+  assert.equal(push(join(source, "tool"), "app/new", { guest, flags }).status, 0);
 });
 
 test("a push that fails halfway leaves no DEST and no temporary files", () => {
@@ -294,7 +321,7 @@ test("a step whose answer is lost is sent again without harm", () => {
     assert.deepEqual([readdirSync(guest), snapshot(join(guest, "copy"))], [["copy"], snapshot(source)], JSON.stringify(script));
   }
   // Somebody else makes DEST before the last step, whose first answer is lost.
-  const taken = refused(push(source, "copy", { appear: true, cut: { close: 1 } }), /copy already exists\. DEST was not changed\.\n$/);
+  const taken = refused(push(source, "copy", { appear: true, cut: { close: 1 } }), /copy already exists\. Replace this file with --replace\. DEST was not changed\.\n$/);
   assert.deepEqual([readdirSync(taken.guest), readFileSync(join(taken.guest, "copy"), "utf8")], [["copy"], "theirs\n"]);
   assert.equal(taken.calls.filter(step => step === "close").length, 2);
   const { guest, calls } = refused(push(source, "copy", { cut: { part: 99 } }), /failed \(ECONNRESET\)\. This is not an answer from the Worker\. DEST was not changed\.\n$/);

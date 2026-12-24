@@ -434,8 +434,12 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
   [pylot-cli skill](../../skills/pylot-cli/SKILL.md) has the command.
 - **DEST** is the name the copy gets, not a directory to put it in. A relative
   one starts at the recipe's checkout, `/workspace/<repository>`. It must not
-  exist: `push` replaces nothing. To send a new version, use another DEST or
-  remove the old one first with `exec`.
+  exist. To send a new version of a directory, use another DEST or remove the
+  old one first with `exec`.
+- **`--replace`** (a client at 2.14.0 or newer) updates one file that is
+  already in the box, or creates it: SOURCE must be a single file. DEST is the
+  old file or the complete new one at every moment. A directory or a link at
+  DEST is left alone.
 - **Limits.** 100 MiB of files and 20 MiB compressed. A larger source, or a
   lease about to end, is refused before anything is sent.
 - **Failure.** DEST appears only after the size and SHA-256 of what arrived
