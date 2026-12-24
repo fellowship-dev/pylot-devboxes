@@ -2,6 +2,11 @@
 # Pylot Cloudflare provider launcher
 upstream="$HOME/.local/share/pylot-cloudflare/upstream-pylot"
 case "${1-}" in devbox|devboxes) ;; *) exec "$upstream" "$@" ;; esac
+# The released form is passed on exactly as before: nothing after it is read.
+if [ "${2-}" = --provider ] && [ "${3-}" = cloudflare ]; then
+  shift 3
+  exec "$HOME/.local/bin/pylot-cloudflare" devbox "$@"
+fi
 first=$1
 shift
 # Rebuild the arguments without the Cloudflare selector. Everything from "--"

@@ -226,7 +226,8 @@ From the next release, the selector can default to Cloudflare. With
 names no provider and no `--region` goes to Cloudflare, and one line on
 stderr says so. Pass `--region`, or unset the variable, to reach your
 existing Pylot. Without the variable nothing changes, and the 2.10.1
-selector ignores it.
+selector ignores it. Quote the prompt text as one argument; unquoted words
+`--provider`, `--region` or `--` are read as options.
 
 Run `ls` to find active boxes or `ls --all` for recent stops. Full IDs and
 unambiguous prefixes work with `status`, `exec <id> -- <argv...>`, and

@@ -38,7 +38,9 @@ the route before the first command.
   `devbox` command that names no provider and no `--region` to Cloudflare,
   with one line on stderr saying so. `--region`, or unsetting the variable,
   reaches AWS. Older launchers ignore the variable, so keep writing the flag
-  where the launcher's version is unknown.
+  where the launcher's version is unknown. Quote the prompt text as one
+  argument; unquoted words `--provider`, `--region` or `--` are read as
+  options.
 - Do not carry a command or flag across. Each section below belongs to one
   route, and the Cloudflare client rejects or misreads the AWS shapes.
 
