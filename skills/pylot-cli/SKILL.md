@@ -2,7 +2,7 @@
 name: pylot-cli
 description: Operate self-hosted devboxes with pylot-cli on either route. On AWS Lambda MicroVMs, use the pylot MCP tools when the host has them and the `pylot devbox` CLI otherwise. On Cloudflare Containers, use `pylot devbox --provider cloudflare`, which is a different command set and copies local files into a box with `push`. Use to build an image, boot a devbox, prompt the coding agent inside it, read results and logs, browse an app port, open a PR, and suspend, resume or tear it down. For writing or fixing an AWS recipe, use the devbox-recipe skill.
 metadata:
-  version: 2.14.0
+  version: 2.15.0
 ---
 
 # pylot-cli: operating devboxes
@@ -53,7 +53,7 @@ With that done:
 
 ```sh
 pylot devbox --provider cloudflare recipes                    # JSON: name -> kind, port, profile (none, claude, codex, fixture), leaseSeconds
-pylot devbox --provider cloudflare recipes --names            # one line each: name, profile, lease in minutes, browser (a client newer than 2.14.0)
+pylot devbox --provider cloudflare recipes --names            # one line each: name, profile, lease in minutes, browser (a client at 2.15.0 or newer)
 id=$(pylot devbox --provider cloudflare up web --wait)        # `web` stands for a name from `recipes`. stdout: the id only. stderr: "Starting <id>" first
 pylot devbox --provider cloudflare status "$id" --json        # state, expiresAt, remainingSeconds
 pylot devbox --provider cloudflare push "$id" . /workspace/mine   # copy local files in, uncommitted work included; DEST must not exist
@@ -134,7 +134,7 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   its lease ends, and so may a stop the Worker did not confirm: stderr then
   names the box. `--seconds N` for more than 600 seconds. Nothing in the
   box is kept. When a command may fail and you will want to look, add `--keep`
-  (a client newer than 2.14.0): if the command exits non-zero or reaches its
+  (a client at 2.15.0 or newer): if the command exits non-zero or reaches its
   limit, the box stays up and stderr has its id, the lease left and the `exec`
   and `down` commands. Go on in that box instead of starting another, then
   `down` it yourself. In every other case the box is stopped.
@@ -147,8 +147,8 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   updates that one file in place (2.14.0 or newer). For a new version of a
   directory use another DEST, or remove the old one with `exec`. Limits: 100 MiB of files, 20 MiB compressed.
   A failed push exits 1 and leaves no part of DEST.
-- **Files from the box: `pull ID SOURCE DEST [--replace]`** (a client newer
-  than 2.14.0): a report, a build, a screenshot, one file or a directory,
+- **Files from the box: `pull ID SOURCE DEST [--replace]`** (a client at
+  2.15.0 or newer): a report, a build, a screenshot, one file or a directory,
   checked by SHA-256. Ignored files come too, `.git` does not. DEST must not
   exist; `--replace` updates one file. Do not redirect `exec ID -- cat FILE`
   for a binary file: `exec` carries UTF-8 text only and damages it.
@@ -188,7 +188,7 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
 - **`exec ID -- argv`**: the `--` is required and there are no options
   (no `--cwd`, `--json`, `--timeout`). It exits with the command's exit code,
   124 when the command timed out (1 on a client older than 2.14.0), or 1 when
-  it could not run. The limit is 60 seconds; a client newer than 2.14.0 then
+  it could not run. The limit is 60 seconds; a client at 2.15.0 or newer then
   prints the `submit-exec` form to use.
   On a client at 2.13.0 or newer the command's stdout and stderr stay apart
   and unchanged. Output past 1 MiB is dropped with a `warning:` on stderr,
@@ -212,7 +212,7 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   1 otherwise. If the stream closes early it says so: run it again. Each `wait`
   prints the output from the start. Ctrl-C on `exec`, `prompt` or `wait` does
   not end the turn. `cancel ID TURN` ends it and leaves the box running. On a
-  client newer than 2.14.0 it prints the turn after it ended; an older one can
+  client at 2.15.0 or newer it prints the turn after it ended; an older one can
   still show `running`.
 - **`turns ID`** works only while the box runs. On a stopped box it exits 1
   and, with a client at 2.12.0 or newer, names `usage --turns`, which has model

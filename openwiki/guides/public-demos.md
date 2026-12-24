@@ -32,7 +32,7 @@ Node 24. Inspect the plan offline.
 A plan says `verified: false` until a checkout passes its checks.
 
 ```bash
-git clone --branch v2.14.0 https://github.com/fellowship-dev/pylot-devboxes &&
+git clone --branch v2.15.0 https://github.com/fellowship-dev/pylot-devboxes &&
 cd pylot-devboxes &&
 node scripts/check-public-recipe.mjs openseo-maintenance
 ```
