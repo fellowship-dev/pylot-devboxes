@@ -453,8 +453,8 @@ On a Worker at 2.12.0 or newer, `recipes` lists the `leaseSeconds` each recipe
 gets, so you can check that a job fits before starting a box. Startup time
 comes out of it.
 On December 24, 2026, single boxes on a Worker newer than 2.12.0 were ready
-after 14 seconds with the `fixture` profile and 29 with `claude`, against 46
-and about 50 before. `rootSetup` and `setup` add their own time.
+after about 14 seconds with the `fixture` profile and about 30 with `claude`.
+A `fixture` box took 46 before. `rootSetup` and `setup` add their own time.
 For memory-heavy builds, `instanceType` selects a named type from
 `standard-1` through `standard-4`. Recipes without an override use
 `standard-1`. Larger instances draw more from the account's shared allowances.

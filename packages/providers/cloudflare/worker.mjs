@@ -60,6 +60,7 @@ export function runtimeBoot(digest, rootSetup, profile, browser) {
   "mkdir -p /opt/pylot/node_modules/.bin",
   // The agent's CLI is the largest download, so it starts before the system packages.
   ...(agentPackage ? ["npm install --prefix /opt/pylot --no-audit --no-fund " + agentPackage + " & agent_install=$!"] : [
+    // The runtime refuses to boot unless its harness's CLI is on PATH.
     "printf '%s\\n' '#!/bin/sh' 'echo \"This recipe has no model login, so no agent CLI is installed.\" >&2; exit 1' > /opt/pylot/node_modules/.bin/claude",
     "chmod 755 /opt/pylot/node_modules/.bin/claude",
   ]),
@@ -82,6 +83,9 @@ export function runtimeBoot(digest, rootSetup, profile, browser) {
   ]),
   "mkdir -p /opt/pylot/node_modules/pylot-cli",
   "tar xzf /opt/pylot/runtime.tgz --no-same-owner --strip-components=1 -C /opt/pylot/node_modules/pylot-cli",
+  // The devbox user runs the git credential helper from here. npm made every
+  // file readable; tar keeps the modes the archive was packed with.
+  "chmod -R a+rX /opt/pylot/node_modules/pylot-cli",
   "cd /opt/pylot/node_modules/pylot-cli/node_modules/@pylot-devboxes/runtime/dist",
   "node -e \"const fs=require('node:fs'); const pkg=JSON.parse(fs.readFileSync('../../../../package.json')); fs.writeFileSync('build-info.json',JSON.stringify({version:pkg.version}));\"",
   "exec node main.js",

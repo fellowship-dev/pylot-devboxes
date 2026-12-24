@@ -442,6 +442,10 @@ test("a box downloads the runtime package alone, and an agent CLI only when it t
   assert.match(installs("claude")[0], /@anthropic-ai\/claude-code@[\d.]+ & /);
   assert.match(installs("codex")[0], /@openai\/codex@[\d.]+ & /);
   assert.equal(installs("fixture"), null);
+  // The runtime refuses to boot without an executable claude on PATH.
+  assert.match(runtimeBoot(undefined, undefined, "fixture"), /> (\/opt\/pylot\/node_modules\/\.bin\/claude)\nchmod 755 \1\n/);
+  // tar keeps the archive's modes, and the devbox user reads the credential helper.
+  assert.match(runtimeBoot(), /\ntar xzf [^\n]*\nchmod -R a\+rX \/opt\/pylot\/node_modules\/pylot-cli\n/);
   for (const profile of ["claude", "codex", "fixture"]) assert.doesNotMatch(runtimeBoot(undefined, undefined, profile), /npm install[^\n]*pylot-cli/);
 });
 
