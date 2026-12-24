@@ -214,14 +214,7 @@ A 2 GiB devbox costs about $0.13 per running hour and a 4 GiB one about $0.25 (u
 
 ## Tear it down
 
-```sh
-pylot devbox ls                                  # down every live devbox first
-aws cloudformation delete-stack --region us-east-1 --stack-name pylot-devboxes   # a temporary administrator
-```
-
-Before `delete-stack`, detach the stack's `OperatorPolicy` from `pylot-devboxes-operator` and anyone else who holds it: AWS [refuses to delete an attached policy](https://docs.aws.amazon.com/IAM/latest/APIReference/API_DeletePolicy.html), so the stack deletion would fail.
-
-From a clone, `cd packages/infra && npx cdk destroy -c namespace=<ns>` does the same.
+Follow [Uninstalling](agent-install.md#uninstalling), in its order: `down` every devbox, detach the stack's policies, then delete the stack.
 
 The bucket (it holds session archives) and the stack's three secrets, `broker/signing-keys`, `broker/fingerprint-key` (the key workload secret fingerprints are computed with) and `github-app` (the App's private key), are retained on purpose; delete them by hand if you want them gone. Secrets you created (`harness/*`, `github-token`, `workloads/recipes/*`) are not stack resources: delete them with `aws secretsmanager delete-secret`. Neither are the IAM users `pylot-devboxes-operator` and the bootstrap user: delete them in the IAM console. Uninstall the GitHub App from your account settings.
 

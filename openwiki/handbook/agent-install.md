@@ -115,8 +115,8 @@ what cost, and wait for a yes. An earlier yes does not cover a later step.
   would choose.
 - **Signing in to Cloudflare.** `wrangler login` opens the person's browser,
   and they approve there. They also confirm which account ID from
-  `wrangler whoami` to use
-  ([Cloudflare setup](cloudflare.md#setup), step 2).
+  `wrangler whoami` to use, and that the account has a `workers.dev`
+  subdomain ([Cloudflare setup](cloudflare.md#setup), step 2).
 - **Creating cloud resources.** On Cloudflare, `wrangler deploy` creates a
   Worker that uses paid Containers. On AWS, `pylot devbox init --deploy`
   creates the stack, which [costs a few dollars a month](aws-quickstart.md#cost)
@@ -436,11 +436,34 @@ A custom namespace: pull the clone, rebuild, `cdk diff`, get approval, `cdk depl
 
 ## Uninstalling
 
-```sh
-pylot devbox ls                      # as the operator: down every live devbox first
-AWS_PROFILE=pylot-bootstrap aws cloudformation delete-stack --region <region> --stack-name pylot-devboxes   # in each region; a clone can run `npx cdk destroy -c namespace=<ns>` instead
-```
+The operator cannot delete the stack: it takes a temporary administrator. **HUMAN STEP:** the person approves the deletion, creates a new access key for the bootstrap user and saves it in the `pylot-bootstrap` profile, as for [updating](#updating). They delete that key afterwards.
 
-The operator cannot delete the stack: it takes a temporary administrator. **HUMAN STEP:** the person approves the deletion, creates a new access key for the bootstrap user and saves it in the `pylot-bootstrap` profile, as for [updating](#updating). They delete that key afterwards. Before `delete-stack`, they detach the stack's `OperatorPolicy` from `<ns>-operator` and anyone else who holds it: AWS [refuses to delete an attached policy](https://docs.aws.amazon.com/IAM/latest/APIReference/API_DeletePolicy.html), so the stack deletion would fail.
+1. As the operator, `down` every live devbox. The next step takes the operator's access away.
+
+   ```sh
+   pylot devbox ls
+   ```
+
+2. As the administrator, print the ARNs of the stack's policies (operator, debug and context). Do this and the next steps in each region.
+
+   ```sh
+   aws --profile pylot-bootstrap --region <region> cloudformation describe-stacks --stack-name pylot-devboxes --query "Stacks[0].Outputs[?contains(OutputKey, 'PolicyArn')].OutputValue" --output text
+   ```
+
+3. For each ARN, list who holds the policy and detach it from every one. AWS [refuses to delete an attached policy](https://docs.aws.amazon.com/IAM/latest/APIReference/API_DeletePolicy.html), so the stack deletion would fail. For a role that IAM Identity Center manages, remove the policy from its permission set instead.
+
+   ```sh
+   aws --profile pylot-bootstrap iam list-entities-for-policy --policy-arn <arn>
+   aws --profile pylot-bootstrap iam detach-user-policy --policy-arn <arn> --user-name <name>     # a user
+   aws --profile pylot-bootstrap iam detach-role-policy --policy-arn <arn> --role-name <name>     # a role
+   aws --profile pylot-bootstrap iam detach-group-policy --policy-arn <arn> --group-name <name>   # a group
+   ```
+
+4. Delete the stack and wait. A clone can run `npx cdk destroy -c namespace=<ns>` in `packages/infra` instead.
+
+   ```sh
+   aws --profile pylot-bootstrap --region <region> cloudformation delete-stack --stack-name pylot-devboxes
+   aws --profile pylot-bootstrap --region <region> cloudformation wait stack-delete-complete --stack-name pylot-devboxes
+   ```
 
 The bucket and the stack's three secrets (`<ns>/broker/signing-keys`, `<ns>/broker/fingerprint-key`, and `<ns>/github-app`, which holds the App's private key) are retained by design; delete them by hand if wanted. Secrets the person created (`<ns>/harness/*`, `<ns>/github-token`, `<ns>/workloads/recipes/*`) are not stack resources either, nor are the IAM users `<ns>-operator` and the bootstrap user. Remove the `pylot` entry from `~/.claude.json` or `~/.codex/config.toml`, keeping the backup `install` wrote.

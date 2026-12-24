@@ -67,7 +67,7 @@ Check these before you deploy anything.
   remove it with `wrangler containers delete ID`. Delete only the
   application named after the Worker you removed: after a failed second
   deploy, the one listed belongs to the first Worker.
-- **Tools.** Bash, Node.js 22 or newer, npm and Wrangler 4.172.1 or newer
+- **Tools.** Bash, Node.js 22.19 or newer, npm and Wrangler 4.172.1 or newer
   ([Setup](#setup) step 1 installs it) on the machine you operate from. The
   Worker configuration names no image to build, so Docker is needed only to
   build the source fixture image.
@@ -123,7 +123,8 @@ Check these before you deploy anything.
 
 ## Setup
 
-Use Node.js 22 or newer, npm and Wrangler 4.172.1 or newer for this setup.
+Use Node.js 22.19 or newer, npm and Wrangler 4.172.1 or newer for this setup.
+Current Wrangler releases refuse an older Node.js.
 `pylot-cli` 2.9.0 lacks the Cloudflare companion. **HUMAN STEP** marks what
 only the person can do: an agent stops there, says what to do and waits.
 
@@ -145,18 +146,28 @@ only the person can do: an agent stops there, says what to do and waits.
 
    Everything below uses the settings of this shell. **In a new shell, repeat
    this line first.** An agent that gets a fresh shell for each command puts
-   it before every command. After step 2, also set `CLOUDFLARE_ACCOUNT_ID`
-   again. Only `wrangler` and `node install.mjs` need the `cd`.
+   it before every command.
 
    ```sh
-   prefix="$HOME/.local/share/pylot-preview" && export PATH="$HOME/.local/bin:$prefix/bin:$PATH" PYLOT_UPSTREAM="$prefix/bin/pylot" && cd "$prefix/lib/node_modules/pylot-cli/cloudflare"
+   prefix="$HOME/.local/share/pylot-preview" && export PATH="$HOME/.local/bin:$prefix/bin:$PATH" PYLOT_UPSTREAM="$prefix/bin/pylot"
    ```
+
+   Run `wrangler` and `node install.mjs`, and only those, in the package's
+   directory:
+
+   ```sh
+   cd "$prefix/lib/node_modules/pylot-cli/cloudflare"
+   ```
+
+   Never put that `cd` before `push` or `git apply`. They work on the current
+   directory, so return to your project first.
 
    If `wrangler --version` fails or prints less than 4.172.1, install Wrangler
    beside the CLI, which needs no administrator rights:
 
    ```sh
    npm install --global --prefix "$prefix" wrangler@4
+   hash -r
    ```
 
 2. This step creates a **new Worker**.
@@ -166,8 +177,9 @@ only the person can do: an agent stops there, says what to do and waits.
    **HUMAN STEP:** `wrangler login` opens a browser, where the person signs in
    and approves. If their browser is on another machine, use
    `wrangler login --device`. `wrangler whoami` then lists their accounts with
-   the ID of each, and the person confirms which one to use. Set that ID for
-   every Wrangler command.
+   the ID of each, and the person confirms which one to use. Every
+   `wrangler` command from here on needs that ID, `wrangler deploy` included:
+   in a new shell, repeat the `export` too.
 
    ```sh
    wrangler login
@@ -179,11 +191,13 @@ only the person can do: an agent stops there, says what to do and waits.
    subdomain, and a new account may have none. The person finds or chooses it
    under **Workers & Pages** in the dashboard
    ([Cloudflare's instructions](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)).
-   Without one, `wrangler deploy` offers to register it in a terminal. An
-   agent without a terminal gets an error with a registration link instead,
-   and nothing is uploaded.
+   An agent does not deploy until the person confirms that the subdomain
+   exists. Without one, `wrangler deploy` asks a person whether to register it.
+   When Wrangler detects a coding agent it does not ask: it tries to register
+   a subdomain for the whole account, named after `package.json` or the
+   current directory.
 
-   Deployment uses paid Containers, so an agent gets the person's yes first.
+   Deployment uses paid Containers, so an agent also gets the person's yes to that.
    Replace the example URL with the Worker URL printed by deploy.
 
    ```sh
@@ -295,6 +309,7 @@ and with no Worker change. Use it for uncommitted work, or for a private
 repository the box has no credential for.
 
 ```sh
+cd /path/to/your/project
 pylot devbox --provider cloudflare push "$id" . /workspace/mine
 pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && npm test'
 ```

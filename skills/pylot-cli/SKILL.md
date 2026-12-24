@@ -128,7 +128,8 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   A failed push exits 1 and leaves no part of DEST.
 - **The changes back out.** For a DEST made with `--commit`, this writes one
   patch with everything since the push: commits, uncommitted edits, new and
-  binary files, deletions. Files git ignores are left out.
+  binary files, deletions. Files git ignores are left out,
+  and a git repository the guest creates inside DEST comes back without its files.
 
   ```sh
   pylot devbox --provider cloudflare exec "$id" -- bash -c 'set -eo pipefail; cd /workspace/mine; git add -A; git diff --cached --binary "$(git reflog --format=%H | tail -n 1)" | gzip | base64' | base64 --decode | gunzip > ../changes.patch
