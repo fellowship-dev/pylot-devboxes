@@ -2,7 +2,7 @@
 name: pylot-cli
 description: Operate self-hosted devboxes with pylot-cli on either route. On AWS Lambda MicroVMs, use the pylot MCP tools when the host has them and the `pylot devbox` CLI otherwise. On Cloudflare Containers, use `pylot devbox --provider cloudflare`, which is a different command set. Use to build an image, boot a devbox, prompt the coding agent inside it, read results and logs, browse an app port, open a PR, and suspend, resume or tear it down. For writing or fixing an AWS recipe, use the devbox-recipe skill.
 metadata:
-  version: 2.10.1
+  version: 2.11.0
 ---
 
 # pylot-cli: operating devboxes
@@ -28,13 +28,14 @@ the route before the first command.
   `ls` is unknown to the other.
 - Write `--provider cloudflare` as the two words right after `devbox`. A
   launcher in front of the AWS CLI reads the flag, removes it and hands the
-  rest to `pylot-cloudflare`. The launcher installed with 2.10.1 and earlier
-  matches only that position: written anywhere else, the whole command goes
-  to the AWS CLI, which has no such option and fails with an AWS error. From
-  the next release the launcher also accepts the flag, or
-  `--provider=cloudflare`, anywhere before a `--`. What follows `--` is the
-  guest's command and is never read.
-- From the next release, `export PYLOT_DEFAULT_PROVIDER=cloudflare` sends a
+  rest to `pylot-cloudflare`. That position works with every launcher. The
+  launcher installed with 2.11.0 also accepts the flag, or
+  `--provider=cloudflare`, anywhere after `devbox` and before a `--`; launchers
+  from 2.10.1 and earlier match only the first position, and written anywhere
+  else the whole command goes to the AWS CLI, which rejects it with an
+  unknown-option error (exit 2). What follows `--` is the guest's command and
+  is never read.
+- With the 2.11.0 launcher, `export PYLOT_DEFAULT_PROVIDER=cloudflare` sends a
   `devbox` command that names no provider and no `--region` to Cloudflare,
   with one line on stderr saying so. `--region`, or unsetting the variable,
   reaches AWS. Older launchers ignore the variable, so keep writing the flag
