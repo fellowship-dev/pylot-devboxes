@@ -2,7 +2,7 @@
 name: devbox-recipe
 description: Write, convert or repair a pylot-devboxes recipe for the AWS route (a YAML file) so a coding agent can boot a repo, run its app and tests, and push work. Use when asked to "set up a devbox", "write a recipe", go from "devcontainer to devbox" (or from a Codex / Claude Code cloud setup script), or "make this repo agent-ready". Agent-agnostic; works for Claude Code and Codex in the first-release profile. Cloudflare recipes are a different format that this skill does not cover.
 metadata:
-  version: 2.11.0
+  version: 2.12.0
 ---
 
 # Devbox recipe

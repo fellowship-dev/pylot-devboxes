@@ -46,7 +46,7 @@
   },
   "pylotPublish": {
     "name": "pylot-cli",
-    "version": "2.11.0",
+    "version": "2.12.0",
     "description": "Self-hosted devboxes for coding agents with an offline OpenSEO replay, AWS and a Cloudflare preview",
     "bundle": [
       "@pylot-devboxes/core",

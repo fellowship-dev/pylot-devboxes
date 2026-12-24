@@ -339,7 +339,7 @@ async function main([group, command, ...args]) {
     console.error("Starting " + id);
     try {
       const box = await provider.create({ devboxId: id, recipe, buildId, label });
-      if (box.label !== label) console.error("The Worker did not record the label. It needs a Worker newer than 2.11.0.");
+      if (box.label !== label) console.error("The Worker did not record the label. It needs a Worker at 2.12.0 or newer.");
       if (wait) await provider.waitUntilReady(id, { started: true, stopHint: !downOnFailure });
     } catch (error) {
       if (error.refused) throw error; // Nothing started, so there is no box to check or stop.
