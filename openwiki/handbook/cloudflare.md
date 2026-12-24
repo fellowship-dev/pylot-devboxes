@@ -449,6 +449,11 @@ say goes to stderr.
   never past 15 seconds before the lease ends. Starting the box and copying are not counted.
 - **Files made in the box are lost.** Print what you need, or use `up`, `push`
   and `exec` when you want to look around afterwards.
+- **`--keep`** (a client newer than 2.14.0) leaves the box running when the
+  command itself exits with a code other than 0 or reaches its time limit.
+  stderr then has the box ID, the seconds left on the lease, and the `exec` and
+  `down` commands. The exit code stays the command's. After a command that
+  worked, a signal, or a failure before the command ran, the box is stopped as usual.
 - `--label`, `--ref` and `--commit` work as in `up` and `push`.
 
 **Ctrl-C** on `exec`, `prompt` or `wait` ends only the client. The turn goes on
@@ -630,11 +635,15 @@ runtime keeps the first 1 MiB of a command's output, stdout and stderr
 together. It drops the rest without changing the exit code, and a newer client
 then prints a `warning:` line on stderr. Check for that line before you use a
 saved file. When a command runs into its time limit, `exec` and `wait` exit
-with 124 on a client at 2.14.0 or newer, and with 1 on an older one.
+with 124 on a client at 2.14.0 or newer, and with 1 on an older one. A client
+newer than 2.14.0 then also prints the `submit-exec` form for a longer command
+after an `exec`.
 
 **Long commands.** The runtime cleans up the process group when an exec
 turn finishes. A shell that backgrounds a build and exits will lose that
-build even if the box is healthy. With the source companion, submit the
+build even if the box is healthy. If the build still held the command's output,
+a client at 2.13.0 or newer prints a `warning:` line about it. If its output was
+redirected, the runtime reports nothing. With the source companion, submit the
 foreground command as a tracked turn instead. Give it a timeout in whole
 seconds within the remaining lease. The CLI exits with a turn ID.
 The default `runtime-probe` recipe in this example has a 720-second lease.
@@ -716,7 +725,9 @@ For a longer build, set `leaseSeconds` on that recipe. The supported range
 is 120 through 3,600 seconds. Other recipes continue to use the Worker default.
 On a Worker at 2.12.0 or newer, `recipes` lists the `leaseSeconds` each recipe
 gets, so you can check that a job fits before starting a box. Startup time
-comes out of it.
+comes out of it. With a client newer than 2.14.0, `recipes --names` prints one
+line per recipe instead of the JSON: name, profile, lease in whole minutes, and
+`browser` if it has one.
 On December 24, 2026, single boxes on a Worker at 2.13.0 or newer were ready
 after about 14 seconds with the `fixture` profile and about 30 with `claude`.
 A `fixture` box took 46 before. `rootSetup` and `setup` add their own time.

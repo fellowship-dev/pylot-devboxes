@@ -27,7 +27,7 @@ export const httpRuntimeClient = () => ({
 writeFileSync(file("package.json"), '{"type":"module"}');
 writeFileSync(file("control.mjs"), `
 import { appendFileSync, writeFileSync } from "node:fs";
-const { states, up = 202, down = 200, labels = true, unknownToken, version, interrupt, signal = "SIGINT", skip } = JSON.parse(process.env.SCRIPT);
+const { states, up = 202, down = 200, labels = true, unknownToken, version, recipes = {}, interrupt, signal = "SIGINT", skip } = JSON.parse(process.env.SCRIPT);
 let { full = 0 } = JSON.parse(process.env.SCRIPT);
 // "skip" moves the clock on: by that many seconds at a refused up, and by 61 at each status read.
 let later = 0;
@@ -40,7 +40,7 @@ globalThis.fetch = async (url, { body }) => {
   const route = pathname.split("/").at(-1), payload = body && JSON.parse(body);
   appendFileSync(process.env.CALLS, route + "\\n");
   if (unknownToken) return new Response(null, { status: 404 });
-  if (route === "recipes") return Response.json({ version, recipes: {} });
+  if (route === "recipes") return Response.json({ version, recipes });
   if (route === "status" && !searchParams.has("id"))
     return Response.json({ devboxes: states.map(state => box("${id}", state)) });
   if (route === "up" && interrupt === "asleep") setTimeout(() => process.kill(process.pid, signal), 300);
@@ -322,6 +322,20 @@ test("version prints both versions with one request, and unknown for a Worker th
   const refused = run({ states: [], unknownToken: true }, ["version"]);
   assert.deepEqual([refused.status, refused.stdout], [1, client]);
   assert.match(refused.stderr, /did not accept this operator token/);
+});
+
+test("recipes prints the Worker's JSON, and --names one line per recipe", () => {
+  const recipes = { web: { kind: "runtime", port: 8080, profile: "claude", leaseSeconds: 2100 }, "short-1": { kind: "runtime", port: 8080, profile: "fixture", leaseSeconds: 170 },
+    pages: { kind: "runtime", port: 8080, profile: "codex", previewPort: 3000, browser: "chromium", leaseSeconds: 1200 }, old: { kind: "pony", port: 8787, profile: "none" } };
+  const printed = (...args) => {
+    const { status, stdout, stderr, calls } = run({ states: [], recipes }, ["recipes", ...args]);
+    assert.deepEqual([status, stderr, calls], [0, "", ["recipes"]]);
+    return stdout;
+  };
+  assert.equal(printed(), JSON.stringify(recipes, null, 2) + "\n");
+  assert.equal(printed("--names"), "web claude 35 min\nshort-1 fixture 2 min\npages codex 20 min browser\nold none ? min\n");
+  assert.match(run({ states: [] }, ["recipes", "web", "--names"]).stderr, /Unsupported command or arguments/);
+  assert.match(run({ states: [] }, ["--help"]).stdout, /\n  recipes --names  /);
 });
 
 test("ls and list print the label of a box that has one", () => {

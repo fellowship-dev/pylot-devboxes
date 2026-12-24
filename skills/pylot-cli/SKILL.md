@@ -53,6 +53,7 @@ With that done:
 
 ```sh
 pylot devbox --provider cloudflare recipes                    # JSON: name -> kind, port, profile (none, claude, codex, fixture), leaseSeconds
+pylot devbox --provider cloudflare recipes --names            # one line each: name, profile, lease in minutes, browser (a client newer than 2.14.0)
 id=$(pylot devbox --provider cloudflare up web --wait)        # `web` stands for a name from `recipes`. stdout: the id only. stderr: "Starting <id>" first
 pylot devbox --provider cloudflare status "$id" --json        # state, expiresAt, remainingSeconds
 pylot devbox --provider cloudflare push "$id" . /workspace/mine   # copy local files in, uncommitted work included; DEST must not exist
@@ -132,7 +133,11 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   A client that is killed (`kill -9`, a second Ctrl-C) may leave the box until
   its lease ends, and so may a stop the Worker did not confirm: stderr then
   names the box. `--seconds N` for more than 600 seconds. Nothing in the
-  box is kept.
+  box is kept. When a command may fail and you will want to look, add `--keep`
+  (a client newer than 2.14.0): if the command exits non-zero or reaches its
+  limit, the box stays up and stderr has its id, the lease left and the `exec`
+  and `down` commands. Go on in that box instead of starting another, then
+  `down` it yourself. In every other case the box is stopped.
 - **Your local files in the box: `push ID SOURCE DEST`** (a client at
   2.12.0 or newer). Do not pack and encode files into `exec` arguments yourself. From a
   git repository it sends tracked and untracked files and leaves ignored ones
@@ -183,7 +188,8 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
 - **`exec ID -- argv`**: the `--` is required and there are no options
   (no `--cwd`, `--json`, `--timeout`). It exits with the command's exit code,
   124 when the command timed out (1 on a client older than 2.14.0), or 1 when
-  it could not run.
+  it could not run. The limit is 60 seconds; a client newer than 2.14.0 then
+  prints the `submit-exec` form to use.
   On a client at 2.13.0 or newer the command's stdout and stderr stay apart
   and unchanged. Output past 1 MiB is dropped with a `warning:` on stderr,
   and the exit code does not change.
@@ -199,7 +205,8 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
 - **`submit-exec ID SECONDS -- argv`** is for a command longer than `exec`
   allows. `SECONDS` is a whole number up to 3,600 and is refused when it
   exceeds the remaining lease. Do not background a command inside `exec`
-  instead: the runtime cleans up the process group when the exec ends.
+  instead: the runtime cleans up the process group when the exec ends. If that
+  process's output is redirected, nothing tells you that it was killed.
 - **`wait ID TURN`** follows one turn until it ends or the lease does. For a
   command it exits with the command's exit code; for a model turn 0 when done,
   1 otherwise. If the stream closes early it says so: run it again. Each `wait`
