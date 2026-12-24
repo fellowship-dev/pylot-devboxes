@@ -332,12 +332,20 @@ test("a command's output is passed on unchanged, and its stderr stays apart", ()
   assert.equal(run({ states: [ready] }, ["prompt", id, "go"], { EVENTS: JSON.stringify(tool) }).stdout, "listed\n");
 });
 
-test("a reader that closes the pipe early ends exec without a stack trace", () => {
-  // More than a pipe holds, so the last write always finds the reader gone.
-  const events = Array.from({ length: 90 }, () => ({ type: "tool_result", id: "one", name: "stdout", output: "x".repeat(999) + "\n" }));
-  const piped = spawnSync("bash", ["-c", '"$0" "$@" | head -c 1; echo " ${PIPESTATUS[0]}"', process.execPath,
-    "--import", pathToFileURL(file("control.mjs")).href, cli, "devbox", "exec", id, "--", "true"], { encoding: "utf8", env: {
+test("a reader that closes a pipe early ends exec quietly, and only exec", () => {
+  // More than a pipe holds, so a later write always finds the reader gone.
+  const lines = name => Array.from({ length: 90 }, () => ({ type: "tool_result", id: "one", name, output: "x".repeat(999) + "\n" }));
+  const piped = (script, events, args) => spawnSync("bash", ["-c", script, process.execPath,
+    "--import", pathToFileURL(file("control.mjs")).href, cli, "devbox", ...args], { encoding: "utf8", env: {
     PATH: process.env.PATH, HOME: home, PYLOT_CLOUDFLARE_CONFIG: file("profile.json"),
     SCRIPT: JSON.stringify({ states: [ready] }), CALLS: file("calls"), SENT: file("sent"), EVENTS: JSON.stringify(events) } });
-  assert.deepEqual([piped.stdout, piped.stderr], ["x 141\n", "Turn one\n"]);
+  const exec = ["exec", id, "--", "true"];
+  const out = piped('"$0" "$@" | head -c 1; echo " ${PIPESTATUS[0]}"', lines("stdout"), exec);
+  assert.deepEqual([out.stdout, out.stderr], ["x 141\n", "Turn one\n"]);
+  // Losing the reader of stderr does not cost the command's stdout.
+  const kept = piped('"$0" "$@" 2> >(head -c 1 >/dev/null)', [...lines("stderr"), { type: "tool_result", id: "one", name: "stdout", output: "kept" }], exec);
+  assert.deepEqual([kept.status, kept.stdout], [0, "kept"]);
+  // `up` did its work, so its exit code must not suggest otherwise.
+  const up = piped('"$0" "$@" | true; echo "${PIPESTATUS[0]}"', [], ["up", "web"]);
+  assert.equal(up.stdout, "0\n", up.stderr);
 });

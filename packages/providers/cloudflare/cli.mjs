@@ -202,6 +202,13 @@ async function runTurn(config, provider, box, command, args) {
   } else {
     [turnId] = args;
   }
+  // A reader such as `head` may close the pipe early. End then as other commands do, with SIGPIPE's
+  // code. Only here: elsewhere a changed exit code could make a caller repeat an `up` that worked.
+  process.stdout.on("error", error => {
+    if (error.code !== "EPIPE") throw error;
+    process.exit(141);
+  });
+  process.stderr.on("error", error => { if (error.code !== "EPIPE") throw error; }); // stdout goes on.
   console.error("Turn " + turnId);
   const timeout = Math.max(1, Date.parse(box.expiresAt) - Date.now());
   const signal = AbortSignal.timeout(timeout);
@@ -393,12 +400,6 @@ async function main([group, command, ...args]) {
   if (!port) throw new Error(boxes[0].recipe + " does not expose that port");
   await forward(config, provider, boxes[0], port);
 }
-
-// A reader such as `head` may close the pipe early. End as other commands do then, with SIGPIPE's code.
-process.stdout.on("error", error => {
-  if (error.code !== "EPIPE") throw error;
-  process.exit(141);
-});
 
 main(process.argv.slice(2)).catch((error) => {
   console.error("error: " + error.message);

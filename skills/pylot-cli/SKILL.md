@@ -164,8 +164,9 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   the id, and `ls --all` shows it among recent stops. Stop only ids you
   started and recorded.
 - **Exit codes** are 0, or 1 with `error: <reason>` on stderr, plus the
-  command's own code from `exec` and `wait`. The AWS exit-code list below
-  does not apply.
+  command's own code from `exec` and `wait`. On a client newer than 2.12.0,
+  `exec`, `wait` and `prompt` exit 141 when the reader of their output, such as
+  `head`, closes the pipe first. The AWS exit-code list below does not apply.
 - **Not in this command set:** `prompt --wait`, `--out`, `turn`, `logs`,
   `abort` (use `cancel`), `recipe ls`, `recipe validate` and `recipe sync`
   (`recipes` only lists; recipes change in the Worker's configuration), `suspend`, `resume`, `persist`, `rerun`, `watch`, `shell`,
