@@ -110,8 +110,9 @@ Check these before you deploy anything.
    ```
 
    `up --wait` prints the box ID once the box is ready. It stops waiting
-   after three minutes, and a box that started keeps running until `down`
-   or the end of its lease. `status` prints the recipe, the state and when
+   after three minutes, or up to four if it first had to wait for a free
+   slot. A box that started keeps running until `down` or the end of its
+   lease. `status` prints the recipe, the state and when
    the lease ends. `down` prints the ID followed by `terminated`. The last
    command should show `"state": "terminated"`. If the wait fails, take the
    ID from the error, or from the `Starting` line that `up` printed first,
