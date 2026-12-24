@@ -24,7 +24,7 @@ pylot-cloudflare devbox wait "$id" "$turn"
 After submission the operator can disconnect. Reconnect before the
 lease ends and use the same box ID. Check the turn list if an acknowledgement
 was lost. Repeating a submission without a request ID starts another turn. Follow-up prompts share the
-running guest's conversation. Teardown ends this session.
+running guest's conversation. Teardown ends this session and its turn list.
 
 ## Retry a submission or cancel a turn
 

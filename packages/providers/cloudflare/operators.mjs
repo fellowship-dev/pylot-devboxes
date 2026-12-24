@@ -5,11 +5,13 @@ export const OPERATOR_NAME = new RegExp("^" + NAME + "$");
 export const OPERATOR_BINDING = new RegExp("^DEVBOX_ACCESS(?:_" + NAME + ")?$");
 const NAMED_TOKEN = /^[a-f0-9]{64}$/;
 
+// Maps each accepted token to the operator it names: <NAME>, or "default" for
+// DEVBOX_ACCESS. Names are uppercase, so none collides with "default".
 export function operatorTokens(env) {
-  return Object.entries(env)
+  return new Map(Object.entries(env)
     .filter(([name, value]) => typeof value === "string" && value &&
       (name === "DEVBOX_ACCESS" || (OPERATOR_BINDING.test(name) && NAMED_TOKEN.test(value))))
-    .map(([, value]) => value);
+    .map(([name, value]) => [value, name.slice("DEVBOX_ACCESS_".length) || "default"]));
 }
 
 export function operatorAccess(bindings) {

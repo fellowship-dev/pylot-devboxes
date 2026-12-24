@@ -17,16 +17,19 @@ const usage = `pylot-cloudflare devbox <command>
   builds RECIPE              List the recipe's builds
   promote RECIPE BUILD       Select a verified candidate
   rollback RECIPE BUILD      Restore a previous verified release
-  up RECIPE [--build BUILD] [--wait [--down-on-failure]]
+  up RECIPE [--build BUILD] [--label TEXT] [--wait [--down-on-failure]]
                              Launch the default or a verified build. The last
                              flag stops the box if it does not become ready
+                             TEXT marks the box in ls and status: up to 160
+                             letters, digits and _ . : @ + -
   up pony [--wait]           Start the pinned Pony app on Cloudflare
   up runtime-probe [--wait] Exercise a Pylot runtime with a test broker
   up claude-pony [--wait]   Start a private Claude devbox for public Pony
   ls [--all]                 List active devboxes or include recent stops
+                             (also: list)
   usage --turns --account ALIAS --since ISO --until ISO --json
   export --all --format json --limit N --from ISO --to ISO [--allow-partial]
-  recipes                    List recipes and credential profiles
+  recipes                    List recipes, credential profiles and leases
   recipes --secrets NAME     Check declared recipe bindings by name without launching
   status <id>                Check Cloudflare state and service readiness
   forward <id> <port>        Forward Pony (8787), status (8080) or declared previewPort
@@ -34,13 +37,15 @@ const usage = `pylot-cloudflare devbox <command>
   submit <id> <text>         Queue one guest turn and print its ID
   submit-once <id> UUIDv4 <text>  Return the same turn ID on retry
   cancel <id> <turn-id>      Ask the runtime to abort a turn
-  turns <id>                 List runtime turn summaries as JSON
+  turns <id>                 List runtime turn summaries as JSON. They end
+                             with the box. usage --turns outlives it
   submit-exec <id> <seconds> -- <argv...>  Start a tracked command and print its turn ID
   exec <id> -- <argv...>     Run a command in a Pylot runtime and wait
   wait <id> <turn-id>        Reattach to a runtime turn
   inference-receipt <full-id>  Read grant state and reserved requests and output tokens
   revoke-inference <id>      Revoke a scoped model grant without stopping the box
   down <id>                  Stop this exact devbox and verify shutdown
+<command> --help prints this text. pylot-cloudflare --version prints the version.
 IDs may be full UUIDs or unique prefixes. Use --json with ls or status.
 up --wait, forward and the commands that reach the runtime wait while a box
 boots: ${DEFAULT_WAIT_SECONDS} seconds unless PYLOT_CLOUDFLARE_WAIT_SECONDS is set (0 to 3600, 0 checks
@@ -54,6 +59,26 @@ function waitLimit(value = process.env.PYLOT_CLOUDFLARE_WAIT_SECONDS) {
   return Number(value);
 }
 
+// The installer records the version beside the client it copies. In the package
+// it is the package's own. A source checkout has no release version to state.
+async function version() {
+  for (const path of ["./version.json", "../package.json"]) {
+    const text = await readFile(new URL(path, import.meta.url), "utf8").catch(() => null);
+    if (text) return JSON.parse(text).version;
+  }
+  return "source checkout, no release version";
+}
+
+const isHelp = arg => arg === "--help" || arg === "-h";
+
+// After "--" the words are the guest's, and after a prompt command's first
+// word they can be prompt text.
+function asksHelp(command, args) {
+  if (isHelp(args[0])) return true;
+  const end = args.indexOf("--");
+  return !["prompt", "submit", "submit-once"].includes(command) && args.slice(0, end < 0 ? undefined : end).some(isHelp);
+}
+
 async function openProvider(operator = false) {
   const configPath = process.env.PYLOT_CLOUDFLARE_CONFIG ??
     join(homedir(), ".config", "pylot-cloudflare", "profile.json");
@@ -64,7 +89,8 @@ async function openProvider(operator = false) {
   }
   const access = operatorAccess(JSON.parse(await readFile(config.bindingsFile, "utf8")));
   const bakeAccess = operator ? process.env.PYLOT_CLOUDFLARE_BAKE_ACCESS : undefined;
-  return { config, provider: new CloudflareProvider({ origin: config.origin, access, bakeAccess, waitSeconds: waitLimit() }) };
+  return { config, provider: new CloudflareProvider({ origin: config.origin, access, bakeAccess,
+    bindingsFile: config.bindingsFile, waitSeconds: waitLimit() }) };
 }
 
 async function resolve(provider, input) {
@@ -167,7 +193,11 @@ async function stopUnready(provider, id) {
 }
 
 async function main([group, command, ...args]) {
-  if (!group || group === "--help" || (group === "devbox" && (!command || command === "--help"))) {
+  if (group === "--version") return console.log(await version());
+  if (command === "list") command = "ls";
+  // A command is one the usage text lists. Any other gets the error below.
+  const known = usage.includes("\n  " + command + " ");
+  if (!group || isHelp(group) || (group === "devbox" && (!command || isHelp(command) || (known && asksHelp(command, args))))) {
     console.log(usage);
     return;
   }
@@ -256,17 +286,19 @@ async function main([group, command, ...args]) {
     return;
   }
   if (command === "up") {
-    const { recipe, buildId, wait, downOnFailure } = buildArgs;
+    const { recipe, buildId, label, wait, downOnFailure } = buildArgs;
 
     const id = randomUUID();
     console.error("Starting " + id);
     try {
-      await provider.create({ devboxId: id, recipe, buildId });
+      const box = await provider.create({ devboxId: id, recipe, buildId, label });
+      if (box.label !== label) console.error("The Worker did not record the label. It needs a Worker newer than 2.11.0.");
       if (wait) await provider.waitUntilReady(id, { started: true, stopHint: !downOnFailure });
     } catch (error) {
-      const message = error.message.includes(id) ? error.message : error.message.replace(/\.?$/, ".") +
-        " Devbox ID: " + id + ". If it started, it runs until its lease ends. Check it with: pylot-cloudflare devbox status " + id + ".";
-      throw new Error(message + (downOnFailure ? await stopUnready(provider, id) : ""));
+      const stopped = downOnFailure ? await stopUnready(provider, id) : "";
+      const message = error.message.includes(id) ? error.message : error.message.replace(/\.?$/, ".") + " Devbox ID: " + id + "." +
+        (stopped ? "" : " If it started, it runs until its lease ends. Check it with: pylot-cloudflare devbox status " + id);
+      throw new Error(message + stopped);
     }
     console.log(id);
     return;
@@ -276,8 +308,9 @@ async function main([group, command, ...args]) {
     if (json) console.log(JSON.stringify(command === "ls" ? boxes : boxes[0], null, 2));
     else for (const box of boxes) {
       const remaining = box.remainingSeconds == null ? "" : " (" + box.remainingSeconds + "s remaining)";
+      const label = box.label ? " label " + box.label : "";
       const ended = box.endReason ? " ended " + box.endReason : "";
-      console.log(box.id, box.recipe, box.state, "lease ends " + box.expiresAt + remaining + ended);
+      console.log(box.id, box.recipe, box.state, "lease ends " + box.expiresAt + remaining + label + ended);
     }
     return;
   }
@@ -289,6 +322,11 @@ async function main([group, command, ...args]) {
     await provider.terminate(boxes[0].id);
     console.log(boxes[0].id + " terminated");
     return;
+  }
+  if (command === "turns" && boxes[0].state === "terminated") {
+    throw new Error("The Cloudflare devbox " + boxes[0].id + " has stopped" + (boxes[0].endReason ? " (" + boxes[0].endReason + ")" : "") +
+      ", so its turn summaries are gone. If the Worker keeps usage, read its model turns, without their text, with: " +
+      "pylot-cloudflare devbox usage --turns --account ALIAS --since ISO --until ISO --json");
   }
   if (boxes[0].state === "booting") console.error("Waiting for " + boxes[0].id + " to finish booting");
   if (["prompt", "submit", "submit-once", "submit-exec", "turns", "exec", "wait", "cancel"].includes(command)) {

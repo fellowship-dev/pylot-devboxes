@@ -43,6 +43,10 @@ export const CAPABILITIES = Object.freeze({
 export const DEFAULT_WAIT_SECONDS = 180;
 const POLL_MS = 1500;
 
+// These routes exist on every Worker, so a 404 from one of them is about the
+// operator token or the origin.
+const ALWAYS_SERVED = new Set(["status", "status?all=1", "recipes", "up"]);
+
 // Says which devbox is not ready, in which state, why, and whether it still
 // runs. `booting` means the caller knows the box was never ready before this.
 function notReady(id, box, { booting, waited, stopHint }) {
@@ -71,10 +75,11 @@ export class CloudflareProvider {
   #origin;
   #access;
   #bakeAccess;
+  #bindingsFile;
   #waitSeconds;
   #pause;
 
-  constructor({ origin, access, bakeAccess, waitSeconds = DEFAULT_WAIT_SECONDS, pause = sleep }) {
+  constructor({ origin, access, bakeAccess, bindingsFile, waitSeconds = DEFAULT_WAIT_SECONDS, pause = sleep }) {
     const url = new URL(origin);
     if (url.protocol !== "https:" || url.port || url.pathname !== "/" ||
         url.search || url.hash || url.username || url.password ||
@@ -85,6 +90,7 @@ export class CloudflareProvider {
     this.#origin = url.origin;
     this.#access = access;
     this.#bakeAccess = bakeAccess;
+    this.#bindingsFile = bindingsFile;
     this.#waitSeconds = waitSeconds;
     this.#pause = pause;
   }
@@ -119,6 +125,10 @@ export class CloudflareProvider {
       return result;
     }
     if (response.status === 404 && allowMissing) return undefined;
+    if (response.status === 404 && ALWAYS_SERVED.has(route)) {
+      throw new Error("The Worker did not accept this operator token, or the origin is wrong. Check the origin in the profile, and that the token in " +
+        (this.#bindingsFile ?? "the bindings file") + " is bound on the Worker.");
+    }
     if (response.status === 409) throw new Error((await response.json().catch(() => ({}))).error ?? "Cloudflare rejected the start. Inspect the devbox with ls --all.");
     if (response.status === 412) {
       const { error } = (await response.json().catch(() => null)) ?? {};
@@ -156,9 +166,9 @@ export class CloudflareProvider {
     return { build };
   }
 
-  async create({ devboxId, recipe, buildId }) {
+  async create({ devboxId, recipe, buildId, label }) {
     if (buildId !== undefined && !uuidPattern.test(buildId)) throw new Error("Invalid build ID");
-    const response = await this.#control("up", { id: devboxId, recipe, buildId });
+    const response = await this.#control("up", { id: devboxId, recipe, buildId, label });
     if (response.id !== devboxId || !response.running || (buildId && response.buildId !== buildId)) {
       throw new Error("Cloudflare did not confirm the requested devbox start");
     }
@@ -211,6 +221,8 @@ export class CloudflareProvider {
 
   async get(id) {
     const result = await this.#control("status?id=" + encodeURIComponent(id), undefined, { allowMissing: true });
+    // The Worker also answers 404 to a token it does not know. A listing fails then.
+    if (!result) await this.list();
     return result?.devbox;
   }
 

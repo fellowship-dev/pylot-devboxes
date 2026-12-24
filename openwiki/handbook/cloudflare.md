@@ -12,6 +12,7 @@ sources:
   - resource: repo://packages/providers/cloudflare/worker.mjs
   - resource: repo://packages/providers/cloudflare/inference.mjs
   - resource: repo://packages/providers/cloudflare/install.mjs
+  - resource: repo://packages/providers/cloudflare/operators.mjs
   - resource: repo://packages/providers/cloudflare/usage.mjs
   - resource: repo://packages/providers/cloudflare/skills.mjs
   - resource: repo://packages/providers/cloudflare/bakes.mjs
@@ -235,6 +236,34 @@ unambiguous prefixes work with `status`, `exec <id> -- <argv...>`, and
 verbs. Use `up pony --wait` and `forward <id> 8787` for the standalone app.
 Port 8080 forwarding exposes read-only runtime status.
 
+**Help and version.** After 2.11.0, `--help` or `-h` after any command prints
+the command list, exits 0 and needs no profile or Worker. Everything after a
+`--` belongs to the guest command. After `prompt`, `submit` and `submit-once`
+the flag is read only as the first word; later it is prompt text.
+`pylot-cloudflare --version` prints the version of the package the client was
+installed from. Installed from a source checkout it says there is none.
+`list` is the same as `ls`.
+
+**Who started a box.** `ls --json` and `status <id> --json` return
+`operator`, the token that started the box: `default` for `DEVBOX_ACCESS`, or
+the `<NAME>` of `DEVBOX_ACCESS_<NAME>`. To tell apart boxes started with the
+same token, add a label: `up claude-pony --label run-42`. It takes 1 to 160
+letters, digits and `_ . : @ + -`, starting with a letter, digit or
+underscore, and comes back as `label`. Without `--json`, the line of a
+labelled box shows `label run-42`. Every operator can read both fields, so
+put nothing private in a label. This is attribution, not access: any operator
+token can still stop any box. Both fields need a Worker newer than 2.11.0,
+and boxes started before it was deployed have neither. With an older Worker,
+`up --label` starts the box and says on stderr that the label was not recorded.
+
+**When the token is refused.** The Worker answers 404 to a token it does not
+know, as it does for an unknown address. After 2.11.0, the client then says
+that the Worker did not accept the token, or that the origin is wrong, and
+names the local bindings file to check. `No Cloudflare devbox matches that ID`
+means the token was accepted. A `DEVBOX_ACCESS_<NAME>` secret that is not 64
+lowercase hex characters counts as unknown. Up to 2.11.0, the same cause reads
+as `HTTP 404`, or as an unknown ID.
+
 **While a box boots.** After 2.11.0, `exec` and the other commands that
 need a ready box wait for one that is booting: 180 seconds by default, never
 past its lease. Set `PYLOT_CLOUDFLARE_WAIT_SECONDS` (0 to 3600) to change
@@ -281,7 +310,10 @@ pylot devbox --provider cloudflare wait "$id" "$turn"
 pylot devbox --provider cloudflare down "$id"
 ```
 
-An interrupted client can list `turns` before submitting more work. Use
+An interrupted client can list `turns` before submitting more work. The list
+ends with the box: on a stopped one `turns` exits 1 and names
+[`usage --turns`](#export-model-turns-from-a-source-build), which keeps model
+turns without their text. Commands leave no record. Use
 `cancel` to stop a tracked command. The ordinary `exec` default stays at
 60 seconds. Neither mode extends the box lifetime.
 
@@ -334,6 +366,9 @@ Pylot and Claude Code releases. The client reads the recipe list from the
 Worker so a configuration change needs no client reinstall.
 For a longer build, set `leaseSeconds` on that recipe. The supported range
 is 120 through 3,600 seconds. Other recipes continue to use the Worker default.
+On a Worker newer than 2.11.0, `recipes` lists the `leaseSeconds` each recipe
+gets, so you can check that a job fits before starting a box. Startup time
+comes out of it.
 For memory-heavy builds, `instanceType` selects a named type from
 `standard-1` through `standard-4`. Recipes without an override use
 `standard-1`. Larger instances draw more from the account's shared allowances.

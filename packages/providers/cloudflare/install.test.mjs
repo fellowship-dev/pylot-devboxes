@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -159,4 +159,23 @@ test("a named operator install writes only that host's token", () => {
   assert.match(bindings.DEVBOX_ACCESS_WORKSTATION, /^[a-f0-9]{64}$/);
   assert.equal(statSync(file).mode & 0o077, 0);
   assert.throws(() => install("--operator", "LAPTOP"), err => /fresh profile only/.test(err.stderr));
+});
+
+test("an installed client states the version of the package it came from, never an earlier one", () => {
+  const home = mkdtempSync(join(tmpdir(), "pylot-version-"));
+  mkdirSync(join(home, "dist"));
+  const upstream = join(home, "dist/bin.js");
+  writeFileSync(upstream, "", { mode: 0o700 });
+  const env = { PATH: process.env.PATH, HOME: home, PYLOT_UPSTREAM: upstream };
+  const source = fileURLToPath(new URL(".", import.meta.url)), packed = join(home, "package/cloudflare");
+  cpSync(source, packed, { recursive: true });
+  writeFileSync(join(home, "package/package.json"), JSON.stringify({ version: "9.8.7" }));
+  const version = file => execFileSync(process.execPath, [file, "--version"], { env, encoding: "utf8" });
+  const install = from => {
+    execFileSync(process.execPath, [join(from, "install.mjs"), "--origin", "https://fixture.invalid"], { env, stdio: "pipe" });
+    return version(join(home, ".local/bin/pylot-cloudflare"));
+  };
+  assert.equal(version(join(packed, "cli.mjs")), "9.8.7\n");
+  assert.equal(install(packed), "9.8.7\n");
+  assert.match(install(source), /no release version/);
 });

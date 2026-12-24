@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { validAccount } from "./usage.mjs";
 
 const commands = {
   build: { refresh: { type: "boolean" }, check: { type: "boolean" }, wait: { type: "boolean" } },
   builds: {},
   promote: {},
   rollback: {},
-  up: { build: { type: "string" }, wait: { type: "boolean" }, "down-on-failure": { type: "boolean" } },
+  up: { build: { type: "string" }, label: { type: "string" }, wait: { type: "boolean" }, "down-on-failure": { type: "boolean" } },
 };
 
 export function parseBuildCommand(command, args) {
@@ -20,8 +21,11 @@ export function parseBuildCommand(command, args) {
       (values["down-on-failure"] && !values.wait)) {
     throw new Error("Invalid " + command + " arguments. Run pylot-cloudflare devbox --help");
   }
+  if (values.label !== undefined && !validAccount(values.label)) {
+    throw new Error("Invalid --label. Use 1 to 160 letters, digits and _ . : @ + -, starting with a letter, digit or _");
+  }
   return { command, recipe: positionals[0], buildId: selection ? positionals[1] : values.build,
-    refresh: values.refresh, check: values.check, wait: values.wait, downOnFailure: values["down-on-failure"] };
+    refresh: values.refresh, check: values.check, wait: values.wait, label: values.label, downOnFailure: values["down-on-failure"] };
 }
 
 const failures = new Set(["failed", "quarantined"]);

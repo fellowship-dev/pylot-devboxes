@@ -8,45 +8,60 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 // The real command against a scripted Worker. Each status read takes the next
 // entry of `states`, and the last one repeats until `down`.
+const id = "12345678-1234-4321-8123-123456789abc";
 const home = mkdtempSync(join(tmpdir(), "pylot-boot-wait-"));
 const file = name => join(home, name);
 mkdirSync(file("dist"));
 writeFileSync(file("profile.json"), JSON.stringify({ origin: "https://fixture.invalid", bindingsFile: file("operator.json"), pylotCliDir: home }));
 writeFileSync(file("operator.json"), JSON.stringify({ DEVBOX_ACCESS: "a".repeat(64) }), { mode: 0o600 });
-writeFileSync(file("dist/runtime-client.js"), `export const httpRuntimeClient = () => ({
-  exec: async () => ({ turnId: "one" }), turn: async () => ({ kind: "exec", exec: { exitCode: 0 } }),
+// What reaches the guest is kept in the file "sent".
+writeFileSync(file("dist/runtime-client.js"), `import { writeFileSync } from "node:fs";
+const send = value => { writeFileSync(process.env.SENT, JSON.stringify(value)); return { turnId: "one" }; };
+export const httpRuntimeClient = () => ({
+  exec: async ({ argv }) => send(argv), prompt: async ({ prompt }) => send(prompt), turns: async () => [{ turnId: "one" }],
+  turn: async () => ({ kind: "exec", exec: { exitCode: 0 } }),
   async *events() { yield { kind: "end", end: { status: "done" } }; } });`);
 writeFileSync(file("package.json"), '{"type":"module"}');
 writeFileSync(file("control.mjs"), `
-import { appendFileSync } from "node:fs";
-const { states, up = 202, down = 200 } = JSON.parse(process.env.SCRIPT);
+import { appendFileSync, writeFileSync } from "node:fs";
+const { states, up = 202, down = 200, labels = true, unknownToken } = JSON.parse(process.env.SCRIPT);
+const box = (id, state) => ({ id, recipe: "web", profile: "claude", port: 8080, remainingSeconds: 600,
+  expiresAt: new Date(Date.now() + 600000).toISOString(), ...state });
 globalThis.fetch = async (url, { body }) => {
   const { pathname, searchParams } = new URL(url);
   const route = pathname.split("/").at(-1), payload = body && JSON.parse(body);
   appendFileSync(process.env.CALLS, route + "\\n");
-  if (route === "up") return Response.json(up === 202 ? { id: payload.id, running: true } : { error: "Refused" }, { status: up });
-  if (route === "submit") return Response.json({ turnId: "two" });
+  if (unknownToken) return new Response(null, { status: 404 });
+  if (route === "recipes") return Response.json({ recipes: {} });
+  if (route === "status" && !searchParams.has("id"))
+    return Response.json({ devboxes: states.map(state => box("${id}", state)) });
+  if (route === "up") return Response.json(up === 202 ? { id: payload.id, running: true, ...(labels && { label: payload.label }) } : { error: "Refused" }, { status: up });
+  if (route === "submit") {
+    writeFileSync(process.env.SENT, JSON.stringify(payload.prompt));
+    return Response.json({ turnId: "two" });
+  }
   if (route === "down" && down !== 200) return new Response(null, { status: down });
   if (route === "down") { states.splice(0, states.length, { state: "terminated", endReason: "operator_stop" });
     return Response.json({ id: payload.id, running: false }); }
   const next = states.length > 1 ? states.shift() : states[0];
   if (!next) return new Response(null, { status: 404 });
   if (next === "lost") throw new Error("connection reset");
-  return Response.json({ devbox: { id: searchParams.get("id"), recipe: "web", profile: "claude", port: 8080, remainingSeconds: 600,
-    expiresAt: new Date(Date.now() + 600000).toISOString(), ...next } });
+  return Response.json({ devbox: box(searchParams.get("id"), next) });
 };`);
 
 const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
-const id = "12345678-1234-4321-8123-123456789abc";
 const booting = { state: "booting" }, ready = { state: "ready" };
 function run(script, args, env = {}) {
   writeFileSync(file("calls"), "");
+  writeFileSync(file("sent"), "null");
   const begun = Date.now();
   const { status, stdout, stderr } = spawnSync(process.execPath,
-    ["--import", pathToFileURL(file("control.mjs")).href, cli, "devbox", ...args], { encoding: "utf8", env: {
+    ["--import", pathToFileURL(file("control.mjs")).href, cli,
+      ...(args[0].startsWith("-") ? [] : ["devbox"]), ...args], { encoding: "utf8", env: {
       PATH: process.env.PATH, HOME: home, PYLOT_CLOUDFLARE_CONFIG: file("profile.json"),
-      SCRIPT: JSON.stringify(script), CALLS: file("calls"), ...env } });
-  return { status, stdout, stderr, ms: Date.now() - begun, calls: readFileSync(file("calls"), "utf8").trim().split("\n") };
+      SCRIPT: JSON.stringify(script), CALLS: file("calls"), SENT: file("sent"), ...env } });
+  return { status, stdout, stderr, ms: Date.now() - begun, calls: readFileSync(file("calls"), "utf8").trim().split("\n"),
+    sent: JSON.parse(readFileSync(file("sent"), "utf8")) };
 }
 // The full ID of a new box is on stderr first and must be in the error too.
 function failedUp(script, args = [], env) {
@@ -115,7 +130,7 @@ test("a failed up --wait says which case it was and whether the box still runs",
   // The ID is there even when the reason is not about the box itself.
   assert.match(failedUp({ states: ["lost"] }).error,
     /control request failed.*may still be running until its lease ends\. Stop it with: .* down \S{36}$/);
-  assert.match(failedUp({ states: [], up: 409 }).error, /^Refused\. Devbox ID: \S{36}\. If it started/);
+  assert.match(failedUp({ states: [], up: 409 }).error, /^Refused\. Devbox ID: \S{36}\. If it started.* devbox status \S{36}$/);
 });
 
 test("a dropped status read does not end the wait or stop a healthy box", () => {
@@ -142,4 +157,97 @@ test("--down-on-failure stops only a box that is left, and needs --wait", () => 
   assert.match(ok.stdout, /^\S{36}\n$/);
   assert.ok(!ok.calls.includes("down"));
   assert.match(run({ states: [ready] }, ["up", "web", "--down-on-failure"]).stderr, /Invalid up arguments/);
+});
+
+test("a refused start stopped by the flag still ends its error with a usable command or a full stop", () => {
+  const lost = failedUp({ states: ["lost"], up: 500, down: 500 }, ["--down-on-failure"]);
+  assert.match(lost.error, /HTTP 500\. Devbox ID: \S{36}\. Stopping it was not confirmed\. Check it with: .* devbox status \S{36}$/);
+  const stopped = failedUp({ states: [booting], up: 500 }, ["--down-on-failure"]);
+  assert.match(stopped.error, /Devbox ID: \S{36}\. It has now been stopped\.$/);
+});
+
+test("help is printed for every command without a profile or a request", () => {
+  const nowhere = { PYLOT_CLOUDFLARE_CONFIG: file("absent.json") };
+  const help = args => {
+    const result = run({ states: [] }, args, nowhere);
+    assert.deepEqual([result.status, result.stderr, result.calls], [0, "", [""]], JSON.stringify(args));
+    assert.match(result.stdout, /^pylot-cloudflare devbox <command>\n/);
+  };
+  for (const command of ["build", "lifecycle", "verify", "builds", "promote", "rollback", "up", "ls", "list", "usage", "export", "recipes",
+    "status", "forward", "prompt", "submit", "submit-once", "cancel", "turns", "submit-exec", "exec", "wait", "inference-receipt",
+    "revoke-inference", "down"]) help([command, "--help"]);
+  for (const args of [["--help"], ["-h"], ["up", "-h"], ["up", "web", "--help"], ["status", id, "-h"], ["exec", id, "--help"],
+    ["prompt", "--help", "text"]]) help(args);
+  const unknown = run({ states: [] }, ["suspend", "--help"], nowhere);
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /Unsupported command/);
+});
+
+test("a help flag in a guest command or in prompt text is passed on", () => {
+  const sent = (...args) => {
+    const result = run({ states: [ready] }, args);
+    assert.equal(result.status, 0, result.stderr);
+    return result.sent;
+  };
+  assert.deepEqual(sent("exec", id, "--", "npm", "--help"), ["npm", "--help"]);
+  assert.deepEqual(sent("submit-exec", id, "60", "--", "npm", "-h"), ["npm", "-h"]);
+  assert.equal(sent("prompt", id, "--help"), "--help");
+  assert.equal(sent("submit", id, "Add", "-h", "to the script"), "Add -h to the script");
+  assert.equal(sent("submit-once", id, id, "--help", "is broken"), "--help is broken");
+});
+
+test("a source checkout prints that it has no release version", () => {
+  const result = run({ states: [] }, ["--version"], { PYLOT_CLOUDFLARE_CONFIG: file("absent.json") });
+  assert.deepEqual([result.status, result.stdout], [0, "source checkout, no release version\n"], result.stderr);
+});
+
+test("ls and list print the label of a box that has one", () => {
+  const states = [ready, { ...ready, label: "run-42" }, { state: "terminated", remainingSeconds: 0, label: "run-42", endReason: "operator_stop" }];
+  for (const command of ["ls", "list"]) {
+    const { status, stdout, stderr } = run({ states }, [command, "--all"]);
+    assert.equal(status, 0, stderr);
+    const lines = stdout.trimEnd().split("\n");
+    assert.match(lines[0], /\(600s remaining\)$/);
+    assert.match(lines[1], /\(600s remaining\) label run-42$/);
+    assert.match(lines[2], / label run-42 ended operator_stop$/);
+  }
+  assert.equal(JSON.parse(run({ states }, ["list", "--json"]).stdout)[1].label, "run-42");
+});
+
+test("up --label reaches the Worker, and an older Worker that drops it is named", () => {
+  const kept = run({ states: [ready] }, ["up", "web", "--label", "run-42"]);
+  assert.match(kept.stderr, /^Starting \S{36}\n$/);
+  const dropped = run({ states: [ready], labels: false }, ["up", "web", "--label", "run-42", "--wait"]);
+  assert.equal(dropped.status, 0);
+  assert.match(dropped.stdout, /^\S{36}\n$/);
+  assert.match(dropped.stderr, /did not record the label/);
+  assert.equal(run({ states: [ready], labels: false }, ["up", "web"]).stderr.trim().split("\n").length, 1);
+  const refused = run({ states: [ready] }, ["up", "web", "--label", "two words"]);
+  assert.match(refused.stderr, /^error: Invalid --label/);
+  assert.deepEqual([refused.status, refused.calls], [1, [""]]);
+});
+
+test("ls, recipes and status name the token, and only a real unknown ID is called unknown", () => {
+  for (const args of [["ls"], ["ls", "--all", "--json"], ["recipes"], ["status", id], ["status", id.slice(0, 8)], ["down", id]]) {
+    const result = run({ states: [], unknownToken: true }, args);
+    assert.deepEqual([result.status, result.stdout], [1, ""]);
+    assert.match(result.stderr, /did not accept this operator token, or the origin is wrong/);
+    assert.ok(result.stderr.includes(file("operator.json")), result.stderr);
+    assert.doesNotMatch(result.stderr, /No Cloudflare devbox matches|DEVBOX_ACCESS|a{64}/);
+  }
+  for (const input of [id, id.slice(0, 8)]) {
+    const result = run({ states: [] }, ["status", input]);
+    assert.deepEqual([result.status, result.stderr], [1, "error: No Cloudflare devbox matches that ID\n"]);
+  }
+});
+
+test("turns on a stopped box says so and names the usage export", () => {
+  for (const [state, words] of [[{ endReason: "lease_expired" }, / has stopped \(lease_expired\), .* devbox usage --turns /],
+    [{}, / has stopped, .* devbox usage --turns /]]) {
+    const result = run({ states: [{ state: "terminated", ...state }] }, ["turns", id]);
+    assert.deepEqual([result.status, result.stdout], [1, ""]);
+    assert.match(result.stderr, words);
+  }
+  const running = run({ states: [ready] }, ["turns", id]);
+  assert.deepEqual([running.status, running.stdout], [0, '[{"turnId":"one"}]\n'], running.stderr);
 });

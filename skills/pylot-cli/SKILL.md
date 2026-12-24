@@ -52,7 +52,7 @@ Setup (account, Worker, operator token, model login) is in
 With that done:
 
 ```sh
-pylot devbox --provider cloudflare recipes                    # JSON: name -> kind, port, profile (none, claude, codex, fixture)
+pylot devbox --provider cloudflare recipes                    # JSON: name -> kind, port, profile (none, claude, codex, fixture), leaseSeconds
 id=$(pylot devbox --provider cloudflare up web --wait)        # `web` stands for a name from `recipes`. stdout: the id only. stderr: "Starting <id>" first
 pylot devbox --provider cloudflare status "$id" --json        # state, expiresAt, remainingSeconds
 pylot devbox --provider cloudflare exec "$id" -- git log -1   # a command, no model; waits; fixed limit 60 s
@@ -69,16 +69,28 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
 - **The lease is short and fixed.** Each recipe has one, 120 to 3,600
   seconds (720 unless the Worker's config says otherwise). It starts when the
   box is allocated, nothing extends it, and the Worker stops the box when it
-  ends. `recipes` does not show it: read `expiresAt` and `remainingSeconds`
+  ends. `recipes` lists each recipe's `leaseSeconds` on a Worker newer than
+  2.11.0; startup time comes out of it. Read `expiresAt` and `remainingSeconds`
   from `status "$id" --json` right after `up`, and size the work to what is
   left. There is no suspend, resume or checkpoint: push work before the
   lease ends.
-- **`up`** takes a recipe name, `--build <build id>`, `--wait` and, with
-  `--wait`, `--down-on-failure`. A failed `--wait` exits 1; its error has the
+- **`up`** takes a recipe name, `--build <build id>`, `--label <text>`,
+  `--wait` and, with `--wait`, `--down-on-failure`. A failed `--wait` exits 1; its error has the
   full id, the state or boot stage, and whether the box still runs. A box
   that still runs is yours to `down`, unless you passed `--down-on-failure`.
   A full Worker answers "The configured concurrent devbox limit has been
   reached" (four boxes unless configured otherwise).
+- **Label what you start** when others share the Worker: `up web --label
+  run-42` (up to 160 letters, digits and `_ . : @ + -`, nothing private).
+  `ls --json` and `status --json` return it as `label`, beside `operator`, the
+  name of the token that started the box (`default` for `DEVBOX_ACCESS`).
+  Both need a Worker newer than 2.11.0; an older one starts the box and `up`
+  says on stderr that the label was not recorded. Neither limits access: any
+  operator token can stop any box, so check whose it is first.
+- **"The Worker did not accept this operator token, or the origin is wrong"**
+  is about this machine's profile or the Worker's secrets, not the id. Do not
+  retry; report it. "No Cloudflare devbox matches that ID" means the token was
+  accepted and the id is wrong or too old to be listed.
 - **No retry loop while a box boots.** `exec`, `prompt`, `submit`,
   `submit-once`, `submit-exec`, `turns`, `wait`, `cancel` and `forward` wait
   for a booting box, and fail at once with the state on a `failed`,
@@ -112,6 +124,9 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   command it exits with the command's exit code; for a model turn 0 when done,
   1 otherwise. If the stream closes early it says so: run it again.
   `cancel ID TURN` asks the runtime to abort a turn and leaves the box running.
+- **`turns ID`** works only while the box runs. On a stopped box it exits 1
+  and names `usage --turns`, which has model turns without their text and
+  nothing about commands. Read results before `down`.
 - **Ids** are full UUIDs or unique prefixes of six characters or more;
   `inference-receipt` takes the full id only.
 - **Stopping.** `down` stops that one box and fails unless the Worker confirms
@@ -126,7 +141,11 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   (`recipes` only lists; recipes change in the Worker's configuration), `suspend`, `resume`, `persist`, `rerun`, `watch`, `shell`,
   `secrets`, `init`, `config`, and the options `--region`, `--harness`,
   `--model`, `--cwd` and `--timeout`. An unknown command exits 1 and points
-  at `pylot-cloudflare devbox --help`, which lists the whole set.
+  at `pylot-cloudflare devbox --help`, which lists the whole set. With a client
+  newer than 2.11.0, `--help` after any of its commands prints the same list;
+  after `prompt`, `submit` and `submit-once` only as the first word, because
+  later words are the prompt. `list` is the same as `ls`, and
+  `pylot-cloudflare --version` prints the client's version.
 - **Also there:** `forward ID PORT` (the recipe's own port or its declared
   preview port; prints a local URL and runs until stopped),
   `recipes --secrets NAME` (which Worker bindings a recipe needs and whether

@@ -681,7 +681,7 @@ test("readiness and runtime delivery follow scoped binding changes until lease e
   };
   await check(true);
   assert.deepEqual(await (await inspect("?secrets=plain")).json(), { recipe: "plain", bindings: {} });
-  assert.deepEqual((await (await inspect("")).json()).recipes.site, { kind: "runtime", port: 8080, profile: "fixture" });
+  assert.deepEqual((await (await inspect("")).json()).recipes.site, { kind: "runtime", port: 8080, profile: "fixture", leaseSeconds: 720 });
   for (const query of ["?secrets=unknown", "?secrets=site&secrets=other", "?secrets=constructor"])
     assert.equal((await inspect(query)).status, 404);
   for (const headers of [{ "x-devbox-access": "wrong" }, { "x-devbox-id": record.id }])
