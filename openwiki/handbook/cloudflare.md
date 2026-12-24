@@ -67,9 +67,10 @@ Check these before you deploy anything.
   remove it with `wrangler containers delete ID`. Delete only the
   application named after the Worker you removed: after a failed second
   deploy, the one listed belongs to the first Worker.
-- **Tools.** Bash, Node.js 22 or newer, npm and Wrangler 4.172.1 or newer on
-  the machine you operate from. The Worker configuration names no image to
-  build, so Docker is needed only to build the source fixture image.
+- **Tools.** Bash, Node.js 22.19 or newer, npm and Wrangler 4.172.1 or newer
+  ([Setup](#setup) step 1 installs it) on the machine you operate from. The
+  Worker configuration names no image to build, so Docker is needed only to
+  build the source fixture image.
 - **No clone.** The release package installed in step 1 carries the Worker,
   the installer and the public recipe file. Only the
   [manual walkthrough](../guides/public-demos.md#before-allocating-anything)
@@ -82,11 +83,11 @@ Check these before you deploy anything.
   plan's 25 included GiB-hours of memory. The Worker runs at most four boxes
   at once.
 
-1. Install the CLI with [Setup](#setup) step 1. Keep that shell open in the
-   package's `cloudflare` directory. The Wrangler commands below read the
-   Worker name from the `wrangler.json` there.
-2. Deploy the Worker, install the selector and import the operator token
-   with the three commands in [Setup](#setup) step 2. The installer
+1. Install the CLI and Wrangler with [Setup](#setup) step 1. The Wrangler
+   commands below read the Worker name from the `wrangler.json` in the
+   package's `cloudflare` directory, so run them there.
+2. Sign in, deploy the Worker, install the selector and import the operator
+   token with [Setup](#setup) step 2. The installer
    generates the operator token. You do not create one by hand.
 3. In the same shell, list the recipes the Worker serves.
 
@@ -96,8 +97,8 @@ Check these before you deploy anything.
 
    A new Worker lists `pony`, `claude-pony` and `runtime-probe`. If `pylot`
    is not found or rejects `--provider`, run `hash -r` in Bash or `rehash`
-   in zsh. In a new shell, first repeat the two `export` lines and the `cd`
-   from [Setup](#setup) step 1 and set `CLOUDFLARE_ACCOUNT_ID` again.
+   in zsh. In a new shell, first repeat the line for a new shell from
+   [Setup](#setup) step 1, and use the box ID itself for `$id` below.
 4. Start a box, check it and stop it.
 
    ```sh
@@ -122,10 +123,12 @@ Check these before you deploy anything.
 
 ## Setup
 
-Use Node.js 22 or newer, npm and Wrangler 4.172.1 or newer for this setup.
-`pylot-cli` 2.9.0 lacks the Cloudflare companion.
+Use Node.js 22.19 or newer, npm and Wrangler 4.172.1 or newer for this setup.
+Current Wrangler releases refuse an older Node.js.
+`pylot-cli` 2.9.0 lacks the Cloudflare companion. **HUMAN STEP** marks what
+only the person can do: an agent stops there, says what to do and waits.
 
-1. Install the CLI for your user in Bash. Keep this shell open.
+1. Install the CLI for your user in Bash.
 
    ```bash
    prefix="$HOME/.local/share/pylot-preview" &&
@@ -141,11 +144,61 @@ Use Node.js 22 or newer, npm and Wrangler 4.172.1 or newer for this setup.
    in the root and substitute `./dist/pylot-cli-*.tgz` for the download URL above.
    The selector becomes available after the installer step below.
 
-2. For a **new Worker**, sign in with `wrangler login`. Deployment uses paid
-   Containers. Set `CLOUDFLARE_ACCOUNT_ID` to the intended account for every Wrangler
-   command. Replace the example URL with the Worker URL printed by deploy.
+   Everything below uses the settings of this shell. **In a new shell, repeat
+   this line first.** An agent that gets a fresh shell for each command puts
+   it before every command.
+
+   ```sh
+   prefix="$HOME/.local/share/pylot-preview" && export PATH="$HOME/.local/bin:$prefix/bin:$PATH" PYLOT_UPSTREAM="$prefix/bin/pylot"
+   ```
+
+   Run `wrangler` and `node install.mjs`, and only those, in the package's
+   directory:
+
+   ```sh
+   cd "$prefix/lib/node_modules/pylot-cli/cloudflare"
+   ```
+
+   Never put that `cd` before `push` or `git apply`. They work on the current
+   directory, so return to your project first.
+
+   If `wrangler --version` fails or prints less than 4.172.1, install Wrangler
+   beside the CLI, which needs no administrator rights:
+
+   ```sh
+   npm install --global --prefix "$prefix" wrangler@4
+   hash -r
+   ```
+
+2. This step creates a **new Worker**.
    If you already have a Worker, skip this step and use the second-machine instructions below.
    For a second Worker on the same account, see [the prerequisites](#first-devbox-on-cloudflare).
+
+   **HUMAN STEP:** `wrangler login` opens a browser, where the person signs in
+   and approves. If their browser is on another machine, use
+   `wrangler login --device`. `wrangler whoami` then lists their accounts with
+   the ID of each, and the person confirms which one to use. Every
+   `wrangler` command from here on needs that ID, `wrangler deploy` included:
+   in a new shell, repeat the `export` too.
+
+   ```sh
+   wrangler login
+   wrangler whoami
+   export CLOUDFLARE_ACCOUNT_ID=CONFIRMED_ACCOUNT_ID
+   ```
+
+   **HUMAN STEP:** the Worker's URL needs the account's `workers.dev`
+   subdomain, and a new account may have none. The person finds or chooses it
+   under **Workers & Pages** in the dashboard
+   ([Cloudflare's instructions](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)).
+   An agent does not deploy until the person confirms that the subdomain
+   exists. Without one, `wrangler deploy` asks a person whether to register it.
+   When Wrangler detects a coding agent it does not ask: it tries to register
+   a subdomain for the whole account, named after `package.json` or the
+   current directory.
+
+   Deployment uses paid Containers, so an agent also gets the person's yes to that.
+   Replace the example URL with the Worker URL printed by deploy.
 
    ```sh
    wrangler deploy
@@ -188,10 +241,21 @@ Use Node.js 22 or newer, npm and Wrangler 4.172.1 or newer for this setup.
    named token too, move its `~/.config/pylot-cloudflare` aside, reinstall with
    `--operator`, import the new binding, and delete `DEVBOX_ACCESS` once no
    machine reads it.
-3. For Claude Code, authorize `claude setup-token` through Anthropic and
-   put the resulting token in Worker Settings as a **Secret** named
-   `CLAUDE_DEVBOX_OAUTH`, or run `wrangler secret put CLAUDE_DEVBOX_OAUTH`
-   and paste it at the prompt. Every direct `claude` recipe uses
+3. For Claude Code, the Worker needs a Claude token in the secret
+   `CLAUDE_DEVBOX_OAUTH`. **HUMAN STEP:** the person runs `claude setup-token`
+   in their own terminal, approves in the browser, and saves the token it
+   prints, alone, in a private file outside any repository. An agent passes
+   the file on without reading it:
+
+   ```sh
+   chmod 600 /absolute/path/claude-token.txt
+   wrangler secret put CLAUDE_DEVBOX_OAUTH < /absolute/path/claude-token.txt
+   ```
+
+   The person deletes the file once a Claude devbox has answered a prompt.
+   They can also skip the file: run `wrangler secret put CLAUDE_DEVBOX_OAUTH`
+   in their own terminal and paste the token at the hidden prompt, or add it
+   in Worker Settings as a **Secret**. Every direct `claude` recipe uses
    this single binding. The Worker removes pasted line wraps and checks
    the token format before it starts a Claude devbox. Each of those
    devboxes receives the token, and its guest
@@ -245,6 +309,7 @@ and with no Worker change. Use it for uncommitted work, or for a private
 repository the box has no credential for.
 
 ```sh
+cd /path/to/your/project
 pylot devbox --provider cloudflare push "$id" . /workspace/mine
 pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && npm test'
 ```
@@ -261,7 +326,8 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
   without the changes on disk. Submodules arrive as empty directories, and
   files kept in Git LFS as their pointers.
 - **`--commit`** makes DEST a git repository with one commit, for tools that
-  need one.
+  need one and for getting the changes back out: the
+  [pylot-cli skill](../../skills/pylot-cli/SKILL.md) has the command.
 - **DEST** is the name the copy gets, not a directory to put it in. A relative
   one starts at the recipe's checkout, `/workspace/<repository>`. It must not
   exist: `push` replaces nothing. To send a new version, use another DEST or
@@ -603,31 +669,22 @@ empty public repository, and `push` brings in the project you are working on:
 ```json
 { "recipes": { "workspace": { "kind": "runtime", "profile": "claude", "leaseSeconds": 2400,
   "repo": "octocat/Hello-World", "ref": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
-  "rootSetup": "apt-get install -y -qq --no-install-recommends python3 curl jq ripgrep make unzip" } } }
+  "rootSetup": "apt-get install -y -qq --no-install-recommends python3 curl jq ripgrep make unzip && git config --system user.name \"Pylot devbox\" && git config --system user.email devbox@localhost" } } }
 ```
 
 ```sh
 id=$(pylot devbox --provider cloudflare up workspace)
 pylot devbox --provider cloudflare push "$id" . app --commit
-pylot devbox --provider cloudflare prompt "$id" 'Work in app/. Fix the failing test and show the diff.'
+pylot devbox --provider cloudflare prompt "$id" 'Work in app/. It is its own git repository, so run git there. Fix the failing test and show the diff.'
 ```
 
 `app` lands inside the agent's working directory, so the agent can work there
-and finds the project's own `CLAUDE.md`.
+and finds the project's own `CLAUDE.md`. The two `git config` commands give
+the agent an identity, without which `git commit` fails.
 
-Take the result out before the lease ends. This includes commits and new
-files, but not files git ignores:
-
-```sh
-pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd app && git add -A &&
-  git diff --cached --binary "$(git rev-list --max-parents=0 HEAD)" | gzip | base64' |
-  base64 --decode | gunzip > result.patch
-git apply result.patch
-```
-
-The encoding matters: `exec` carries UTF-8 text only, and up to 2.12.0 it also
-changed line breaks. It stops at 1 MiB, and `gunzip` then reports an error. If
-`gunzip` fails, run the git commands alone to see their warnings.
+Take the result out before the lease ends: use the command under "The changes
+back out" in the [pylot-cli skill](../../skills/pylot-cli/SKILL.md), with
+`cd app` in place of `cd /workspace/mine`.
 
 Set each value with `wrangler secret put RECIPE_SITE_DEPLOY`, one secret at a
 time. `up` refuses a recipe with a missing secret or App binding and names the

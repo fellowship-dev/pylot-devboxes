@@ -126,6 +126,26 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   to the checkout and must not exist: for a new version use another DEST, or
   remove the old one with `exec`. Limits: 100 MiB of files, 20 MiB compressed.
   A failed push exits 1 and leaves no part of DEST.
+- **The changes back out.** For a DEST made with `--commit`, this writes one
+  patch with everything since the push: commits, uncommitted edits, new and
+  binary files, deletions. Files git ignores are left out,
+  and a git repository the guest creates inside DEST comes back without its files.
+
+  ```sh
+  pylot devbox --provider cloudflare exec "$id" -- bash -c 'set -eo pipefail; cd /workspace/mine; git add -A; git diff --cached --binary "$(git reflog --format=%H | tail -n 1)" | gzip | base64' | base64 --decode | gunzip > ../changes.patch
+  git apply --directory="$(git rev-parse --show-prefix)" ../changes.patch    # after reading the patch, in the directory you pushed
+  ```
+
+  Without `--directory`, `git apply` in a subdirectory of a repository exits 0
+  and changes nothing.
+
+  The oldest reflog entry is the commit `push` made. Do not diff from `HEAD`
+  or the first commit: the guest may have committed or amended. Keep the
+  encoding: `exec` carries UTF-8 text only, and up to 2.12.0 it also changes
+  line ends and mixes the guest's stderr into stdout. Its own `Turn <id>` line
+  goes to stderr. It cuts output at 1 MiB; `gunzip` then fails, so add
+  `-- PATH` after the `)"` and fetch parts.
+  To read any other error, run the `exec` without the decoding.
 - **Only commands to run? Pick a recipe whose `profile` is `fixture`**, such as
   the default `runtime-probe`. It is the same machine as `claude-pony` without
   the model login, and refuses `prompt` and `submit`. Use a `claude` or `codex`

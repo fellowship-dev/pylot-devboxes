@@ -254,6 +254,7 @@ describe("runInit", () => {
     const noCreds = harness({ aws: fakeAws({ callerIdentity: async () => ({ ok: false, code: "CredentialsProviderError", message: "no creds" }) }) });
     expect(await runInit({ region: "us-east-1" }, noCreds.loaded, noCreds.ie, noCreds.out)).toBe(1);
     expect(noCreds.stdout).toContain("✗ AWS credentials");
+    expect(noCreds.stdout).toMatch(/New setup: .*aws configure --profile pylot-bootstrap.*Existing operator: export AWS_PROFILE=<operator-profile>.*aws sso login/);
     expect(noCreds.stdout).not.toContain("stack");
 
     const noRegion = harness();
