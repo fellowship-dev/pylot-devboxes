@@ -419,10 +419,12 @@ async function runProject(config, provider, { recipe, label, seconds, keep, argv
       timeoutSeconds: allowed }));
     const { exec } = await unlessStopped(follow(client, box, turnId, stop.signal));
     if (keep && (exec?.timedOut || exec?.exitCode)) {
-      // A signal still stops the box while a slow reader takes the last output.
-      await unlessStopped(new Promise(done => process.stdout.write("", done)));
-      return console.error("Kept " + id + ", which runs for " + Math.max(0, Math.floor((leaseEnd - Date.now()) / 1000)) + " more seconds. Look into it: " +
-        "pylot-cloudflare devbox exec " + id + " -- ls " + dest + "\nStop it: pylot-cloudflare devbox down " + id);
+      // Until both readers have everything, a signal or a lost reader still stops the box. So does a message nobody got.
+      const taken = (stream, text) => unlessStopped(new Promise((done, fail) => stream.write(text, error => error ? fail(error) : done())));
+      await taken(process.stdout, "");
+      const told = await taken(process.stderr, "Kept " + id + ", which runs for " + Math.max(0, Math.floor((leaseEnd - Date.now()) / 1000)) + " more seconds. Look into it: " +
+        "pylot-cloudflare devbox exec " + id + " -- ls " + dest + "\nStop it: pylot-cloudflare devbox down " + id + "\n").then(() => true, () => false);
+      if (told) return;
     }
   } catch (error) {
     if (error.refused) throw Object.assign(error, { exitCode: code }); // Nothing started, so there is no box to stop.
