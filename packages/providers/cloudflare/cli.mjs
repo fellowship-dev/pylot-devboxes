@@ -44,7 +44,7 @@ const usage = `pylot-cloudflare devbox <command>
   push <id> SOURCE DEST [--ref REF] [--commit] [--replace]
                              Copy a local file or directory into the devbox.
                              A relative DEST is below the checkout. DEST must
-                             not exist, but --replace updates one file in place.
+                             not exist, but --replace updates one file there.
                              In a git repository, ignored files are left out.
                              --ref sends the files of a commit instead. --commit
                              makes DEST a git repository with one commit. Limit: 100 MiB of

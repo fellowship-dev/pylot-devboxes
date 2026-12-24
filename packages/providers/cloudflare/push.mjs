@@ -136,6 +136,8 @@ function fromCommit(source, ref) {
   return { entries: [{ path: "" }, ...entries], commit };
 }
 
+const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
+
 // One JSON line that names every entry, then the contents in the same order.
 export function pack({ source, ref, commit, replace }) {
   const packed = ref ? fromCommit(source, ref) : fromDisk(source);
@@ -150,7 +152,8 @@ export function pack({ source, ref, commit, replace }) {
     throw new Error("SOURCE is " + (data.length / MiB).toFixed(1) + " MiB compressed. The limit of one push is " + MAX_PACKED / MiB + " MiB");
   }
   const parts = Math.ceil(data.length / PART_BYTES);
-  return { data, files, bytes: contents.reduce((sum, { length }) => sum + length, 0), parts, from: packed.commit,
+  return { data, files, replace: replace && sha256(contents[0]),
+    bytes: contents.reduce((sum, { length }) => sum + length, 0), parts, from: packed.commit,
     // An allowance, not a measurement: a push that starts later than this is
     // likely to be cut off by the end of the lease.
     seconds: 10 + 2 * parts };
@@ -161,10 +164,11 @@ export function pack({ source, ref, commit, replace }) {
 // again, so two copies of any step may run, even at the same time.
 function pylotPush(step, ...args) {
   const fs = require("node:fs"), path = require("node:path");
+  const sha256 = bytes => require("node:crypto").createHash("sha256").update(bytes).digest("hex");
   const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
   const free = (dest, replace) => {
     const found = fs.lstatSync(dest, { throwIfNoEntry: false });
-    if (found && !replace) throw new Error(dest + " already exists" + (found.isFile() ? ". Replace this file with --replace" : ""));
+    if (found && !replace) throw new Error(dest + " already exists" + (found.isFile() ? ". One file as SOURCE can replace it with --replace" : ""));
     if (found && !found.isFile()) throw new Error(dest + " is not a regular file, so --replace leaves it alone");
   };
   const steps = {
@@ -189,6 +193,7 @@ function pylotPush(step, ...args) {
     // else made meanwhile is not a success. The rename also puts the work out of
     // reach of a late part or drop.
     close(staging, dest, ...rest) {
+      const replace = rest.at(-1);
       const work = staging + "-work", failed = staging + "-failed";
       try {
         fs.renameSync(staging, work);
@@ -196,7 +201,9 @@ function pylotPush(step, ...args) {
         if (error.code !== "ENOENT") throw error;
         while (fs.existsSync(work)) pause();
         const reason = fs.existsSync(failed) && fs.readFileSync(failed, "utf8");
-        if (reason === false && fs.lstatSync(dest, { throwIfNoEntry: false })) return;
+        // A DEST to replace was there all along, so only its content is proof.
+        const found = fs.lstatSync(dest, { throwIfNoEntry: false });
+        if (reason === false && (replace ? found?.isFile() && sha256(fs.readFileSync(dest)) === replace : found)) return;
         throw new Error(reason || "The copy was not completed");
       }
       try {
@@ -210,7 +217,7 @@ function pylotPush(step, ...args) {
     },
     drop(...paths) {
       // A part that is still at work can add a file meanwhile. Node 22 then
-      // fails with ENOTEMPTY at once, whatever maxRetries says.
+      // fails with ENOTEMPTY, and maxRetries does not make it look again.
       for (const each of paths) for (let tries = 50; ; pause()) {
         try {
           fs.rmSync(each, { recursive: true, force: true });
@@ -221,9 +228,9 @@ function pylotPush(step, ...args) {
       }
     },
   };
-  function place(work, dest, parts, size, sha256, commit, replace) {
+  function place(work, dest, parts, size, hash, commit, replace) {
     const packed = Buffer.concat(Array.from({ length: Number(parts) }, (_, i) => fs.readFileSync(path.join(work, String(i)))));
-    if (packed.length !== Number(size) || require("node:crypto").createHash("sha256").update(packed).digest("hex") !== sha256) {
+    if (packed.length !== Number(size) || sha256(packed) !== hash) {
       throw new Error("The bytes that arrived are not the ones sent");
     }
     const data = require("node:zlib").gunzipSync(packed);
@@ -302,8 +309,9 @@ async function run(connect, signal, ...args) {
 
 // Returns the absolute DEST in the devbox. Every step is safe to send again.
 // `connect` makes a runtime client, around another fetch if it is given one.
+// `replace` is the SHA-256 of the one file that may take the place of DEST.
 // `lease` is in seconds, as the Worker counts them: this clock can be wrong.
-export async function push(connect, { data, parts }, { dest, commit, replace, lease }) {
+export async function push(connect, { data, parts, replace }, { dest, commit, lease }) {
   const stop = new AbortController();
   const end = setTimeout(() => stop.abort(new Error("The lease ended")), lease * 1000);
   // A second signal ends the client at once, as usual.
@@ -313,7 +321,7 @@ export async function push(connect, { data, parts }, { dest, commit, replace, le
   const name = ".pylot-push-" + randomUUID();
   let staging, closing = false;
   try {
-    const opened = JSON.parse(await step(stop.signal, "open", dest, name, replace ? "replace" : ""));
+    const opened = JSON.parse(await step(stop.signal, "open", dest, name, replace ?? ""));
     ({ staging } = opened);
     let next = 0;
     await Promise.all(Array.from({ length: PARALLEL }, async () => {
@@ -331,7 +339,7 @@ export async function push(connect, { data, parts }, { dest, commit, replace, le
     stop.signal.throwIfAborted();
     closing = true;
     await step(stop.signal, "close", staging, opened.dest, String(parts), String(data.length),
-      createHash("sha256").update(data).digest("hex"), commit ? "commit" : "", replace ? "replace" : "");
+      sha256(data), commit ? "commit" : "", replace ?? "");
     return opened.dest;
   } catch (error) {
     // A last step that did not answer may still be at work, and removes that itself.
