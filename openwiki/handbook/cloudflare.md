@@ -451,18 +451,17 @@ say goes to stderr.
 - **Files made in the box are lost** unless `--pull SOURCE:DEST` (a client newer
   than 2.15.0) names them, for example
   `--pull test-results:/tmp/results-1`. SOURCE is relative to the project in the
-  box. DEST is a path here that must not exist yet, which is checked before a box
+  box and cannot contain a colon. DEST is a path here that must not exist yet, which is checked before a box
   starts. The copy follows the rules of `pull` below and is made after the
-  command ended by itself or at its time limit, not after a signal. Repeat the
-  option for more. If a copy fails, stderr says so, the others are still made,
+  command ended by itself or at its time limit. After a signal, or if the output was lost for good, no copy starts;
+  one that was complete at that moment stays. Repeat the option for more. If a copy fails, stderr says so, the others are still made,
   and the exit code is the command's, or 1 if the command worked. The command
   then has to end 60 seconds before the lease does, not 15.
 - **`--keep`** (a client at 2.15.0 or newer) leaves the box running when the
   command itself exits with a code other than 0 or reaches its time limit, or
-  when a `--pull` failed.
-  stderr then has the box ID, the seconds left on the lease, and the `exec` and
-  `down` commands. The exit code stays the command's. After a command that
-  worked, a signal, a reader that closed the pipe, or a failure before the
+  when a `--pull` failed and the box still runs. stderr then has the box ID, the seconds left on the lease, and the `exec` and
+  `down` commands. The exit code stays the command's. After a command
+  that worked and its copies, a signal, a reader that closed the pipe, or a failure before the
   command ran, the box is stopped as usual.
 - `--label`, `--ref` and `--commit` work as in `up` and `push`.
 
@@ -657,7 +656,7 @@ build even if the box is healthy. If the build still held the command's output,
 a client at 2.13.0 or newer prints a `warning:` line about it. If its output was
 redirected, only a runtime newer than 2.15.0 names it in such a line. A Worker
 without `PYLOT_RUNTIME_SHA256` runs 2.8.0 in its boxes, which reports nothing.
-No runtime ends or names a process in a session of its own (`setsid`). With the source companion, submit the
+No runtime ends or names a process in a process group of its own (`setsid`, `timeout`). With the source companion, submit the
 foreground command as a tracked turn instead. Give it a timeout in whole
 seconds within the remaining lease. The CLI exits with a turn ID.
 The default `runtime-probe` recipe in this example has a 720-second lease.

@@ -5,7 +5,7 @@ import { statSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { homedir } from "node:os";
-import { join, posix, resolve as absolute } from "node:path";
+import { join, posix, resolve as absolute, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { checkLabel, execRequest, failedBuild, parseBuildCommand, runBuildCommand, verifyReleases } from "./build-cli.mjs";
@@ -43,7 +43,8 @@ const usage = `pylot-cloudflare devbox <command>
                              pass on its output and exit code, and stop the box,
                              after a failure or Ctrl-C too. N limits the command:
                              600 unless given, at most 3600. --keep leaves the
-                             box running if the command fails or reaches N.
+                             box running if the command fails or reaches N, or
+                             a --pull fails.
                              --pull copies SOURCE, relative to the project in the
                              box, to the local DEST when the command has ended,
                              after a failure too. DEST must not exist
@@ -386,10 +387,12 @@ function parseRun(args) {
   const pulls = wanted.map(text => {
     const [, from, dest] = /^([^:]+):(.+)$/s.exec(text) ?? [];
     if (!dest) throw new Error("--pull must be SOURCE:DEST, not " + text);
+    if (/^~(\/|$)/.test(dest)) throw new Error("The shell leaves ~ as it is in --pull " + text + ". Write $HOME");
     checkDest(absolute(dest));
     return { source: from, dest: absolute(dest) };
   });
-  if (new Set(pulls.map(({ dest }) => dest)).size < pulls.length) throw new Error("Each --pull needs its own DEST");
+  const within = (a, b) => (a.dest + sep).startsWith(b.dest + sep);
+  if (pulls.some((a, i) => pulls.some((b, j) => i !== j && within(a, b)))) throw new Error("Each --pull needs a DEST of its own, outside the others");
   return { recipe, source, seconds: Number(seconds), label, ref, commit, keep, pulls, argv };
 }
 
@@ -426,7 +429,8 @@ async function runProject(config, provider, { recipe, label, seconds, keep, pull
       return send("../local-project");
     });
     const client = await unlessStopped(runtimeClient(config, provider, id, seen => { box = seen; }));
-    const allowed = Math.max(1, Math.min(seconds, remainingLease(box) - (pulls.length ? PULL_MARGIN_SECONDS : LEASE_MARGIN_SECONDS))), leaseEnd = Date.now() + remainingLease(box) * 1000;
+    const allowed = Math.max(1, Math.min(seconds, remainingLease(box) - (pulls.length ? PULL_MARGIN_SECONDS : LEASE_MARGIN_SECONDS)));
+    let leaseEnd = Date.now() + remainingLease(box) * 1000;
     if (allowed < seconds) console.error("The lease leaves " + allowed + " seconds for the command, not " + seconds);
     const { turnId } = await unlessStopped(client.exec({ argv: ["sh", "-c", 'cd "$1" && shift && exec "$@"', "run", dest, ...argv],
       timeoutSeconds: allowed }));
@@ -443,7 +447,14 @@ async function runProject(config, provider, { recipe, label, seconds, keep, pull
         console.error("error: " + source + " was not copied: " + error.message);
       }
     }
-    if (keep && (exec?.timedOut || exec?.exitCode || missed)) {
+    let kept = keep && Boolean(exec?.timedOut || exec?.exitCode || missed);
+    if (kept && missed) {
+      // Mostly a copy fails because the box is gone.
+      const now = await unlessStopped(provider.get(id).catch(() => undefined));
+      kept = now?.state === "ready";
+      if (kept) leaseEnd = Date.now() + remainingLease(now) * 1000;
+    }
+    if (kept) {
       // Until both readers have everything, a signal or a lost reader still stops the box. So does a message nobody got.
       const taken = (stream, text) => unlessStopped(new Promise((done, fail) => stream.write(text, error => error ? fail(error) : done())));
       await taken(process.stdout, "");

@@ -138,7 +138,7 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   the local path must not exist; copied after a failed command too). Do not print
   files as base64. When a command may fail and you will want to look, add `--keep`
   (a client at 2.15.0 or newer): if the command exits non-zero or reaches its
-  limit, the box stays up and stderr has its id, the lease left and the `exec`
+  limit, or a `--pull` fails, the box stays up and stderr has its id, the lease left and the `exec`
   and `down` commands. Go on in that box instead of starting another, then
   `down` it yourself. In every other case the box is stopped.
 - **Your local files in the box: `push ID SOURCE DEST`** (a client at
