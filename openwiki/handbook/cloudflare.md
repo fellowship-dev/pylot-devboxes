@@ -356,6 +356,14 @@ the Durable Object around a running container. No request extends the lease.
 Check `remainingSeconds` with `status --json` or `ls --json` on a matching
 Worker. Older versions may show only `expiresAt`.
 
+**Command output.** On a client newer than 2.12.0, `exec` and `wait` pass a
+command's text output on unchanged: stdout to stdout and stderr to stderr. So
+`exec "$id" -- git -C app diff > my.patch` gives a patch that applies. Up to
+2.12.0 both went to stdout, and every chunk of long output had its trailing
+blank space replaced by one line break. Encode binary output, for example with
+`base64`. The runtime keeps the first 1 MiB of a command's output, stdout and
+stderr together, and a newer client then prints a `warning:` line on stderr.
+
 **Long commands.** The runtime cleans up the process group when an exec
 turn finishes. A shell that backgrounds a build and exits will lose that
 build even if the box is healthy. With the source companion, submit the

@@ -212,8 +212,12 @@ async function runTurn(config, provider, box, command, args) {
       wroteText = true;
     }
     if (frame.kind === "event" && frame.event.type === "tool_result" && frame.event.output) {
-      console.log(frame.event.output.trimEnd());
+      // A command's output arrives in chunks and is passed on as it came.
+      if (frame.event.name === "stdout") process.stdout.write(frame.event.output);
+      else if (frame.event.name === "stderr") process.stderr.write(frame.event.output);
+      else console.log(frame.event.output.trimEnd());
     }
+    if (frame.kind === "event" && frame.event.type === "warning") console.error("warning: " + frame.event.message);
     if (frame.kind === "end") {
       const outcome = await client.turn(turnId);
       if (outcome.kind !== "exec" && !wroteText && frame.end.result) console.log(frame.end.result);
