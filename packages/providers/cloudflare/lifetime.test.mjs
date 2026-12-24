@@ -44,7 +44,7 @@ test("status counts down a bounded lease and never reports time on a stopped box
   const row = { ...record, id };
   const env = {
     DEVBOX_ACCESS: "a".repeat(64),
-    REGISTRY: { getByName: () => ({ list: () => [row] }) },
+    REGISTRY: { getByName: () => ({ list: () => [row], find: () => row }) },
     PONY: { getByName: () => ({ status: () => ({ ...row, state: "ready" }) }) },
   };
   const read = async query => {

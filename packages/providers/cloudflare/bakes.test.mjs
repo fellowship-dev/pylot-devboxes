@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { inputs, occupied, operation, reserved, resolveBuild, tick } from "./bakes.mjs";
+import { BoxLedger } from "./boxes.mjs";
+import { inputs, operation, reserved, resolveBuild, tick } from "./bakes.mjs";
 import { defaultConfig, parseConfig } from "./recipes.mjs";
+import { database } from "./test-worker.mjs";
 
 const recipe = "runtime-probe";
 const bake = {
@@ -48,6 +50,7 @@ function registry() {
 
 function fixture() {
   const storage = registry();
+  const boxes = new BoxLedger(database(), () => []);
   const calls = [];
   const faults = {};
   const PONY = {
@@ -76,7 +79,7 @@ function fixture() {
       };
     },
   };
-  const op = (action, payload = {}, source = input) => operation(storage, action, payload, source, config);
+  const op = (action, payload = {}, source = input) => operation(storage, boxes, action, payload, source, config);
   const build = (source = input, requestId = crypto.randomUUID()) => op("build", { requestId }, source);
   const list = async (source = input) => (await op("builds", {}, source)).builds;
   const select = (buildId, source = input) => op("promote", { buildId }, source);
@@ -94,7 +97,7 @@ function fixture() {
     assert.equal(row.active, true);
     return buildId;
   }
-  return { storage, calls, faults, op, build, list, select, resolve, alarm, finish, release };
+  return { storage, boxes, calls, faults, op, build, list, select, resolve, alarm, finish, release };
 }
 
 test("only explicitly configured recipes with a bound account and runtime produce stable inputs", async () => {
@@ -203,12 +206,13 @@ test("only the pinned fixture may select a fully qualified immutable registry im
 });
 
 test("builders and consumers share capacity across scopes, excluding expired and stopped boxes", async () => {
-  const { build, storage, finish } = fixture();
+  const { build, storage, boxes, finish } = fixture();
   const now = Date.now();
-  const live = { expiresAt: new Date(now + 60000).toISOString() };
-  const entries = [live, { ...live, stoppedAt: now }, { expiresAt: new Date(now).toISOString() }];
-  assert.equal(occupied(entries, now), 1);
-  await storage.transaction(txn => txn.put("boxes", entries));
+  const live = { id: "live", expiresAt: new Date(now + 60000).toISOString() };
+  const entries = [live, { ...live, id: "stopped", stoppedAt: new Date(now).toISOString() },
+    { id: "expired", expiresAt: new Date(now).toISOString() }];
+  for (const entry of entries) boxes.save(entry);
+  assert.deepEqual(boxes.live(now), [live]);
   const other = await changed({ namespace: "elsewhere" });
   assert.ok((await build()).build);
   assert.ok((await build(other)).error);
@@ -325,7 +329,7 @@ test("tenant, artifact, runtime and expiry checks apply to explicit and implicit
 });
 
 test("cleanup preview protects active, previous and in-use builds", async () => {
-  const { storage, release, list } = fixture();
+  const { boxes, release, list } = fixture();
   const oldest = await release();
   await release(await withLease(500));
   await release(await withLease(400));
@@ -333,9 +337,7 @@ test("cleanup preview protects active, previous and in-use builds", async () => 
   assert.equal((await previous()).cleanupCandidate, false);
   const find = async () => (await list()).find(row => row.buildId === oldest);
   assert.equal((await find()).cleanupCandidate, true);
-  await storage.transaction(txn => txn.put("boxes", [
-    { buildId: oldest, expiresAt: new Date(Date.now() + 60000).toISOString() },
-  ]));
+  boxes.save({ id: "consumer", buildId: oldest, expiresAt: new Date(Date.now() + 60000).toISOString() });
   assert.equal((await find()).pinned, true);
   assert.equal((await find()).cleanupCandidate, false);
 });

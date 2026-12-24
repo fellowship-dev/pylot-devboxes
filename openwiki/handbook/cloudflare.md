@@ -16,6 +16,7 @@ sources:
   - resource: repo://packages/providers/cloudflare/usage.mjs
   - resource: repo://packages/providers/cloudflare/skills.mjs
   - resource: repo://packages/providers/cloudflare/bakes.mjs
+  - resource: repo://packages/providers/cloudflare/boxes.mjs
   - resource: repo://packages/providers/cloudflare/guest.mjs
   - resource: repo://packages/providers/cloudflare/fixture/hook.sh
   - resource: repo://packages/providers/cloudflare/build-cli.mjs
@@ -893,8 +894,8 @@ each box before continuing. A lost acknowledgement, changed generation or
 unconfirmed teardown fails verification. Use the returned IDs to reconcile.
 
 `pylot-cloudflare devbox lifecycle rails` returns JSON Lines for baked
-consumers in the recent box inventory. Save it before the 200-entry history
-rotates. Join on provider, account, namespace, application, recipe, build ID
+consumers in the box inventory. The inventory keeps a box for 90 days after it
+stopped, so save older history before then. Join on provider, account, namespace, application, recipe, build ID
 and box ID. Readiness records the first successful status observation.
 Unobserved launches stay distinct from failures. Use the existing usage
 export for model turns. Synthetic walks have no model charges recorded.

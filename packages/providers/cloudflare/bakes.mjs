@@ -7,7 +7,6 @@ const busy = row => !row.cleanedAt;
 const key = row => "snapshot:" + row.buildId;
 const child = (env, row, role) => env.PONY.getByName("bake:" + row.buildId + ":" + role);
 export const reserved = rows => rows.filter(busy).length * 2;
-export const occupied = (boxes, now) => boxes.filter(box => !box.stoppedAt && Date.parse(box.expiresAt) > now).length;
 
 export async function inputs(env, config, recipe) {
   const spec = Object.hasOwn(config.recipes, recipe) && config.recipes[recipe];
@@ -24,10 +23,10 @@ export async function inputs(env, config, recipe) {
     fingerprint: Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("") };
 }
 
-function view(row, pointer, boxes, now) {
+function view(row, pointer, live) {
   const active = pointer.active === row.buildId;
   const previous = pointer.previous === row.buildId;
-  const pinned = boxes.some(box => box.buildId === row.buildId && !box.stoppedAt && Date.parse(box.expiresAt) > now);
+  const pinned = live.some(box => box.buildId === row.buildId);
   const { recipe, buildId, fingerprint, createdAt, updatedAt, expiresAt, cleanedAt, validation, failure, phases, requestId } = row;
   return { recipe, buildId, fingerprint, createdAt, updatedAt, expiresAt, cleanedAt, validation, failure, phases, requestId,
     state: active ? "active" : row.state, active, previous, pinned, generation: pointer.generation,
@@ -40,20 +39,20 @@ const available = (row, input, now) => row?.state === "verified" && row.scope ==
 
 // The registry is a single writer. Retain all trial receipts and stop accepting
 // work at capacity rather than evicting a reference or retrying a lost capture.
-export async function operation(storage, action, payload, input, config) {
+export async function operation(storage, boxes, action, payload, input, config) {
   return storage.transaction(async txn => {
     const now = Date.now();
     const book = await txn.get("bakes") ?? [];
     const rows = book.filter(row => row.scope === input.scope);
-    const boxes = await txn.get("boxes") ?? [];
+    const live = boxes.live(now);
     const pointerKey = "pointer:" + input.scope;
     const pointer = await txn.get(pointerKey) ?? { generation: 0 };
-    const show = row => view(row, pointer, boxes, now);
+    const show = row => view(row, pointer, live);
     const find = id => rows.find(row => row.buildId === id);
     const active = find(pointer.active);
     if (action === "lifecycle") {
       const [account, namespace, application] = JSON.parse(input.scope);
-      const attempts = boxes.filter(box => box.recipe === input.recipe && find(box.buildId)).map(box => ({
+      const attempts = boxes.list().filter(box => box.recipe === input.recipe && find(box.buildId)).map(box => ({
         provider: "cloudflare", account, namespace, application, recipe: box.recipe, buildId: box.buildId,
         boxId: box.id, attemptId: box.id, startedAt: box.createdAt, finishedAt: box.stoppedAt ?? null,
         status: box.failedAt ? "failed" : box.readyAt ? "ready" : box.stoppedAt ? "unobserved" : "pending",
@@ -74,7 +73,7 @@ export async function operation(storage, action, payload, input, config) {
           (!payload.refresh && row.generation === pointer.generation && available(row, input, now) && row.expiresAt > now + 3 * DAY)));
       if (join && (busy(join) || join.state === "quarantined" || await txn.get(key(join)))) return { build: show(join) };
       if (fresh && !payload.refresh) return { build: show(active) };
-      if (book.length >= 32 || reserved(book) + occupied(boxes, now) + 2 > config.maxConcurrent) {
+      if (book.length >= 32 || reserved(book) + live.length + 2 > config.maxConcurrent) {
         return { error: "Trial inventory or concurrency limit reached" };
       }
       const row = { ...input, buildId: crypto.randomUUID(), requestId: payload.requestId, state: "builder",
