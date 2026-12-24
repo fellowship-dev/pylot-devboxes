@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { defaultConfig, parseConfig, recipeBindings, recipeInstance, recipeLease } from "./recipes.mjs";
+import { defaultConfig, parseConfig, recipeBindings, recipeInstance, recipeLease, workerConfig } from "./recipes.mjs";
 import { operatorAccess } from "./operators.mjs";
 
 test("all Claude recipes share one profile; demo and fixture retain their own boundaries", () => {
@@ -465,6 +465,37 @@ test("recipes can share a template and override its fields", () => {
     assert.throws(() => parseConfig({ templates, recipes: { c: { repo: "example-org/c", ref: "c".repeat(40), ...bad } } }), /Invalid Cloudflare recipe/);
   }
   assert.throws(() => parseConfig({ templates: { site: { template: "site" } }, recipes: { a: { template: "site" } } }), /Invalid PYLOT_CONFIG/);
+});
+
+test("a recipe map continues in numbered variables that add recipes and templates only", () => {
+  const site = { template: "site", repo: "example-org/a", ref: "a".repeat(40) };
+  const templates = { site: { kind: "runtime", profile: "claude" } };
+  const first = { maxConcurrent: 2, templates, recipes: { a: site } };
+  // Text or JSON bindings, in number order, and a later part may use an earlier template.
+  const { recipes, maxConcurrent } = workerConfig({ PYLOT_CONFIG: JSON.stringify(first),
+    PYLOT_CONFIG_3: { recipes: { c: { template: "own", ref: "c".repeat(40) } } },
+    PYLOT_CONFIG_2: JSON.stringify({ recipes: { b: site }, templates: { own: { ...templates.site, repo: "example-org/c" } } }) });
+  assert.deepEqual(Object.keys(recipes), ["a", "b", "c"]);
+  assert.equal(recipes.c.repo, "example-org/c");
+  assert.equal(maxConcurrent, 2);
+  // Without PYLOT_CONFIG the parts extend the defaults, which stay as they were.
+  const names = Object.keys(defaultConfig.recipes);
+  assert.deepEqual(Object.keys(workerConfig({ PYLOT_CONFIG_2: { templates, recipes: { a: site } } }).recipes), [...names, "a"]);
+  assert.deepEqual(Object.keys(defaultConfig.recipes), names);
+  assert.deepEqual(workerConfig({}), parseConfig(defaultConfig));
+  assert.deepEqual(workerConfig({ PYLOT_CONFIG: first, PYLOT_CONFIG_10: "{", PYLOT_CONFIGURATION: "{" }), parseConfig(first));
+  for (const [part, error] of [[{ recipes: { a: site } }, /PYLOT_CONFIG_2 repeats a/], [{ templates }, /repeats site/],
+    [{ maxConcurrent: 16 }, /recipes and templates only/], [{ recipes: [] }, /recipes and templates only/],
+    [[], /Invalid PYLOT_CONFIG_2/], ["{", /JSON/], [{ recipes: { b: { ...site, ref: "main" } } }, /Invalid Cloudflare recipe: b/]]) {
+    assert.throws(() => workerConfig({ PYLOT_CONFIG: first, PYLOT_CONFIG_2: part }), error);
+  }
+  const proto = '{"recipes":{"__proto__":' + JSON.stringify(site) + "}}";
+  for (const part of [proto, "{}"]) assert.throws(() => workerConfig({ PYLOT_CONFIG: first, PYLOT_CONFIG_2: part }), /Invalid/);
+  // A broken main map is refused, not filled in from the parts.
+  for (const main of ["null", "[]", { recipe: { a: site } }]) {
+    assert.throws(() => workerConfig({ PYLOT_CONFIG: main, PYLOT_CONFIG_2: { templates, recipes: { b: site } } }), /Invalid PYLOT_CONFIG/);
+  }
+  assert.throws(() => workerConfig({ PYLOT_CONFIG: JSON.stringify(JSON.stringify(first)) }), /Invalid PYLOT_CONFIG/);
 });
 
 test("each named operator token opens the control API and is revoked alone", async () => {
