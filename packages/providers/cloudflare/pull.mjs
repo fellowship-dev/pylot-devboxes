@@ -31,7 +31,7 @@ export function checkDest(dest, replace) {
   if (found && !replace) throw new Error(dest + " already exists" + (found.isFile() && replace === false ? ". One file can replace it with --replace" : ""));
   if (found && !found.isFile()) throw new Error(dest + " is not a regular file, so --replace leaves it alone");
   let near = dirname(dest);
-  while (!entry(near)) near = dirname(near);
+  while (!entry(near) && dirname(near) !== near) near = dirname(near);
   try {
     accessSync(near, constants.W_OK | constants.X_OK);
     if (statSync(near).isDirectory()) return;

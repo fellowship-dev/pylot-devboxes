@@ -449,10 +449,11 @@ async function runProject(config, provider, { recipe, label, seconds, keep, pull
     }
     let kept = keep && Boolean(exec?.timedOut || exec?.exitCode || missed);
     if (kept && missed) {
-      // Mostly a copy fails because the box is gone.
-      const now = await unlessStopped(provider.get(id).catch(() => undefined));
-      kept = now?.state === "ready";
-      if (kept) leaseEnd = Date.now() + remainingLease(now) * 1000;
+      // The copy may have failed because the box is gone. If nobody can tell, keep it.
+      const now = await unlessStopped(provider.get(id).catch(() => null));
+      kept = now === null || now?.state === "ready";
+      if (now && kept) leaseEnd = Date.now() + remainingLease(now) * 1000;
+      if (now === null) console.error("warning: the state of the box could not be read, so it may have ended");
     }
     if (kept) {
       // Until both readers have everything, a signal or a lost reader still stops the box. So does a message nobody got.

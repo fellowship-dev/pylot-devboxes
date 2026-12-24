@@ -27,8 +27,8 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { ExecRegistry } from "${dist("runtime/dist/exec.js")}";
 import { createRuntimeServer } from "${dist("runtime/dist/server.js")}";
-const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, between, gone, blind } = JSON.parse(process.env.SCRIPT);
-let { drop = 0, refuse = 0 } = JSON.parse(process.env.SCRIPT), running;
+const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, between, gone, unread = 0, blind } = JSON.parse(process.env.SCRIPT);
+let { drop = 0, refuse = 0 } = JSON.parse(process.env.SCRIPT), running, unreadable = unread;
 // Sends the scripted signal, and a second one if the script has \`again\`.
 function interruptIn(ms) {
   if (!signal) return;
@@ -134,6 +134,7 @@ globalThis.fetch = async (url, init) => {
     return Response.json({ id: JSON.parse(init.body).id, running: false });
   }
   log("status");
+  if (copied && unreadable-- > 0) throw new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNRESET" }) });
   // Between two copies, while the client asks for the state of the box.
   if (between && copied) {
     copied = false;
@@ -518,6 +519,9 @@ test("run --pull brings files home before the box stops, whatever the command's 
   const gone = pulled(["true"], [["none", "none"]], { flags: ["--keep"], gone: true });
   assert.equal(gone.status, 1, gone.stderr);
   assert.doesNotMatch(gone.stderr, /Kept/);
+  const unread = pulled(["sh", "-c", "exit 7"], [["none", "none"]], { flags: ["--keep"], unread: 3 });
+  assert.deepEqual([unread.status, unread.calls.includes("down")], [7, false], unread.stderr);
+  assert.match(unread.stderr, /\nwarning: the state of the box could not be read, so it may have ended\nKept \S{36}, which runs for 5\d\d more seconds/);
   const late = pulled(["sleep", "8"], [["a.txt", "a"]], { states: [{ state: "ready", remainingSeconds: 62 }] });
   assert.match(late.stderr, /\nThe lease leaves 2 seconds for the command, not 600\n/);
 
@@ -536,6 +540,7 @@ test("run --pull brings files home before the box stops, whatever the command's 
 
   // What can be refused here costs no box.
   symlinkSync("nowhere", join(home, "dangling"));
+  chmodSync(join(home, "late"), 0o755);
   for (const [pulls, words] of [[["a.txt:" + join(home, "late")], /already exists\n/], [["a.txt"], /must be SOURCE:DEST/], [["a:~/n"], /Write \$HOME/],
     [["a:" + join(home, "n"), "b:" + join(home, "n")], /outside the others/], [["a:" + join(home, "n/m"), "b:" + join(home, "n")], /outside the others/],
     [["a:" + join(home, "dangling/n")], /dangling is not a directory/], [["a:" + join(home, "late/n")], /late is not a directory/]]) {
