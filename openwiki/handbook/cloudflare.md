@@ -360,7 +360,8 @@ grep '"origin"' "$HOME/.config/pylot-cloudflare/profile.json"
    its own list of boxes. A box started under the other release keeps running
    until its lease ends, but `ls`, `status` and `down` do not find it, and it
    does not count towards the limit. A box that was running at the upgrade to
-   2.14.0 can look active after the rollback although it has stopped.
+   2.14.0 still counts towards the limit after the rollback until `ls` or
+   `status` checks it, or its lease ends.
 
 **Boxes that are running.** In our tests a running command and booting boxes
 survived a code upload and a settings change. A model turn during an upload
@@ -373,7 +374,8 @@ release. The parts that keep state, which are the registry and each box's own
 object, took about a minute in our test and can take up to five by Wrangler's
 default. Wait and check again before you act on the answer. During the
 upgrade to 2.14.0 or newer, `ls`, `status` and `down` can answer HTTP 500 in
-that time, while `up` still starts boxes. Start none until `ls` answers.
+that time, while `up` still starts boxes. Start none for five minutes after the
+deploy.
 
 ## Private skill telemetry
 
