@@ -514,7 +514,8 @@ pylot devbox --provider cloudflare pull "$id" /workspace/mine/coverage ./coverag
 
 - **What is sent.** Everything below SOURCE, ignored files included, with links
   and executable bits. A `.git` is left out and a line on stderr says so,
-  because a repository's configuration can run commands on your machine. Bring
+  because a repository's configuration can run commands on your machine. A bare
+  repository has no `.git` and is refused for the same reason. Bring
   commits back as a patch or a `git bundle`. A relative SOURCE starts at the
   recipe's checkout.
 - **DEST** is the name the copy gets. It must not exist, but `--replace` lets
