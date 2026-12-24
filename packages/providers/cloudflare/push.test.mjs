@@ -205,9 +205,9 @@ test("a directory outside git is sent whole, and refused when it holds private n
     sentNothing(refused(push(holder, "copy"), /not in a git repository and holds "sub\/\.\w+.*may be private/));
   }
   // A worktree whose repository is gone still has ignored files, so it is not
-  // a directory outside git.
+  // a directory outside git. The words of git's error depend on its version.
   const broken = write(fresh("source"), { ".git": "gitdir: /nowhere/at all\n", "sub/a.txt": "a\n" });
-  sentNothing(refused(push(join(broken, "sub"), "copy"), /git ls-files: .*not a git repository: /));
+  sentNothing(refused(push(join(broken, "sub"), "copy"), /^error: git ls-files: fatal: .*(?:gitfile|not a git repository: )/));
 });
 
 test("a name that is not UTF-8 is refused and shown", { skip: process.platform !== "linux" && "the file system refuses such names" }, () => {
@@ -247,7 +247,8 @@ test("a push that fails halfway leaves no DEST and no temporary files", () => {
   ]) {
     const { guest, calls } = refused(push(source, "copy", script), words);
     assert.deepEqual(readdirSync(guest), [], JSON.stringify(script));
-    assert.equal(calls.at(-1), "drop");
+    // A part that was cancelled can still arrive after this. It finds no directory.
+    assert.ok(calls.includes("drop"), calls.join());
   }
   const gone = refused(push(source, "copy", { down: 2 }), /DEST was not changed\. Temporary files may remain in \S+\.pylot-push-\S+ until the devbox stops/);
   assert.ok(!existsSync(join(gone.guest, "copy")));
