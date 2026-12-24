@@ -216,11 +216,24 @@ export class CloudflareProvider {
 
   // Waits only while the devbox boots, up to the limit and never past its
   // lease. Every other state fails at once. `check` can refuse a box early.
+  // One dropped status read must not end a long wait; three in a row do.
   async waitUntilReady(id, { started = false, stopHint = true, check } = {}) {
     const begun = Date.now();
     let booting = started;
+    let lost = 0;
     for (;;) {
-      const box = await this.get(id).catch(error => { throw new Error(error.message + " Devbox ID: " + id); });
+      let box;
+      try {
+        box = await this.get(id);
+        lost = 0;
+      } catch (error) {
+        if (++lost < 3 && Date.now() - begun < this.#waitSeconds * 1000) {
+          await this.#pause(POLL_MS);
+          continue;
+        }
+        throw new Error(error.message.replace(/\.?$/, ".") + " The Cloudflare devbox " + id +
+          " may still be running until its lease ends." + (stopHint ? " Stop it with: pylot-cloudflare devbox down " + id : ""));
+      }
       if (["booting", "ready"].includes(box?.state)) check?.(box);
       if (box?.state === "ready") return box;
       const now = Date.now();

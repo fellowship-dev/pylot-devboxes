@@ -19,13 +19,14 @@ writeFileSync(file("dist/runtime-client.js"), `export const httpRuntimeClient = 
 writeFileSync(file("package.json"), '{"type":"module"}');
 writeFileSync(file("control.mjs"), `
 import { appendFileSync } from "node:fs";
-const { states, up = 202 } = JSON.parse(process.env.SCRIPT);
+const { states, up = 202, down = 200 } = JSON.parse(process.env.SCRIPT);
 globalThis.fetch = async (url, { body }) => {
   const { pathname, searchParams } = new URL(url);
   const route = pathname.split("/").at(-1), payload = body && JSON.parse(body);
   appendFileSync(process.env.CALLS, route + "\\n");
   if (route === "up") return Response.json(up === 202 ? { id: payload.id, running: true } : { error: "Refused" }, { status: up });
   if (route === "submit") return Response.json({ turnId: "two" });
+  if (route === "down" && down !== 200) return new Response(null, { status: down });
   if (route === "down") { states.splice(0, states.length, { state: "terminated", endReason: "operator_stop" });
     return Response.json({ id: payload.id, running: false }); }
   const next = states.length > 1 ? states.shift() : states[0];
@@ -112,8 +113,16 @@ test("a failed up --wait says which case it was and whether the box still runs",
   const slow = failedUp({ states: [booting] }, [], { PYLOT_CLOUDFLARE_WAIT_SECONDS: "1" });
   assert.match(slow.error, /still booting after 1 seconds\. It is still running/);
   // The ID is there even when the reason is not about the box itself.
-  assert.match(failedUp({ states: ["lost"] }).error, /control request failed/);
-  assert.match(failedUp({ states: [], up: 409 }).error, /^Refused Devbox ID: /);
+  assert.match(failedUp({ states: ["lost"] }).error,
+    /control request failed.*may still be running until its lease ends\. Stop it with: .* down \S{36}$/);
+  assert.match(failedUp({ states: [], up: 409 }).error, /^Refused\. Devbox ID: \S{36}\. If it started/);
+});
+
+test("a dropped status read does not end the wait or stop a healthy box", () => {
+  const result = run({ states: [booting, "lost", "lost", booting, "lost", ready] }, ["up", "web", "--wait", "--down-on-failure"]);
+  assert.deepEqual([result.status, result.calls.includes("down")], [0, false], result.stderr);
+  const gone = failedUp({ states: ["lost"] });
+  assert.equal(gone.calls.filter(call => call === "status").length, 3);
 });
 
 test("--down-on-failure stops only a box that is left, and needs --wait", () => {
@@ -121,7 +130,10 @@ test("--down-on-failure stops only a box that is left, and needs --wait", () => 
   assert.match(stopped.error, /stage: clone.*It has now been stopped\.$/);
   assert.doesNotMatch(stopped.error, /Stop it with/);
   assert.equal(stopped.calls.at(-1), "down");
-  const unconfirmed = failedUp({ states: ["lost"] }, ["--down-on-failure"]);
+  const unread = failedUp({ states: ["lost"] }, ["--down-on-failure"]);
+  assert.match(unread.error, /It has now been stopped\.$/);
+  assert.equal(unread.calls.at(-1), "down");
+  const unconfirmed = failedUp({ states: ["lost"], down: 500 }, ["--down-on-failure"]);
   assert.match(unconfirmed.error, /Stopping it was not confirmed\. Check it with: pylot-cloudflare devbox status \S{36}$/);
   for (const script of [{ states: [], up: 409 }, { states: [{ state: "terminated", endReason: "container_exited" }] }]) {
     assert.ok(!failedUp(script, ["--down-on-failure"]).calls.includes("down"));

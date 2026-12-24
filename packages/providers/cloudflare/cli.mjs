@@ -157,8 +157,8 @@ async function runTurn(config, provider, box, command, args) {
 // Appended to the reason `up` failed. A refused start left no box to stop.
 async function stopUnready(provider, id) {
   try {
-    const box = await provider.get(id);
-    if (!box || box.state === "terminated") return "";
+    const box = await provider.get(id).catch(() => null); // An unreadable box still gets a stop.
+    if (box === undefined || box?.state === "terminated") return "";
     await provider.terminate(id);
     return " It has now been stopped.";
   } catch {
@@ -264,7 +264,8 @@ async function main([group, command, ...args]) {
       await provider.create({ devboxId: id, recipe, buildId });
       if (wait) await provider.waitUntilReady(id, { started: true, stopHint: !downOnFailure });
     } catch (error) {
-      const message = error.message.includes(id) ? error.message : error.message + " Devbox ID: " + id;
+      const message = error.message.includes(id) ? error.message : error.message.replace(/\.?$/, ".") +
+        " Devbox ID: " + id + ". If it started, it runs until its lease ends. Check it with: pylot-cloudflare devbox status " + id + ".";
       throw new Error(message + (downOnFailure ? await stopUnready(provider, id) : ""));
     }
     console.log(id);
