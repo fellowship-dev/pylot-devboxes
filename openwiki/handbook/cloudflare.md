@@ -197,6 +197,86 @@ Use Node.js 22 or newer, npm and Wrangler 4.172.1 or newer for this setup.
    devboxes receives the token, and its guest
    [can use and read it](../reference/credential-support.md#can-the-guest-use-the-model-login).
 
+## Upgrade a Worker
+
+An upgrade replaces the Worker's code. Secrets stay, including the operator
+tokens. **Plain-text variables do not, unless you pass `--keep-vars`**, and
+that includes a `PYLOT_CONFIG` edited on the deployed Worker.
+
+Run these commands in the package's `cloudflare` directory with
+`CLOUDFLARE_ACCOUNT_ID` set, as in [Setup](#setup).
+
+1. Save what runs now, before you install anything. The first command prints
+   the ID of the deployed version. Use it in the second.
+
+   ```sh
+   wrangler deployments status
+   wrangler versions view VERSION_ID --json > "$HOME/pylot-worker-before.json"
+   chmod 600 "$HOME/pylot-worker-before.json"
+   pylot devbox --provider cloudflare recipes > "$HOME/pylot-recipes-before.json"
+   cp wrangler.json "$HOME/pylot-wrangler-before.json"
+   ```
+
+   Keep the version ID for a rollback. `pylot-worker-before.json` holds the
+   plain-text variables and only the names of the secrets. A `PYLOT_CONFIG`
+   stored as a secret cannot be read back, so keep the file you loaded it from.
+2. Install the new release with [Setup](#setup) step 1, then update the client.
+   It keeps its profile and operator token.
+
+   ```sh
+   node install.mjs
+   diff "$HOME/pylot-wrangler-before.json" wrangler.json
+   ```
+
+   The new package brings its own `wrangler.json`. Repeat any edit you had made
+   there. **If your Worker has another `name`, set it again before you deploy.**
+   Otherwise you deploy to the Worker called `pylot-cloudflare`.
+3. Let model turns finish (`turns ID` lists them), then deploy.
+
+   ```sh
+   wrangler deploy --keep-vars
+   ```
+
+   `--keep-vars` keeps every plain-text and JSON variable that `wrangler.json`
+   does not set. If the Worker was last changed in the dashboard, Wrangler
+   shows a difference and asks whether to continue. It lists your variables as
+   removed even with the flag. Continue if it lists nothing else you want to
+   keep.
+4. Check the versions and your recipes.
+
+   ```sh
+   pylot devbox --provider cloudflare version
+   pylot devbox --provider cloudflare recipes | diff "$HOME/pylot-recipes-before.json" -
+   ```
+
+   Every recipe should still be there. A newer Worker can add fields to them.
+   `version` is new after 2.12.0. It prints the client's version and the
+   Worker's, and `worker unknown` for a Worker at 2.12.0 or older.
+5. To go back, name the version from step 1.
+
+   ```sh
+   wrangler rollback VERSION_ID
+   ```
+
+   Always give the ID: each `wrangler secret put` also makes a version, so the
+   previous one may already hold the new code. A version includes its variables
+   and secrets, so a rollback also undoes later changes to them. Delete again
+   any operator token you revoked since. A rollback also brings back variables
+   lost to a deploy without `--keep-vars`. Cloudflare
+   [refuses a rollback](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
+   across a change to `migrations` in `wrangler.json`. That list has not changed
+   from 2.10.0 to 2.12.0.
+
+**Boxes that are running.** In our tests a running command and booting boxes
+survived a code upload and a settings change. A model turn during an upload
+has not been tested.
+
+**Old code for a short while.** `version` and `recipes` are answered by the new
+code at once. The parts that keep state, which are the registry and each box's
+own object, can run the old code a little longer: about a minute in our test,
+and up to five by Wrangler's default. Until then, `up`, `ls` and `status` may
+lack what the new release adds.
+
 ## Private skill telemetry
 
 For a deployment with a digest-pinned compatible runtime, set
@@ -287,7 +367,9 @@ the flag is read only as the first word; later it is prompt text.
 `pylot-cloudflare --version` prints the version of the package the client was
 installed from. A package built with `npm run pack:cli` carries the last
 release's number even when its code is newer. Only a client installed directly
-from a source checkout says there is none.
+from a source checkout says there is none. After 2.12.0,
+`pylot devbox --provider cloudflare version` also asks the Worker for its
+version. See [Upgrade a Worker](#upgrade-a-worker).
 `list` is the same as `ls`.
 
 **Who started a box.** `ls --json` and `status <id> --json` return
@@ -486,7 +568,8 @@ by those names, and you set them with Wrangler.
 
 Store both as Worker secrets, the binding type this page already uses for
 the operator token. A secret stays on the Worker across later
-`wrangler deploy` runs. Run these in the package's `cloudflare` directory
+`wrangler deploy` runs. A plain-text variable is deleted by them unless you
+[keep it](#upgrade-a-worker). Run these in the package's `cloudflare` directory
 from [Setup](#setup) step 1, with `CLOUDFLARE_ACCOUNT_ID` set as before.
 The first command loads the [public recipe file](../../recipes/cloudflare-public.json),
 which the package ships beside the Worker.

@@ -37,6 +37,7 @@ test("build memory applies to the selected recipe only", () => {
   assert.throws(() => parseConfig({ recipes: { build: { ...build, instanceType: "custom" } } }), /Invalid Cloudflare recipe/);
 });
 
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { registerHooks } from "node:module";
 import { usageExport, exportTurn } from "../../core/dist/usage-export.js";
@@ -522,6 +523,14 @@ test("each named operator token opens the control API and is revoked alone", asy
   for (const bindings of [{}, { BAKE_ACCESS: laptop }, { DEVBOX_ACCESS: "operator", DEVBOX_ACCESS_LAPTOP: laptop }])
     assert.throws(() => operatorAccess(bindings), /exactly one DEVBOX_ACCESS/);
   assert.throws(() => operatorAccess({ DEVBOX_ACCESS_LAPTOP: "short" }), /64-character hex/);
+});
+
+test("the Worker reports the version of the package it ships in", async () => {
+  const { default: worker } = await loadWorker();
+  const env = { DEVBOX_ACCESS: "operator", REGISTRY: { getByName: () => ({}) } };
+  const answer = await worker.fetch(new Request("https://worker.example/__devbox/recipes", { headers: { "x-devbox-access": "operator" } }), env);
+  const { pylotPublish } = JSON.parse(readFileSync(new URL("../../cli/package.json", import.meta.url), "utf8"));
+  assert.equal((await answer.json()).version, pylotPublish.version, "set RELEASE_VERSION in worker.mjs to the release version");
 });
 
 test("Codex refuses allocation without a pinned runtime, usage account and dedicated custody", async () => {

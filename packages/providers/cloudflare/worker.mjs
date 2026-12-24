@@ -21,6 +21,8 @@ function ponyBoot(recipe) {
   "exec sh docker/start.sh",
 ].join("\n");
 }
+// The release this Worker ships in. recipes.test.mjs compares it with packages/cli/package.json.
+const RELEASE_VERSION = "2.12.0";
 const PYLOT_VERSION = "2.8.0";
 const CLAUDE_VERSION = "2.1.296";
 const RUNTIME_CHECK = { port: 8080, check: "/v1/status", source: "pylot-cli@" + PYLOT_VERSION };
@@ -758,7 +760,7 @@ export default {
             .map(name => [name, secretValue(env, name) !== undefined]));
           return json({ recipe, bindings });
         }
-        return json({ recipes: Object.fromEntries(Object.entries(recipes)
+        return json({ version: RELEASE_VERSION, recipes: Object.fromEntries(Object.entries(recipes)
           .map(([name, spec]) => [name, { ...recipeView(spec), leaseSeconds: recipeLease(options, name) }])) });
       }
       if (url.pathname === CONTROL + "status" && request.method === "GET") {
