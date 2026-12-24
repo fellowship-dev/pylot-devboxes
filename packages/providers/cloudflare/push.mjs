@@ -204,6 +204,9 @@ const GUEST = "(" + pylotPush.toString() + ")(...process.argv.slice(1))";
 async function run(client, signal, ...args) {
   signal.throwIfAborted();
   const { turnId } = await client.exec({ argv: ["node", "-e", GUEST, "--", ...args] });
+  // Another part may have failed meanwhile. The client must not open a stream
+  // with an aborted signal: its rejected request would end the process.
+  signal.throwIfAborted();
   const output = { stdout: "", stderr: "" };
   let exitCode;
   // Event 0 repeats the arguments. Asking for what follows it saves reading
