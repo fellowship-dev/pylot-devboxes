@@ -134,7 +134,7 @@ only the person can do: an agent stops there, says what to do and waits.
 
    ```bash
    prefix="$HOME/.local/share/pylot-preview" &&
-   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.14.0/pylot-cli-2.14.0.tgz &&
+   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.15.0/pylot-cli-2.15.0.tgz &&
    export PATH="$HOME/.local/bin:$prefix/bin:$PATH" &&
    export PYLOT_UPSTREAM="$prefix/bin/pylot" &&
    cd "$prefix/lib/node_modules/pylot-cli/cloudflare" &&
@@ -450,7 +450,7 @@ say goes to stderr.
   less. Starting the box and copying are not counted.
 - **Files made in the box are lost.** Print what you need, or use `up`, `push`
   and `exec` when you want to look around afterwards.
-- **`--keep`** (a client newer than 2.14.0) leaves the box running when the
+- **`--keep`** (a client at 2.15.0 or newer) leaves the box running when the
   command itself exits with a code other than 0 or reaches its time limit.
   stderr then has the box ID, the seconds left on the lease, and the `exec` and
   `down` commands. The exit code stays the command's. After a command that
@@ -459,13 +459,13 @@ say goes to stderr.
 - `--label`, `--ref` and `--commit` work as in `up` and `push`.
 
 **Ctrl-C** on `exec`, `prompt` or `wait` ends only the client. The turn goes on
-in the box. A client newer than 2.14.0 says so and prints the `wait` and
+in the box. A client at 2.15.0 or newer says so and prints the `wait` and
 `cancel` commands for it, and its `cancel` waits up to 10 seconds for the turn
 to end before it prints the turn's status.
 
 If the connection drops while a command runs, `run`, `exec`, `prompt` and
 `wait` open the stream again up to three times and go on where it stopped. A
-client newer than 2.14.0 also does so after an HTTP 5xx.
+client at 2.15.0 or newer also does so after an HTTP 5xx.
 
 **Copy local files in.** With a client at 2.12.0 or newer, `push` copies a
 file or a directory from your machine into a ready box, on any runtime recipe
@@ -511,7 +511,7 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
   copy does the work and the others wait for it. Ctrl-C stops the push at once
   and then takes up to about 25 seconds to remove the temporary files.
 
-**Copy files out.** With a client newer than 2.14.0, `pull` brings a file or a
+**Copy files out.** With a client at 2.15.0 or newer, `pull` brings a file or a
 directory from a ready box to your machine: a report, a build, a screenshot.
 
 ```sh
@@ -536,7 +536,7 @@ pylot devbox --provider cloudflare pull "$id" /workspace/mine/coverage ./coverag
   smaller directory if there is more.
 
 Do not redirect `exec ID -- cat FILE` for a binary file: command output is
-UTF-8 text, so the copy is damaged. A client newer than 2.14.0 warns about it.
+UTF-8 text, so the copy is damaged. A client at 2.15.0 or newer warns about it.
 
 The bytes travel as arguments or output of ordinary commands. The runtime keeps
 the last 50 command records, and the largest push or pull adds about 30, so read
@@ -640,7 +640,7 @@ together. It drops the rest without changing the exit code, and a newer client
 then prints a `warning:` line on stderr. Check for that line before you use a
 saved file. When a command runs into its time limit, `exec` and `wait` exit
 with 124 on a client at 2.14.0 or newer, and with 1 on an older one. A client
-newer than 2.14.0 then also prints the `submit-exec` form for a longer command
+at 2.15.0 or newer then also prints the `submit-exec` form for a longer command
 after an `exec`.
 
 **Long commands.** The runtime cleans up the process group when an exec
@@ -729,7 +729,7 @@ For a longer build, set `leaseSeconds` on that recipe. The supported range
 is 120 through 3,600 seconds. Other recipes continue to use the Worker default.
 On a Worker at 2.12.0 or newer, `recipes` lists the `leaseSeconds` each recipe
 gets, so you can check that a job fits before starting a box. Startup time
-comes out of it. With a client newer than 2.14.0, `recipes --names` prints one
+comes out of it. With a client at 2.15.0 or newer, `recipes --names` prints one
 line per recipe instead of the JSON: name, profile, lease in whole minutes, and
 `browser` if it has one.
 On December 24, 2026, single boxes on a Worker at 2.13.0 or newer were ready
