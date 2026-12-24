@@ -431,8 +431,8 @@ pylot devbox --provider cloudflare run workspace . -- sh -c 'npm ci && npm test'
 
 `workspace` stands for a recipe your Worker has. `run` waits for a free slot,
 starts a box from the recipe, copies DIR to
-`/workspace/project` (`/workspace/local-project` if the recipe's own checkout is
-called `project`) by the rules of `push` below, runs the command there and
+`/workspace/project` (`/workspace/local-project` if there is already a
+`project`, for example the recipe's own checkout) by the rules of `push` below, runs the command there and
 stops the box. The command's output arrives as it is written, stdout and stderr
 apart, and its exit code is the exit code of `run`. What `run` itself has to
 say goes to stderr.
@@ -446,13 +446,15 @@ say goes to stderr.
   129, 130 or 143 after a hangup, Ctrl-C or `kill`, and 141 when the reader of
   its output closed the pipe.
 - **`--seconds N`** limits the command: 600 unless given, 3600 at most, and
-  never past 15 seconds before the lease ends. Starting the box and copying are not counted.
+  never past 15 seconds before the lease ends: stderr says so if that leaves
+  less. Starting the box and copying are not counted.
 - **Files made in the box are lost.** Print what you need, or use `up`, `push`
   and `exec` when you want to look around afterwards.
 - `--label`, `--ref` and `--commit` work as in `up` and `push`.
 
 If the connection drops while a command runs, `run`, `exec`, `prompt` and
-`wait` open the stream again up to three times and go on where it stopped.
+`wait` open the stream again up to three times and go on where it stopped. A
+client newer than 2.14.0 also does so after an HTTP 5xx.
 
 **Copy local files in.** With a client at 2.12.0 or newer, `push` copies a
 file or a directory from your machine into a ready box, on any runtime recipe
