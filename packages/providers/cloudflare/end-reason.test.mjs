@@ -414,7 +414,7 @@ test("the boot script reports the stage it exited in and keeps its exit code", a
   };
   assert.equal(await boot("useradd"), 9);
   assert.equal(await boot(undefined, "exit 1"), 1);
-  assert.equal(await boot("npm", "true"), 9);
+  assert.equal(await boot("npm", "exit 1"), 9); // The agent's CLI is waited for before root setup.
   assert.deepEqual(reports, ["system-packages", "root-setup", "runtime-install"]
     .map(stage => ["POST", "/box/v1/boot-exit", "Bearer session", stage]));
 });

@@ -518,6 +518,9 @@ is 120 through 3,600 seconds. Other recipes continue to use the Worker default.
 On a Worker at 2.12.0 or newer, `recipes` lists the `leaseSeconds` each recipe
 gets, so you can check that a job fits before starting a box. Startup time
 comes out of it.
+On December 24, 2026, single boxes on a Worker newer than 2.12.0 were ready
+after about 14 seconds with the `fixture` profile and about 30 with `claude`.
+A `fixture` box took 46 before. `rootSetup` and `setup` add their own time.
 For memory-heavy builds, `instanceType` selects a named type from
 `standard-1` through `standard-4`. Recipes without an override use
 `standard-1`. Larger instances draw more from the account's shared allowances.
@@ -526,7 +529,7 @@ For memory-heavy builds, `instanceType` selects a named type from
 | --- | --- | --- |
 | `none` | `kind: "pony"` | Starts the isolated app with generated fixture keys |
 | `claude` | `kind: "runtime"` | Direct OAuth by default, or the experimental scoped grant below |
-| `fixture` | `kind: "runtime"` | Synthetic credential for operator exec tests. Model turns are denied. |
+| `fixture` | `kind: "runtime"` | Synthetic credential for operator exec tests. Model turns are denied. On a Worker newer than 2.12.0 the agent's CLI is not installed, so the box is ready sooner. |
 
 Each operator token controls all devboxes on this Worker. The Worker only
 hands the Claude credential, the `CLAUDE_DEVBOX_OAUTH` secret, to the runtime
