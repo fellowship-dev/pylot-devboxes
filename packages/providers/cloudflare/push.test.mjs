@@ -37,7 +37,7 @@ function interruptOnce() {
 }
 const runtime = {
   exec({ argv }) {
-    const step = argv[4];
+    const step = argv[4] ?? ""; // Only the commands of push name a step.
     log(step);
     if (step === "part") parts++;
     if ((step === "part" && parts === fail) || (down && parts >= down)) throw new Error("scripted failure");
