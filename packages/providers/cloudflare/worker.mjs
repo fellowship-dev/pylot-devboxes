@@ -23,7 +23,7 @@ function ponyBoot(recipe) {
 ].join("\n");
 }
 // The release this Worker ships in. recipes.test.mjs compares it with packages/cli/package.json.
-const RELEASE_VERSION = "2.16.0";
+const RELEASE_VERSION = "2.17.0";
 const PYLOT_VERSION = "2.8.0";
 const CLAUDE_VERSION = "2.1.296";
 const RUNTIME_CHECK = { port: 8080, check: "/v1/status", source: "pylot-cli@" + PYLOT_VERSION };
