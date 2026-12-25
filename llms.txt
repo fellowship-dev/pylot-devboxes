@@ -5,7 +5,7 @@
 The first command needs Node.js 22 or newer and no login:
 
 ```sh
-npx --yes pylot-cli@2.15.0 try
+npx --yes pylot-cli@2.16.0 try
 ```
 
 - [OpenWiki index](https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes/main/openwiki/index.md)

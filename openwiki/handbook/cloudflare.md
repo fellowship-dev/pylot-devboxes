@@ -134,7 +134,7 @@ only the person can do: an agent stops there, says what to do and waits.
 
    ```bash
    prefix="$HOME/.local/share/pylot-preview" &&
-   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.15.0/pylot-cli-2.15.0.tgz &&
+   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.16.0/pylot-cli-2.16.0.tgz &&
    export PATH="$HOME/.local/bin:$prefix/bin:$PATH" &&
    export PYLOT_UPSTREAM="$prefix/bin/pylot" &&
    cd "$prefix/lib/node_modules/pylot-cli/cloudflare" &&
@@ -448,8 +448,8 @@ say goes to stderr.
 - **`--seconds N`** limits the command: 600 unless given, 3600 at most, and
   never past the lease. A client at 2.15.0 or newer ends it 15 seconds before
   the lease does, and stderr says so if that leaves less. Starting the box and copying are not counted.
-- **Files made in the box are lost** unless `--pull SOURCE:DEST` (a client newer
-  than 2.15.0) names them, for example
+- **Files made in the box are lost** unless `--pull SOURCE:DEST` (a client at 2.16.0 or
+  newer) names them, for example
   `--pull test-results:/tmp/results-1`. SOURCE is relative to the project in the
   box and cannot contain a colon. DEST is a path here that must not exist yet, which is checked before a box
   starts. The copy follows the rules of `pull` below and is made after the
@@ -654,7 +654,7 @@ after an `exec`.
 turn finishes. A shell that backgrounds a build and exits will lose that
 build even if the box is healthy. If the build still held the command's output,
 a client at 2.13.0 or newer prints a `warning:` line about it. If its output was
-redirected, only a runtime newer than 2.15.0 names it in such a line. A Worker
+redirected, only a runtime at 2.16.0 or newer names it in such a line. A Worker
 without `PYLOT_RUNTIME_SHA256` runs 2.8.0 in its boxes, which reports nothing.
 No runtime ends or names a process in a process group of its own (`setsid`, `timeout`). With the source companion, submit the
 foreground command as a tracked turn instead. Give it a timeout in whole
