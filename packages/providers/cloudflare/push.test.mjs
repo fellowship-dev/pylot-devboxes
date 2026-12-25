@@ -159,7 +159,10 @@ function run(args, { guest = fresh("guest"), stdio, reader, ...script } = {}) {
 // A command line, or one followed by `reader`, a pipe in the words of a shell.
 const pipe = (reader, [command, ...args]) => reader ? ["sh", ["-c", '"$@" ' + reader, "sh", command, ...args]] : [command, args];
 const push = (source, dest, { flags = [], ...script } = {}) => run(["push", id, source, dest, ...flags], script);
-const sentNothing = ({ calls }) => assert.ok(!calls.includes("open"), calls.join());
+function sentNothing(result) {
+  assert.ok(!result.calls.includes("open"), result.calls.join());
+  return result;
+}
 function refused(result, words) {
   assert.deepEqual([result.status, result.stdout], [1, ""], result.stderr);
   assert.match(result.stderr, words);
@@ -293,14 +296,36 @@ test("a directory outside git is sent whole, and refused when it holds private n
   const { status, stderr, guest } = push(source, "copy");
   assert.equal(status, 0, stderr);
   assert.deepEqual(snapshot(join(guest, "copy")), snapshot(source));
-  for (const name of [".env", ".env.local", ".ssh/key", ".git/config"]) {
+  for (const name of [".env", ".env.local", ".env.enc", ".env.production", ".env.example.local", ".ssh/key", ".git/config", ".aws/config", ".netrc"]) {
     const holder = write(fresh("source"), { "a.txt": "a\n", ["sub/" + name]: "private\n" });
-    sentNothing(refused(push(holder, "copy"), /not in a git repository and holds "sub\/\.\w+.*may be private/));
+    const { stderr } = sentNothing(refused(push(holder, "copy"), /not in a git repository and holds "sub\/\.\w+.*may be private/));
+    assert.ok(stderr.includes(JSON.stringify("sub/" + name.split("/")[0]) + ", which may be private. Push a directory without it"), stderr);
   }
   // A worktree whose repository is gone still has ignored files, so it is not
   // a directory outside git. The words of git's error depend on its version.
   const broken = write(fresh("source"), { ".git": "gitdir: /nowhere/at all\n", "sub/a.txt": "a\n" });
   sentNothing(refused(push(join(broken, "sub"), "copy"), /^error: git ls-files: fatal: .*(?:gitfile|not a git repository: )/));
+});
+
+test("one refusal outside git names every private file, up to a limit", () => {
+  const holder = write(fresh("source"), { "a.txt": "a\n", "back/.env.enc": "private\n", "front/deep/.env.local": "private\n", "front/.env.local.example": "KEY=\n" });
+  const two = sentNothing(refused(push(holder, "copy"), /may be private/));
+  assert.ok(two.stderr.includes('holds "back/.env.enc", "front/deep/.env.local", which may be private. Push a directory without them'), two.stderr);
+  // Too large as well: the names still come first.
+  writeFileSync(join(holder, "0.bin"), "");
+  truncateSync(join(holder, "0.bin"), 101 * 1024 * 1024);
+  sentNothing(refused(push(holder, "copy"), /"back\/\.env\.enc", "front\/deep\/\.env\.local", which may be private/));
+  const many = write(fresh("source"), Object.fromEntries(Array.from({ length: 23 }, (_, at) => ["app" + String(at).padStart(2, "0") + "/.env", "private\n"])));
+  const { stderr } = sentNothing(refused(push(many, "copy"), /"app19\/\.env" and 3 more, which may be private/));
+  assert.equal(stderr.match(/\/\.env"/g).length, 20);
+});
+
+test("a directory outside git is sent with the examples of its private files", () => {
+  const source = write(fresh("source"), { ".env.sample": "KEY=\n", ".env.template": "KEY=\n", "sub/.env.local.example": "KEY=\n",
+    "sub/.env.production.sample": "KEY=\n", "sub/.env.a.b.template": "KEY=\n" });
+  const { status, stderr, guest } = push(source, "copy");
+  assert.equal(status, 0, stderr);
+  assert.deepEqual(snapshot(join(guest, "copy")), snapshot(source));
 });
 
 test("a name that is not UTF-8 is refused and shown", { skip: process.platform !== "linux" && "the file system refuses such names" }, () => {
