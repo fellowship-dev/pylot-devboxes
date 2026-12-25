@@ -488,9 +488,10 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
 - **What is sent.** Inside a git repository: tracked files as they are on
   disk, plus untracked files git does not ignore. Ignored files stay out, and
   so does `.git`. A tracked `.env` is sent. Outside a repository:
-  everything, unless it holds `.env` (or `.env.*`, except `.env.example` and
-  `.env.sample`), `.git`, `.ssh`, `.aws` or `.netrc`; then nothing is sent. A
-  single file named as SOURCE is always sent. Links stay links, executable
+  everything, unless it holds `.env` (or `.env.*`, except names that end in
+  `.example`, `.sample` or `.template`), `.git`, `.ssh`, `.aws` or `.netrc`;
+  then nothing is sent, and the refusal names up to 20 of them and counts the
+  rest. A single file named as SOURCE is always sent. Links stay links, executable
   bits are kept, and empty directories arrive only from outside a repository.
   A repository nested in SOURCE is sent too, under its own ignore rules.
 - **`--ref REF`** sends the files of a commit instead, below SOURCE and

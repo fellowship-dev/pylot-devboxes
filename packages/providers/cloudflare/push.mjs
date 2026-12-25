@@ -18,7 +18,8 @@ const ARGUMENT = 131_000;
 const PARALLEL = 4;
 const ANSWER_MS = 60_000; // For one request that starts a step.
 // Never sent from a directory outside git, where nothing says what to ignore.
-const PRIVATE = /^(?:\.env(?!\.(?:example|sample)$)(?:\..+)?|\.git|\.ssh|\.aws|\.netrc)$/;
+const PRIVATE = /^(?:\.env(?!.*\.(?:example|sample|template)$)(?:\..+)?|\.git|\.ssh|\.aws|\.netrc)$/;
+const NAMED = 20; // Of those names, in one refusal.
 
 export function parsePush(args) {
   const { values: { ref, commit, replace }, positionals } = parseArgs({ args, allowPositionals: true,
@@ -77,13 +78,34 @@ function worktree(directory) {
   return [...found].filter(path => isDirectory(dirname(path)));
 }
 
+const namesIn = directory => readdirSync(directory, "buffer").map(name => text(name));
+
+// Every private name below a directory outside git, before any file is read, so
+// that one refusal is enough to correct SOURCE.
+function refusePrivate(root) {
+  const found = [];
+  (function look(below) {
+    for (const name of namesIn(join(root, below))) {
+      const path = join(below, name);
+      if (PRIVATE.test(name)) found.push(path);
+      else if (lstatSync(join(root, path)).isDirectory()) look(path);
+    }
+  })("");
+  if (!found.length) return;
+  const more = found.length - NAMED;
+  throw new Error("SOURCE is not in a git repository and holds " + found.sort().slice(0, NAMED).map(path => JSON.stringify(path)).join(", ") +
+    (more > 0 ? " and " + more + " more" : "") + ", which may be private. Push a directory without " + (found.length > 1 ? "them" : "it"));
+}
+
 function tooLarge(bytes) {
   if (bytes > MAX_BYTES) throw new Error("SOURCE has more than " + MAX_BYTES / MiB + " MiB of files, the limit of one push");
 }
 
 function fromDisk(source) {
   const root = realpathSync(source);
-  const tracked = lstatSync(root).isDirectory() ? worktree(root) : undefined;
+  const directory = lstatSync(root).isDirectory();
+  const tracked = directory ? worktree(root) : undefined;
+  if (directory && !tracked) refusePrivate(root);
   const entries = [];
   let bytes = 0;
   function add(path) {
@@ -100,12 +122,7 @@ function fromDisk(source) {
       entries.push({ path });
       // Inside a repository git names a directory only for a nested repository
       // or a submodule. One without .git is a submodule nobody checked out.
-      const names = !tracked ? readdirSync(file, "buffer").map(name => text(name)) : !path ? tracked : existsSync(join(file, ".git")) ? worktree(file) : [];
-      const secret = !tracked && names.find(name => PRIVATE.test(name));
-      if (secret) {
-        throw new Error("SOURCE is not in a git repository and holds " + JSON.stringify(join(path, secret)) +
-          ", which may be private. Push a directory without it");
-      }
+      const names = !tracked ? namesIn(file) : !path ? tracked : existsSync(join(file, ".git")) ? worktree(file) : [];
       for (const name of names) add(join(path, name));
     } else {
       throw new Error("Cannot send " + JSON.stringify(file) + ": it is not a file, a directory or a link");
