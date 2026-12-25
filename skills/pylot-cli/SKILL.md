@@ -2,7 +2,7 @@
 name: pylot-cli
 description: Operate self-hosted devboxes with pylot-cli on either route. On AWS Lambda MicroVMs, use the pylot MCP tools when the host has them and the `pylot devbox` CLI otherwise. On Cloudflare Containers, use `pylot devbox --provider cloudflare`, which is a different command set and copies local files into a box with `push`. Use to build an image, boot a devbox, prompt the coding agent inside it, read results and logs, browse an app port, open a PR, and suspend, resume or tear it down. For writing or fixing an AWS recipe, use the devbox-recipe skill.
 metadata:
-  version: 2.15.0
+  version: 2.16.0
 ---
 
 # pylot-cli: operating devboxes
@@ -134,7 +134,7 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   its lease ends, and so may a stop the Worker did not confirm: stderr then
   names the box. `--seconds N` for more than 600 seconds. Nothing in the
   box is kept, so name what you want back, such as screenshots or a report:
-  `--pull test-results:/tmp/results-1` (a client newer than 2.15.0; repeatable;
+  `--pull test-results:/tmp/results-1` (a client at 2.16.0 or newer; repeatable;
   the local path must not exist; copied after a failed command too). Do not print
   files as base64. When a command may fail and you will want to look, add `--keep`
   (a client at 2.15.0 or newer): if the command exits non-zero or reaches its
@@ -209,7 +209,7 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   allows. `SECONDS` is a whole number up to 3,600 and is refused when it
   exceeds the remaining lease. Do not background a command inside `exec`
   instead: the runtime cleans up the process group when the exec ends. If that
-  process's output is redirected, only a runtime newer than 2.15.0 tells you so, and
+  process's output is redirected, only a runtime at 2.16.0 or newer tells you so, and
   most Workers run an older one: do not take silence for success.
 - **`wait ID TURN`** follows one turn until it ends or the lease does. For a
   command it exits with the command's exit code; for a model turn 0 when done,

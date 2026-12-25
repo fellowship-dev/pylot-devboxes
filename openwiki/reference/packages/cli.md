@@ -35,7 +35,7 @@ The global `--region <name|auto>` (before or after the command) picks a [region 
 
 ## First run
 
-With Node 22+, use `npx --yes pylot-cli@2.15.0 try` or run `pylot try`
+With Node 22+, use `npx --yes pylot-cli@2.16.0 try` or run `pylot try`
 after installation. npm serves the same tarball as the GitHub release,
 which the provider pages install
 ([AWS](../../handbook/aws-quickstart.md#2-install-the-cli),
