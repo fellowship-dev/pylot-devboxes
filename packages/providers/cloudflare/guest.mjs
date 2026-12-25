@@ -1,7 +1,11 @@
+// Names that may hold a login or a key: one list, for the audit below and for
+// push.mjs on the operator's machine.
+export const PRIVATE_NAMES = /^(?:\.git|\.ssh|\.aws|\.gnupg|\.claude|\.codex|\.env(?:\..*)?|\.netrc|\.npmrc|\.git-credentials|\.pgpass|application\.yml|master\.key|credentials\.json|id_rsa|id_ed25519|postmaster\.pid)$/i;
+
 // Standalone functions serialized into the guest command. The Worker itself
 // never imports Node's filesystem, HTTP or child-process modules.
 export function auditDisk(fs, root, sha256) {
-  const forbidden = /^(?:\.git|\.ssh|\.aws|\.gnupg|\.claude|\.codex|\.env(?:\..*)?|\.netrc|\.npmrc|\.git-credentials|\.pgpass|application\.yml|master\.key|credentials\.json|id_rsa|id_ed25519|postmaster\.pid)$/i;
+  const forbidden = PRIVATE_NAMES;
   // Libraries ship PEM delimiters as literals. Reject the encoded payload
   // or legacy encryption preamble, including JSON-escaped line breaks.
   const secret = /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----(?:\s|\\[nr])*(?:[A-Za-z0-9+/]{16,}|Proc-Type:)|(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])|gh[oprsu]_[a-zA-Z0-9]{30,}|github_pat_[a-zA-Z0-9_]{40,}|sk-(?:ant-|proj-)[a-zA-Z0-9_-]{24,}|(?:DEVBOX_ACCESS(?:_[A-Z0-9]+)*|BAKE_ACCESS|ENV_PASS|AWS_SECRET_ACCESS_KEY|CLOUDFLARE_API_TOKEN|CLAUDE_DEVBOX_OAUTH|FIXTURE_SECRET)["']?\s*[:=]\s*["']?[a-zA-Z0-9+/_=-]{16,}/;
@@ -130,7 +134,8 @@ export function guestCommand(role, revision) {
   return [
     "exec /usr/bin/tini -s -- /usr/local/bin/node --input-type=commonjs - <<'PYLOT_GUEST'",
     "(" + guest.toString() + ")(" + JSON.stringify(role) + "," + JSON.stringify(revision) + ",",
-    auditDisk.toString() + ",",
+    // The text runs without this module, so the list itself goes into it.
+    auditDisk.toString().replace("= PRIVATE_NAMES;", () => "= " + PRIVATE_NAMES + ";") + ",",
     readiness.toString() + ").catch(() => { console.error('Fixture preparation or verification failed'); process.exit(1); });",
     "PYLOT_GUEST",
   ].join("\n");
