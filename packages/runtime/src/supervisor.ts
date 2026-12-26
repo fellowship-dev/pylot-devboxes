@@ -19,7 +19,7 @@ import {
 } from "@pylot-devboxes/core";
 import { commandLine, outputTail, redact, StageError } from "./diagnosis.js";
 import type { CredentialProxyLike, ProxiedSecret } from "./credential-proxy.js";
-import { NativeAuth } from "./native-auth.js";
+import { loginSecrets, NativeAuth } from "./native-auth.js";
 import { PROXY_URL_FILE } from "./devbox-pr.js";
 import { syncBakedRepo } from "./baked-sync.js";
 import { cloneSteps, githubUrl } from "./clone.js";
@@ -28,7 +28,7 @@ import { DEFAULT_SERVICES, type ServiceTable } from "./services.js";
 import type { SessionUsage } from "./session-usage.js";
 import type { ObjectStore } from "./store.js";
 import { sanitizedPath } from "./exec.js";
-import { run, ExecError, type AgentUser, type Exec, type Fs, type Logger } from "./system.js";
+import { run, ExecError, type AgentUser, type Exec, type ExecResult, type Fs, type Logger } from "./system.js";
 
 /**
  * Boot supervisor: credentials → clone → services → start-hook →
@@ -225,10 +225,12 @@ export class Supervisor {
   private stage: BootFailureStage = "credentials";
   /** The stage command running now (set before it runs, so a budget timeout can still name it). */
   private running?: string;
-  /** Values never to appear in a failure record or log: claimed secrets and the runtime's tokens. */
-  private secretValues: string[] = [];
+  /** Values never to appear in a failure record or log: claimed secrets, the runtime's tokens and every model login seen. */
+  private secretValues = new Set<string>();
+  private readonly deps: SupervisorDeps;
 
-  constructor(private readonly deps: SupervisorDeps) {
+  constructor(deps: SupervisorDeps) {
+    this.deps = { ...deps, exec: async (...call) => this.recordable(await deps.exec(...call)) };
     this.now = deps.now ?? Date.now;
     this.sleep = deps.sleep ?? realSleep;
   }
@@ -244,8 +246,8 @@ export class Supervisor {
       }
     }
     this.payload = payload;
-    this.secretValues = [payload.sessionToken, payload.llmToken, ...(payload.runtimeControlToken ? [payload.runtimeControlToken] : [])];
-    if (payload.harnessAccess === "direct" && payload.harness === "codex") this.nativeAuth = new NativeAuth({fs:this.deps.fs,store:this.deps.store,broker:this.deps.broker,home:this.deps.config.home,devboxId:payload.devboxId,restoreFrom:payload.restoreFrom,user:this.deps.config.user});
+    this.secretValues = new Set([payload.sessionToken, payload.llmToken, ...(payload.runtimeControlToken ? [payload.runtimeControlToken] : [])]);
+    if (payload.harnessAccess === "direct" && payload.harness === "codex") this.nativeAuth = new NativeAuth({fs:this.deps.fs,store:this.deps.store,broker:this.deps.broker,home:this.deps.config.home,devboxId:payload.devboxId,restoreFrom:payload.restoreFrom,user:this.deps.config.user,onLogin:(login)=>this.hide(loginSecrets(login))});
     const budget = this.deps.config.bootBudgetMs;
     const ctrl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -344,6 +346,7 @@ export class Supervisor {
     if (p.harnessAccess === "direct") {
       if (this.nativeAuth) return {mode:"direct",credentials:await this.nativeAuth.credentials()};
       this.directCredentials ??= await this.deps.broker.harnessCredentials();
+      this.hide(loginSecrets(this.directCredentials));
       return { mode: "direct", credentials:this.directCredentials };
     }
     // The llm-scoped token: accepted on the LLM proxy routes only, never on credentials or persistence.
@@ -379,7 +382,7 @@ export class Supervisor {
     await run(exec, "install", ["-d", "-m", "0700", ...(config.user ? ["-o", String(config.user.uid), "-g", String(config.user.gid)] : []), config.runDir], { signal });
     const recipeEnv = expandEnv(payload.env ?? {}, envContext(payload));
     const { env: secretEnv, proxied } = splitSecrets(await this.deps.broker.env(), payload.secrets);
-    this.secretValues.push(...Object.values(secretEnv), ...Object.values(proxied).map((p) => p.value));
+    this.hide([...Object.values(secretEnv), ...Object.values(proxied).map((p) => p.value)]);
     // Proxied values stay in this process: the proxy injects them; the agent and hooks get only base URLs.
     const proxyUrl = await this.deps.proxy.start({ secrets: proxied });
     const proxyEnv: Record<string, string> = { DEVBOX_PROXY_URL: proxyUrl };
@@ -466,6 +469,21 @@ export class Supervisor {
     await this.setupAndStart(true, signal);
     await this.readyCheck(signal);
     return this.result;
+  }
+
+  private hide(values: string[]): void {
+    for (const value of values) this.secretValues.add(value);
+  }
+
+  /**
+   * A failed command's output, redacted before anything keeps only its end: a
+   * token cut in two no longer equals its value. auth.json is read again first,
+   * for a login that Codex refreshed since the runtime last saw it.
+   */
+  private async recordable(result: ExecResult): Promise<ExecResult> {
+    if (result.code === 0) return result;
+    await this.nativeAuth?.read().catch(() => undefined);
+    return { ...result, stdout: this.redact(result.stdout), stderr: this.redact(result.stderr) };
   }
 
   /** Text redacted of every secret value and token this boot knows, for logs and records. */

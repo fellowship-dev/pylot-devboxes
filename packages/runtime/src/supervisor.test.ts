@@ -624,3 +624,111 @@ describe("Supervisor failure records, inline hooks and readiness (#7, #17)", () 
     expect(exec.lines().filter((l) => l.endsWith("setup.sh"))).toHaveLength(1);
   });
 });
+
+describe("the model login stays out of failure records and logs", () => {
+  const CLAUDE = `synthetic-claude-login-${"c".repeat(80)}`;
+  const AUTH = "/home/dev/.codex/auth.json";
+  // Access tokens are often longer than a message or log tail, and none of these has a known token shape.
+  const login = (label: string) => ({ access_token: `synthetic-access-${label}-${"a".repeat(1500)}`, refresh_token: `synthetic-refresh-${label}`, id_token: `synthetic-id-${label}-${"i".repeat(900)}`, account_id: "synthetic-account" });
+  const authJson = (label: string) => JSON.stringify({ auth_mode: "chatgpt", tokens: login(label), last_refresh: "2026-01-01T00:00:00Z" });
+  const secretsOf = (label: string) => { const { account_id: _, ...tokens } = login(label); return Object.values(tokens); };
+  const START = "start.sh";
+
+  /** A box whose start hook fails with whatever `print` returns, and everything the supervisor logs. */
+  function printing(print: () => string, broker: SupervisorDeps["broker"], over: Partial<SupervisorDeps> = {}) {
+    const logged: unknown[] = [];
+    const logger = { info: (_m: string, f?: Record<string, unknown>) => void logged.push(f), error: (_m: string, f?: Record<string, unknown>) => void logged.push(f) };
+    const box = setup({ logger, broker, ...over }, new FakeExec((c) => (c.args[0]?.endsWith(START) && print() ? { code: 1, stdout: print(), stderr: print() } : healthyGit(c))));
+    hooks(box.fs);
+    /** Everything that leaves the box. */
+    const records = () => JSON.stringify([box.sup.failure, box.sup.error, box.sup.phases, box.sup.rerunStatus, logged]);
+    return { ...box, records };
+  }
+  const codexBroker = (label = "first") => fakeBroker({ creds: () => ({ codexAuthJson: authJson(label), codexAuthStreamId: "synthetic-stream" }) });
+  const codexBoot = (over = {}) => payload({ harness: "codex", harnessAccess: "direct", ...over });
+
+  it("Claude: a hook that prints the setup token, at boot, on a rerun and on resume", async () => {
+    let out = `using ${CLAUDE}`;
+    const { sup, records } = printing(() => out, fakeBroker({ creds: () => ({ claudeOauthToken: `${CLAUDE}\n` }) }));
+    await expect(sup.boot(payload())).rejects.toThrow();
+    expect(sup.failure).toMatchObject({ stage: "start-hook", logTail: "using [redacted]\n[stderr]\nusing [redacted]" });
+    expect(sup.failure!.message).toMatch(/exited 1: using \[redacted\]$/);
+    expect((await sup.rerun("start")).failure!.logTail).toContain("[redacted]");
+    expect(await sup.rerunStartHook(1000)).toContain("[redacted]");
+    expect(sup.redact(out)).toBe("using [redacted]");
+    expect(records()).not.toContain(CLAUDE);
+    out = "";
+    expect(await sup.rerun("start")).toMatchObject({ state: "succeeded" });
+  });
+
+  it("a readiness command that names the login is redacted in the record", async () => {
+    const exec = new FakeExec((c) => (c.args[0] === "-ec" ? { code: 1 } : healthyGit(c)));
+    const { sup } = setup({ broker: fakeBroker({ creds: () => ({ claudeOauthToken: CLAUDE }) }) }, exec);
+    await expect(sup.boot(payload({ readyRun: `check ${CLAUDE}`, readyTimeoutSeconds: 0 }))).rejects.toThrow();
+    expect(sup.failure!.command).toBe("bash -ec 'check [redacted]'");
+  });
+
+  it("Codex: each token inside auth.json, also where the record cuts a token in two", async () => {
+    let out = authJson("first");
+    const { sup, records } = printing(() => out, codexBroker());
+    await expect(sup.boot(codexBoot())).rejects.toThrow();
+    expect(sup.failure!.logTail).toContain('"refresh_token":"[redacted]","id_token":"[redacted]","account_id":"synthetic-account"');
+    for (const token of secretsOf("first")) {
+      out = `${token} end`;
+      const { failure } = await sup.rerun("start");
+      expect(failure!.message).toMatch(/exited 1: \[redacted\] end$/);
+      expect(failure!.logTail).toBe("[redacted] end\n[stderr]\n[redacted] end");
+    }
+    expect(records()).not.toMatch(/synthetic-(access|refresh|id)|a{20}|i{20}/);
+  });
+
+  it("Codex: a login refreshed inside the box, before and after the runtime saves it", async () => {
+    let out = "";
+    const { sup, fs, records } = printing(() => out, codexBroker());
+    await sup.boot(codexBoot());
+    // Codex rewrote auth.json; the runtime has not saved it yet.
+    await fs.writeFile(AUTH, authJson("second"));
+    out = authJson("second");
+    expect((await sup.rerun("start")).failure!.logTail).toContain("[redacted]");
+    await fs.writeFile(AUTH, authJson("third"));
+    await sup.persistNativeAuth();
+    for (const label of ["first", "second", "third"]) for (const token of secretsOf(label)) expect(sup.redact(`x ${token} y`)).toBe("x [redacted] y");
+    expect(records()).not.toMatch(/synthetic-(access|refresh|id)|a{20}|i{20}/);
+  });
+
+  it("Codex: a refresh is still seen after the runtime could not save the login", async () => {
+    let out = "";
+    const store = new MemoryStore();
+    const { sup, fs, records } = printing(() => out, codexBroker(), { store });
+    await sup.boot(codexBoot());
+    store.failPut = true;
+    await expect(sup.persistNativeAuth()).rejects.toThrow();
+    await fs.writeFile(AUTH, authJson("second"));
+    out = authJson("second");
+    expect((await sup.rerun("start")).failure!.logTail).toContain("[redacted]");
+    expect(records()).not.toMatch(/synthetic-(access|refresh|id)|a{20}|i{20}/);
+  });
+
+  it("Codex: a login restored from another devbox", async () => {
+    const from = "99999999-2222-4333-8444-555555555555";
+    const store = new MemoryStore(from);
+    const first = setup({ store, broker: codexBroker("restored") });
+    await first.sup.boot(codexBoot({ devboxId: from }));
+    const next = new MemoryStore();
+    next.objects = store.objects;
+    const state = { devboxId: from, harness: "codex", savedAt: "2026-01-01T00:00:00Z", commits: {} };
+    await store.put("state", new TextEncoder().encode(JSON.stringify(state)));
+    const broker = fakeBroker({ creds: () => ({ codexAuthStreamId: "synthetic-stream" }) });
+    const { sup, records } = printing(() => authJson("restored"), broker, { store: next });
+    await expect(sup.boot(codexBoot({ restoreFrom: from }))).rejects.toThrow();
+    expect(sup.failure).toMatchObject({ stage: "start-hook", logTail: expect.stringContaining("[redacted]") });
+    expect(records()).not.toMatch(/synthetic-(access|refresh|id)|a{20}|i{20}/);
+  });
+
+  it.each(["", " ", "\n", "exit"])("a blank or short login value %j leaves other text alone", async (value) => {
+    const text = "exit 1: port 3000 in use\n at boot";
+    const { sup } = printing(() => text, fakeBroker({ creds: () => ({ claudeOauthToken: value }) }));
+    await expect(sup.boot(payload())).rejects.toThrow();
+    expect(sup.failure!.logTail).toBe(`${text}\n[stderr]\n${text}`);
+  });
+});

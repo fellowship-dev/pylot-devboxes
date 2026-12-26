@@ -23,6 +23,21 @@ interface Deps {
   devboxId: string;
   restoreFrom?: string;
   user?: AgentUser;
+  /** Called with every login read from auth.json, so a refreshed one is known as soon as it is seen. */
+  onLogin?: (credentials: HarnessCredentials) => void;
+}
+/** The members of auth.json's `tokens` that sign in. `account_id` is an identifier, not a secret. */
+const TOKENS = ["id_token", "access_token", "refresh_token"] as const;
+/** The secret values inside a model login: the one place that says which they are. Never throws. */
+export function loginSecrets(credentials: HarnessCredentials): string[] {
+  let tokens: Record<string, unknown> = {};
+  try {
+    tokens = JSON.parse(credentials.codexAuthJson ?? "{}")?.tokens ?? {};
+  } catch {
+    // Not a login: nothing to name.
+  }
+  return [credentials.claudeOauthToken, credentials.anthropicApiKey, credentials.openaiApiKey, ...TOKENS.map((key) => tokens[key])]
+    .flatMap((value) => (typeof value === "string" && value.trim() ? [value.trim()] : []));
 }
 const digest = (raw: string) => createHash("sha256").update(raw).digest("hex");
 function account(raw: string): string {
@@ -30,7 +45,7 @@ function account(raw: string): string {
     const auth = JSON.parse(raw);
     const tokens = auth.tokens;
     if (auth.auth_mode !== "chatgpt" || auth.OPENAI_API_KEY || !tokens ||
-      ["id_token", "access_token", "refresh_token", "account_id"].some(key => typeof tokens[key] !== "string" || !tokens[key].trim()) ||
+      [...TOKENS, "account_id"].some(key => typeof tokens[key] !== "string" || !tokens[key].trim()) ||
       tokens.refresh_token === "devbox-no-refresh" || tokens.account_id === "devbox") throw new Error();
     return tokens.account_id;
   } catch {
@@ -104,9 +119,16 @@ export class NativeAuth {
     }
   }
 
+  /** The file as it is now, whatever its state: Codex may have refreshed the login since the last turn. */
+  async read(): Promise<string> {
+    const raw = Buffer.from(await this.deps.fs.readFile(this.path)).toString();
+    this.deps.onLogin?.({ codexAuthJson: raw });
+    return raw;
+  }
+
   async credentials(): Promise<HarnessCredentials> {
     if (!this.state || this.failure) throw new Error("native auth recoverability unavailable");
-    const raw = Buffer.from(await this.deps.fs.readFile(this.path)).toString();
+    const raw = await this.read();
     if (account(raw) !== this.state.accountId) throw new Error("native auth account changed; reauthentication required");
     return { codexAuthJson: raw, codexAuthStreamId: this.state.streamId };
   }
