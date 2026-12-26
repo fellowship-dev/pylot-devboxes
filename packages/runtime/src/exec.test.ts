@@ -106,6 +106,15 @@ describe("ExecRegistry", () => {
     await vi.waitFor(() => expect(groupAlive(pid)).toBe(false));
   });
 
+  it("keeps the caller's reason when the box stops before the exec has ended", async () => {
+    const { r } = registry();
+    const t = r.start({ argv: ["sh", "-c", "trap '' TERM; echo up; while :; do sleep 0.2; done"], cwd: "/tmp", timeoutMs: 30_000, env });
+    await vi.waitFor(() => expect(JSON.stringify(t.events)).toContain("up"));
+    r.abort(t.id, "superseded");
+    await r.stopAll(0, "devbox terminating");
+    expect(t).toMatchObject({ status: "aborted", error: "aborted: devbox terminating", abortReason: "superseded", abortPhase: "running" });
+  });
+
   it("keeps output that arrives after the process exits: a large write then an immediate exit is complete", async () => {
     const { r } = registry();
     // writeSync: the child itself never drops output (async stdout on macOS would), so any loss is the runtime's.

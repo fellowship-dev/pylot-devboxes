@@ -1032,8 +1032,13 @@ PYLOT_RUNTIME_SHA256 with its 64 lowercase hexadecimal checksum. Do not
 commit the archive. The Container fetches it through its existing scoped
 broker during boot and checks the digest before installation. A missing
 archive or digest mismatch stops that boot. Keep the package and digest
-together through rollback. With the setting absent the original public pin
-remains in use. Verify the installed version inside a runtime probe.
+together through rollback. Never give a runtime newer than 2.18.0 to a Worker
+at 2.18.0 or older. That Worker refuses the report of every cancelled turn,
+with or without a reason, and the usage export shows a gap in its place. Upload
+the Worker's modules first or in the same upload. Before a rollback to such a
+Worker, stop the boxes that run the newer runtime. With the setting absent the
+original public pin remains in use. Verify the installed version inside a
+runtime probe.
 
 ## Experimental fixture snapshots
 

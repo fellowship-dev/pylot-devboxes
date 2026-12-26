@@ -287,7 +287,7 @@ export class ExecRegistry {
     }
     for (const r of this.running.values()) {
       r.proc.killGroup("SIGKILL");
-      this.finish(r, { status: "aborted", error: `aborted: ${reason}`, exitCode: ABORTED_EXIT_CODE });
+      this.finish(r, { status: "aborted", error: `aborted: ${reason}`, exitCode: ABORTED_EXIT_CODE, ...(r.stop?.abortReason ? { abortReason: r.stop.abortReason } : {}) });
     }
   }
 
