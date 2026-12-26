@@ -134,7 +134,7 @@ only the person can do: an agent stops there, says what to do and waits.
 
    ```bash
    prefix="$HOME/.local/share/pylot-preview" &&
-   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.17.0/pylot-cli-2.17.0.tgz &&
+   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.18.0/pylot-cli-2.18.0.tgz &&
    export PATH="$HOME/.local/bin:$prefix/bin:$PATH" &&
    export PYLOT_UPSTREAM="$prefix/bin/pylot" &&
    cd "$prefix/lib/node_modules/pylot-cli/cloudflare" &&
@@ -488,11 +488,17 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
 - **What is sent.** Inside a git repository: tracked files as they are on
   disk, plus untracked files git does not ignore. Ignored files stay out, and
   so does `.git`. A tracked `.env` is sent. Outside a repository:
-  everything, unless it holds `.env` (or `.env.*`, except names that end in
-  `.example`, `.sample` or `.template`), `.git`, `.ssh`, `.aws` or `.netrc`;
-  then nothing is sent, and the refusal names up to 20 of them and counts the
-  rest. A client older than 2.17.0 names only the first, and excepts only
-  `.env.example` and `.env.sample`. A single file named as SOURCE is always sent. Links stay links, executable
+  everything, unless it holds a name that may be private, in upper or lower
+  case: `.env` (or `.env.*`, except names that end in `.example`, `.sample` or
+  `.template`), `.git`, `.ssh`, `.aws`, `.gnupg`, `.claude`, `.codex`,
+  `.netrc`, `.npmrc`, `.git-credentials`, `.pgpass`, `application.yml`,
+  `master.key`, `credentials.json`, `id_rsa` or `id_ed25519`.
+  Then nothing is sent, and the refusal names up to 20 of them and counts the
+  rest. Only the name decides, so an `.npmrc` that just sets a registry is
+  refused too. A client older than 2.18.0 refuses only `.env`, `.git`, `.ssh`,
+  `.aws` and `.netrc`, in lower case; one older than 2.17.0 also names only the
+  first, and excepts only `.env.example` and `.env.sample`. A single file named as SOURCE is always sent: push the rest from
+  a directory without it, then that file by itself. Links stay links, executable
   bits are kept, and empty directories arrive only from outside a repository.
   A repository nested in SOURCE is sent too, under its own ignore rules.
 - **`--ref REF`** sends the files of a commit instead, below SOURCE and

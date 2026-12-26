@@ -7,6 +7,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpat
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
+import { PRIVATE_NAMES } from "./guest.mjs";
 import { overConnection } from "./provider.mjs";
 
 const MiB = 1024 * 1024;
@@ -17,8 +18,9 @@ export const PART_BYTES = 720 * 1024;
 const ARGUMENT = 131_000;
 const PARALLEL = 4;
 const ANSWER_MS = 60_000; // For one request that starts a step.
-// Never sent from a directory outside git, where nothing says what to ignore.
-const PRIVATE = /^(?:\.env(?!.*\.(?:example|sample|template)$)(?:\..+)?|\.git|\.ssh|\.aws|\.netrc)$/;
+// PRIVATE_NAMES are never sent from a directory outside git, where nothing says
+// what to ignore. These of them hold no secret: examples, and a process number.
+const HARMLESS = /^(?:\.env(?:\..*)?\.(?:example|sample|template)|postmaster\.pid)$/i;
 const NAMED = 20; // Of those names, in one refusal.
 
 export function parsePush(args) {
@@ -87,7 +89,7 @@ function refusePrivate(root) {
   (function look(below) {
     for (const name of namesIn(join(root, below))) {
       const path = join(below, name);
-      if (PRIVATE.test(name)) found.push(path);
+      if (PRIVATE_NAMES.test(name) && !HARMLESS.test(name)) found.push(path);
       else if (lstatSync(join(root, path)).isDirectory()) look(path);
     }
   })("");
