@@ -1,6 +1,7 @@
 import {test, expect} from "vitest";
 import {readFileSync} from "node:fs";
-import {usageExport,exportTurn} from "./usage-export.js";
+import {usageExport,usageTurn,exportTurn} from "./usage-export.js";
+import {ABORT_PHASES,TURN_ABORT_REASONS} from "./telemetry.js";
 const fixture = JSON.parse(readFileSync(new URL("./usage-v1.fixture.json",import.meta.url),"utf8"));
 test("content-free usage contract",()=>{
   expect(usageExport.parse(fixture)).toEqual(fixture);
@@ -13,4 +14,9 @@ test("content-free usage contract",()=>{
   const {turnId,devboxId,recipe,harness,status,startedAt,finishedAt,durationMs}=fixture.turns[0];
   expect(exportTurn({turnId,devboxId,recipe,harness,status,startedAt,finishedAt,durationMs,costUsd:0}))
     .toMatchObject({costUsd:0,currency:"USD",inputTokens:null});
+  const aborted = {...fixture.turns[0],status:"aborted",errorClass:"aborted"};
+  for(const patch of [{},...TURN_ABORT_REASONS.flatMap(abortReason=>ABORT_PHASES.map(abortPhase=>({abortReason,abortPhase})))])
+    expect(usageTurn.parse({...aborted,...patch})).toEqual({...aborted,...patch});
+  for(const patch of [{abortReason:"because"},{abortPhase:"done"}])
+    expect(usageTurn.safeParse({...aborted,...patch}).success).toBe(false);
 });

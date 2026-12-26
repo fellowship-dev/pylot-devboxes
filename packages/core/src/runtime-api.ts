@@ -1,6 +1,7 @@
 import type { CaptureSettings } from "./capture.js";
 import type { HarnessEvent } from "./harness.js";
 import type { GitAuthor, HarnessId, RepoSpec, SecretVisibility } from "./recipe.js";
+import type { AbortPhase, AbortReason, TurnAbortReason } from "./telemetry.js";
 
 /**
  * Wire contract between the in-VM runtime (server) and the CLI (client).
@@ -60,6 +61,9 @@ export interface TurnSummary {
   sessionId?: string;
   result?: string;
   error?: string;
+  /** Set on an aborted turn or exec; absent when its runtime is older than these two fields. */
+  abortReason?: TurnAbortReason;
+  abortPhase?: AbortPhase;
   eventCount: number;
 }
 
@@ -135,6 +139,11 @@ export interface PromptRequest {
 export interface PromptResponse {
   turnId: string;
   status: TurnStatus;
+}
+
+/** POST /v1/turns/:id/abort. The body is optional; an older runtime ignores it. */
+export interface AbortRequest {
+  reason?: AbortReason;
 }
 
 /**

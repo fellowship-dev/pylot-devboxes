@@ -488,6 +488,33 @@ describe("runtime server", () => {
     await vi.waitFor(() => expect(runtime.turn(body.turnId)?.status).toBe("aborted"));
   });
 
+  it("takes an abort reason from the fixed set, and refuses any other body while the turn keeps running", async () => {
+    const harness = new FakeHarness();
+    harness.scripts.push(gate().script, gate().script);
+    const { call, runtime } = await start({ harness });
+    await call("POST", "/run", payload());
+    await runtime.whenBooted();
+    const prompt = async () => (await call("POST", "/v1/prompt", { prompt: "slow" })).body.turnId;
+    const [first, second] = [await prompt(), await prompt()];
+    await vi.waitFor(() => expect(runtime.turn(first)?.status).toBe("running"));
+    for (const body of [{ reason: "because" }, { reason: "unspecified" }, { reason: "" }, { reason: null }, { reason: ["superseded"] }, null, [], "superseded"]) {
+      const refused = await call("POST", `/v1/turns/${first}/abort`, body);
+      expect(refused.status, JSON.stringify(body)).toBe(400);
+      expect(refused.body.error).toBe("reason must be one of caller_cancel, superseded, client_timeout, operator_stop, other");
+    }
+    expect(runtime.turn(first)?.status).toBe("running");
+    expect(await call("POST", `/v1/turns/${first}/abort`, { reason: "superseded" })).toEqual({ status: 200, body: { turnId: first, status: "running" } });
+    await vi.waitFor(() => expect(runtime.turn(second)?.status).toBe("running"));
+    // An older client sends no body.
+    expect((await call("POST", `/v1/turns/${second}/abort`)).status).toBe(200);
+    await vi.waitFor(() => expect(runtime.turn(second)?.status).toBe("aborted"));
+    expect((await call("POST", `/v1/turns/${second}/abort`, {})).status).toBe(200); // The reason is optional in a body too.
+    expect((await call("GET", "/v1/turns")).body.turns).toMatchObject([
+      { id: first, status: "aborted", abortReason: "superseded", abortPhase: "running" },
+      { id: second, status: "aborted", abortReason: "unspecified", abortPhase: "running" },
+    ]);
+  });
+
   it("persists on suspend/terminate hooks and POST /v1/persist without failing the hook", async () => {
     const exec = new FakeExec((c) => (c.args[0] === "push" ? { code: 1, stderr: "denied" } : c.args[0] === "status" ? { stdout: " M a\n" } : healthyGit(c)));
     const { call, runtime } = await start({ exec });

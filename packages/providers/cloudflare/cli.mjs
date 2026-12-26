@@ -74,7 +74,10 @@ const usage = `pylot-cloudflare devbox <command>
   prompt <id> <text>         Run a guest model turn and wait for completion
   submit <id> <text>         Queue one guest turn and print its ID
   submit-once <id> UUIDv4 <text>  Return the same turn ID on retry
-  cancel <id> <turn-id>      Ask the runtime to abort a turn
+  cancel <id> <turn-id> [--reason REASON]
+                             Ask the runtime to abort a turn. REASON is kept with
+                             the turn and in usage --turns: caller_cancel,
+                             superseded, client_timeout, operator_stop or other
   turns <id>                 List runtime turn summaries as JSON. They end
                              with the box. usage --turns outlives it
   submit-exec <id> <seconds> -- <argv...>  Start a tracked command and print its turn ID
@@ -227,15 +230,18 @@ async function runTurn(config, provider, box, command, args) {
     return console.log((await client.exec({ argv: args.slice(2), timeoutSeconds: Number(args[0]) })).turnId);
   }
   if (command === "cancel") {
-    let turn = await client.abort(args[0]);
+    const [, , reason] = args; // After "--reason".
+    let turn = await client.abort(args[0], reason), ended;
     // The runtime answers before the turn has ended. The stop was accepted, so a
     // status that cannot be read is no failure.
     for (const until = Date.now() + 10_000; ["queued", "running"].includes(turn.status) && Date.now() < until;) {
       await sleep(500);
       const seen = await Promise.race([client.turn(args[0]).catch(() => {}), sleep(2000)]);
       if (seen) turn = { ...turn, status: seen.status };
+      if (seen?.status === "aborted") ended = seen;
     }
     if (["queued", "running"].includes(turn.status)) console.error("The turn was asked to stop and has not ended yet.");
+    if (reason && ended && !ended.abortReason) console.error("The box did not record the reason: its runtime is older than cancel reasons.");
     process.stdout.write(JSON.stringify(turn) + "\n", () => process.exit()); // A read may still be open.
     return;
   }
@@ -559,10 +565,11 @@ async function main([group, command, ...args]) {
   const pushArgs = command === "push" ? parsePush(args) : undefined;
   const pullArgs = command === "pull" ? parsePull(args) : undefined;
   const runArgs = command === "run" ? parseRun(args) : undefined;
-  const lengths = { ls: 0, recipes: 0, version: 0, status: 1, forward: 2, down: 1, "revoke-inference": 1, "inference-receipt": 1, wait: 2, cancel: 2, turns: 1 };
+  const lengths = { ls: 0, recipes: 0, version: 0, status: 1, forward: 2, down: 1, "revoke-inference": 1, "inference-receipt": 1, wait: 2, turns: 1 };
   const valid = ["prompt", "submit"].includes(command) ? args.length >= 2
     : command === "submit-once" ? args.length >= 3
     : command === "submit-exec" ? args.length >= 4 && args[2] === "--"
+    : command === "cancel" ? args.length === 2 || (args.length === 4 && args[2] === "--reason")
     : command === "exec" ? args.length >= 3 && args[1] === "--"
       : Object.hasOwn(lengths, command) && args.length === lengths[command];
   if (!valid && !buildArgs && !pushArgs && !pullArgs && !runArgs) {

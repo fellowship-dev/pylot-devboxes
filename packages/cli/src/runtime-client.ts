@@ -3,6 +3,9 @@ import {
   STREAM_GAP_EVENT,
   STREAM_IDLE_EVENT,
   TURN_STREAM_END_EVENT,
+  checkAbortReason,
+  type AbortReason,
+  type AbortRequest,
   type DevboxEndpoint,
   type ExecRequest,
   type HarnessEvent,
@@ -63,8 +66,9 @@ export interface RuntimeClient {
   /**
    * Abort a queued or running turn or exec (an exec needs the runtime-control
    * header). Returns at once: a running one still reports running until it has stopped.
+   * A reason outside ABORT_REASONS rejects before anything is sent: an older runtime would ignore it and abort.
    */
-  abort(turnId: string): Promise<PromptResponse>;
+  abort(turnId: string, reason?: AbortReason): Promise<PromptResponse>;
   /** Stream a turn's events (replayed from the start or after lastEventId, then live) until it ends. */
   events(turnId: string, opts?: TurnStreamOptions): AsyncIterable<TurnStreamItem>;
   /** The devbox-wide stream (STREAM_CAPABILITY): after lastEventId (a seq), else the turns still in flight. */
@@ -299,7 +303,8 @@ export function httpRuntimeClient(endpoint: DevboxEndpoint, fetchImpl: typeof fe
       return Array.isArray(r) ? r : r.turns;
     },
     turn: (turnId) => call<Turn>("GET", RUNTIME_ROUTES.turn(turnId)),
-    abort: (turnId) => call<PromptResponse>("POST", RUNTIME_ROUTES.abort(turnId)),
+    abort: async (turnId, reason) =>
+      call<PromptResponse>("POST", RUNTIME_ROUTES.abort(turnId), reason === undefined ? undefined : ({ reason: checkAbortReason(reason) } satisfies AbortRequest)),
     async *events(turnId, { signal, lastEventId } = {}) {
       const path = RUNTIME_ROUTES.events(turnId);
       const res = await fetchUntilAborted(

@@ -46,6 +46,15 @@ The companion never retries it as a plain prompt.
 To stop work, run `pylot-cloudflare devbox cancel "$id" "$turn"` and
 inspect the final status with `turns`. Cancellation leaves the box running.
 
+With a client newer than 2.18.0, add `--reason` to say why: `caller_cancel`,
+`superseded`, `client_timeout`, `operator_stop` or `other`. The client refuses
+any other value and the turn goes on. `turns` then shows `abortReason`, which is
+`unspecified` for a cancel without a reason, and `abortPhase`: `queued` for a
+turn that had not started, otherwise `running`. For a model turn the
+[usage export](cloudflare.md#export-model-turns-from-a-source-build) has both
+fields too. A box whose runtime is at 2.18.0 or older still ends the turn but
+records neither field. When the client then reads the ended turn, it says so.
+
 ## Experimental Codex profile
 
 Codex requires an operator-supplied custody service. This repository ships

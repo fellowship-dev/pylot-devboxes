@@ -87,9 +87,9 @@ describe("ExecRegistry", () => {
   it("aborts a running exec: group killed, status aborted, exit 130", async () => {
     const { r } = registry();
     const t0 = r.start({ argv: ["sleep", "30"], cwd: "/tmp", timeoutMs: 30_000, env });
-    r.abort(t0.id);
+    r.abort(t0.id, "operator_stop");
     const t = await settle(r, t0.id);
-    expect(t).toMatchObject({ status: "aborted" });
+    expect(t).toMatchObject({ status: "aborted", abortReason: "operator_stop", abortPhase: "running" });
     expect(t.events.at(-1)).toEqual({ type: "done", exitCode: 130 });
   });
 

@@ -114,6 +114,11 @@ describe("httpRuntimeClient", () => {
     expect(seen[0]!.init.method).toBe("POST");
     expect(seen[0]!.init.body).toBeUndefined();
     expect((seen[0]!.init.headers as Record<string, string>)["x-pylot-runtime-control"]).toBe("private-control");
+    await c.abort("t 1", "superseded");
+    expect(JSON.parse(seen[1]!.init.body as string)).toEqual({ reason: "superseded" });
+    // A runtime from before reasons ignores the body, so the client must refuse a wrong one itself.
+    await expect(c.abort("t 1", "because" as never)).rejects.toThrow("reason must be one of caller_cancel, superseded, client_timeout, operator_stop, other");
+    expect(seen).toHaveLength(2);
   });
 
   it("resumes a turn stream with Last-Event-ID, reports event ids and the open connection, and carries the endpoint expiry", async () => {

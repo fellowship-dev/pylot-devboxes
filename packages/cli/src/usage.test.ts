@@ -193,7 +193,7 @@ describe("pylot devbox usage", () => {
   });
 
   it("scans receipt days through now, deduplicates late writes and filters by exclusive finish time", async () => {
-    const verified = JSON.stringify({ ...rec({ harness: "codex", status: "aborted", inputTokens: 0, costUsd: undefined }), usageBasis: "delta-v1" });
+    const verified = JSON.stringify({ ...rec({ harness: "codex", status: "aborted", abortReason: "superseded", abortPhase: "running", inputTokens: 0, costUsd: undefined }), usageBasis: "delta-v1" });
     const t = aws(memObjects({
       "usage/2026-10-12/box-a/t1.json": verified,
       "usage/2026-10-13/box-a/t1.json": verified,
@@ -204,7 +204,7 @@ describe("pylot devbox usage", () => {
     expect(await run(t.d, args)).toBe(0);
     expect(JSON.parse(t.stdout())).toMatchObject({
       complete: true, gaps: [], turns: [
-        { status: "aborted", inputTokens: 0, outputTokens: 50, costUsd: null },
+        { status: "aborted", abortReason: "superseded", abortPhase: "running", inputTokens: 0, outputTokens: 50, costUsd: null },
         { status: "failed", outputTokens: null },
       ],
     });

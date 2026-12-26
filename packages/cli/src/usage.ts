@@ -142,10 +142,10 @@ export async function loadTurnRecords(objects: UsageObjects, since: Date, now: D
 
 /** Project explicitly: legacy objects can contain prompt text and private identifiers. */
 function safeTurn(record: TurnRecord, unverified: boolean): UsageTurn {
-  const { devboxId, turnId, recipe, harness, model, startedAt, finishedAt, status, durationMs, errorClass,
+  const { devboxId, turnId, recipe, harness, model, startedAt, finishedAt, status, durationMs, errorClass, abortReason, abortPhase,
     inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd } = record;
   return exportTurn({
-    devboxId, turnId, recipe, harness, model, startedAt, finishedAt, status, durationMs, errorClass,
+    devboxId, turnId, recipe, harness, model, startedAt, finishedAt, status, durationMs, errorClass, abortReason, abortPhase,
     ...(unverified ? {} : { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd }),
   });
 }

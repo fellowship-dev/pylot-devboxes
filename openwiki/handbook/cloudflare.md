@@ -969,7 +969,10 @@ The operator token reads this Worker's `pylot.usage.v1` records in namespace
 retains them beyond Container teardown and recent-box list eviction. There
 is no automatic expiry. A devbox session may submit only its own turns.
 Exact retries count once. Conflicting totals leave a gap. Unknown token
-counts and harness cost estimates remain null. Operator exec and app-only
+counts and harness cost estimates remain null. A cancelled turn carries
+`abortReason` and `abortPhase`, as described under
+[cancel a turn](cloudflare-codex.md#retry-a-submission-or-cancel-a-turn), if its
+box ran a runtime newer than 2.18.0. Operator exec and app-only
 recipes have no model turns. Infrastructure charges require separate meters.
 
 Check `complete`, `retainedFrom` and `gaps` before aggregating. Earlier

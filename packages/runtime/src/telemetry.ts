@@ -48,6 +48,8 @@ export function buildTurnRecord(turn: Turn, ctx: TurnTelemetryContext, now: () =
   }
   const errorClass = classifyTurnError(turn.status, turn.error);
   if (errorClass) record.errorClass = errorClass;
+  if (turn.abortReason) record.abortReason = turn.abortReason;
+  if (turn.abortPhase) record.abortPhase = turn.abortPhase;
   return record;
 }
 
