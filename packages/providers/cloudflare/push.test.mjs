@@ -805,3 +805,37 @@ test("cancel prints the turn as it ended", () => {
     assert.deepEqual([unseen.status, JSON.parse(unseen.stdout).status, unseen.stderr], [0, "running", "The turn was asked to stop and has not ended yet.\n"]);
   }
 });
+
+test("a directory outside git is refused for every name the guest protects, in any case", async t => {
+  for (const name of [".npmrc", ".git-credentials", ".pgpass", "id_rsa", "id_ed25519", ".ENV", ".Env.Local", ".NETRC", ".SSH/key",
+    ".gnupg/key", ".claude/.credentials.json", ".codex/auth.json", "application.yml", "master.key", "credentials.json"]) {
+    await t.test(name, () => {
+      const holder = write(fresh("source"), { "a.txt": "a\n", ["sub/" + name]: "private\n" });
+      const { stderr } = sentNothing(refused(push(holder, "copy"), /may be private/));
+      assert.ok(stderr.includes("holds " + JSON.stringify("sub/" + name.split("/")[0]) + ", which may be private. Push a directory without it"), stderr);
+    });
+  }
+  const mixed = write(fresh("source"), { "id_rsa": "private\n", "sub/.env": "private\n", "sub/.npmrc": "private\n", "sub/.env.example": "KEY=\n" });
+  sentNothing(refused(push(mixed, "copy"), /holds "id_rsa", "sub\/\.env", "sub\/\.npmrc", which may be private/));
+
+  // Examples, a process number, and names that only contain one of the above.
+  const source = write(fresh("source"), { ".ENV.EXAMPLE": "KEY=\n", ".Env.Local.Sample": "KEY=\n", "postmaster.pid": "21\n",
+    "id_rsa.pub": "public\n", ".npmrc.md": "notes\n", "sub/credentials.json.txt": "notes\n" });
+  const { status, stderr, guest } = push(source, "copy");
+  assert.equal(status, 0, stderr);
+  assert.deepEqual(snapshot(join(guest, "copy")), snapshot(source));
+});
+
+test("inside git only the ignore rules decide, and a private file named as SOURCE is sent", () => {
+  const source = write(fresh("source"), { ".gitignore": "id_rsa\n", ".npmrc": "registry=https://registry.example/\n", ".ENV": "tracked\n", "id_rsa": "private\n" });
+  git(source, "init", "-q");
+  git(source, "add", "-A");
+  write(source, { "credentials.json": "untracked\n" });
+  const { status, stderr, guest } = push(source, "copy");
+  assert.equal(status, 0, stderr);
+  const expected = snapshot(source);
+  delete expected.id_rsa;
+  assert.deepEqual(snapshot(join(guest, "copy")), expected);
+  const outside = write(fresh("source"), { ".npmrc": "registry=https://registry.example/\n" });
+  assert.equal(push(join(outside, ".npmrc"), "copy").status, 0);
+});
