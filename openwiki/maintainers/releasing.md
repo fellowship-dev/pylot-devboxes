@@ -7,6 +7,7 @@ sources:
   - resource: repo://packages/providers/cloudflare/wrangler.json
   - resource: repo://packages/providers/cloudflare/check-recipe.mjs
   - resource: repo://recipes/cloudflare-public.json
+  - resource: repo://.github/workflows/ci.yml
   - resource: repo://.github/workflows/publish.yml
 title: "First tagged release: Claude Code and Codex subscriptions"
 ---
@@ -34,6 +35,19 @@ CLI 2.9.0 lacked the Cloudflare companion. Starting with 2.10.0, the
 CLI tarball bundles the [selector](../handbook/cloudflare.md#setup), companion and Worker in
 `cloudflare/`. Run the release checks below on the same bytes. Keep the
 preview instructions available to existing operators.
+
+For a same-repository pull request from `release/X.Y.Z`, the
+`release-package` CI job packs the pull request head. Download the
+`pylot-release` artifact from that successful run. Require `SOURCE_COMMIT`
+to match the reviewed head and check the tarball against both `SHA256SUMS`
+and the digest recorded during acceptance. Tag that head. After publishing,
+compare the GitHub and npm downloads against the same digest before
+publishing a security advisory.
+
+For 2.19.0, deploy the Cloudflare Worker and guest runtime together.
+A Worker at 2.18.0 or earlier rejects cancellation reports from the new
+runtime. Follow the [Cloudflare handbook](../handbook/cloudflare.md)
+for the runtime checksum and rollback procedure.
 
 ### Check a bundled Cloudflare candidate
 
