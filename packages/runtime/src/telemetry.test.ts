@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { HarnessEvent, Turn, TurnRecord } from "@pylot-devboxes/core";
 import { buildTurnRecord, emitTurnRecord } from "./telemetry.js";
 import { TurnQueue } from "./turns.js";
-import { FakeHarness } from "./test-support/fakes.js";
+import { FakeHarness, gate } from "./test-support/fakes.js";
 import { silentLogger } from "./system.js";
 
 const CTX = { devboxId: "box1", recipe: "web", harness: "claude" };
@@ -180,6 +180,50 @@ it("keeps a queued abort pending through delivery without cancelling its neighbo
     { turnId: first.id, status: "aborted", durationMs: 0 },
     { turnId: second.id, status: "done" },
   ]);
+});
+
+it("records why and in which phase a turn was aborted, on the turn and on the delivered record", async () => {
+  for (const durable of [true, false]) {
+    const records: TurnRecord[] = [];
+    const report = (t: Turn) => void records.push(buildTurnRecord(t, CTX)!);
+    const h = new FakeHarness();
+    h.scripts.push(gate().script, gate().script);
+    const q = new TurnQueue({ harness: h, env: () => ({}), ...(durable ? { flushTurn: async (t) => report(t) } : { onTurnEnd: report }) });
+    const [running, bare, queued, done] = ["a", "b", "c", "d"].map((prompt) => q.enqueue({ prompt, cwd: "/w" }));
+    await vi.waitFor(() => expect(running!.status).toBe("running"));
+    q.abort(queued!.id, "client_timeout");
+    q.abort(running!.id, "superseded");
+    q.abort(running!.id, "other"); // The first abort is the one that stopped it.
+    await vi.waitFor(() => expect(bare!.status).toBe("running"));
+    q.abort(bare!.id);
+    await q.idle();
+    const expected = {
+      [running!.id]: { status: "aborted", abortReason: "superseded", abortPhase: "running" },
+      [bare!.id]: { status: "aborted", abortReason: "unspecified", abortPhase: "running" },
+      [queued!.id]: { status: "aborted", abortReason: "client_timeout", abortPhase: "queued" },
+    };
+    for (const [id, fields] of Object.entries(expected)) {
+      expect(q.get(id)).toMatchObject(fields);
+      expect(records.find((r) => r.turnId === id)).toMatchObject({ ...fields, errorClass: "aborted" });
+    }
+    expect(done!.status).toBe("done");
+    for (const t of [done, records.find((r) => r.turnId === done!.id)]) {
+      expect(t).not.toHaveProperty("abortReason");
+      expect(t).not.toHaveProperty("abortPhase");
+    }
+  }
+});
+
+it("claims no abort when saving the native login failed", async () => {
+  const h = new FakeHarness();
+  h.scripts.push(gate().script);
+  const q = new TurnQueue({ harness: h, env: () => ({}), beforeFinish: async () => { throw new Error("x"); } });
+  const t = q.enqueue({ prompt: "a", cwd: "/w" });
+  await vi.waitFor(() => expect(t.status).toBe("running"));
+  q.abort(t.id, "superseded");
+  await q.idle();
+  expect(t.status).toBe("failed");
+  expect(t).not.toHaveProperty("abortReason");
 });
 
 it("retries a lost acknowledgement once and never retries a rejected record", async () => {

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { TURN_ERROR_CLASSES, type TurnRecord } from "./telemetry.js";
+import { ABORT_PHASES, TURN_ABORT_REASONS, TURN_ERROR_CLASSES, type TurnRecord } from "./telemetry.js";
 
 const label = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.:@+-]{0,159}$/);
 const instant = z.string().datetime({precision:3}).refine(s => Number.isFinite(Date.parse(s)) && new Date(s).toISOString() === s);
@@ -9,6 +9,7 @@ export const usageTurn = z.object({
   devboxId:label, turnId:label, recipe:label, harness:label, model:label.nullable(),
   startedAt:instant, finishedAt:instant, durationMs:count, status:z.enum(["done","failed","aborted"]),
   errorClass:z.enum(TURN_ERROR_CLASSES).optional(),
+  abortReason:z.enum(TURN_ABORT_REASONS).optional(), abortPhase:z.enum(ABORT_PHASES).optional(),
   inputTokens:count.nullable(), outputTokens:count.nullable(), cacheReadTokens:count.nullable(),
   cacheWriteTokens:count.nullable(), costUsd:z.number().finite().nonnegative().nullable(),
   costSource:z.literal("harness").nullable(), currency:z.literal("USD").nullable(),

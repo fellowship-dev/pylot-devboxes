@@ -2,9 +2,12 @@
 // exercise its output against the core usageExport schema in the build.
 const label = /^[A-Za-z0-9_][A-Za-z0-9_.:@+-]{0,159}$/;
 const errors = new Set(["aborted", "auth", "rate_limit", "timeout", "network", "model", "harness_exit", "harness_protocol", "unknown"]);
+// The same values as core's TURN_ABORT_REASONS and ABORT_PHASES. A test compares them.
+export const abortReasons = ["caller_cancel", "superseded", "client_timeout", "operator_stop", "other", "unspecified"];
+export const abortPhases = ["queued", "running"];
 const counts = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"];
 const fields = new Set(["devboxId", "turnId", "recipe", "harness", "model", "startedAt", "finishedAt", "status",
-  "durationMs", "costUsd", "errorClass", "usageBasis", ...counts]);
+  "durationMs", "costUsd", "errorClass", "abortReason", "abortPhase", "usageBasis", ...counts]);
 export const validAccount = value => typeof value === "string" && label.test(value);
 export const validTurnId = value => typeof value === "string" && /^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}$/.test(value);
 const instant = value => typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
@@ -23,13 +26,17 @@ export function normalizeTurn(record, body, harness = "claude") {
       !count(body.durationMs) || !["done", "failed", "aborted"].includes(body.status) ||
       (body.model !== undefined && !validAccount(body.model)) ||
       (body.errorClass !== undefined && !errors.has(body.errorClass)) ||
+      // A runtime older than these two fields sends neither.
+      (body.abortReason !== undefined && !abortReasons.includes(body.abortReason)) ||
+      (body.abortPhase !== undefined && !abortPhases.includes(body.abortPhase)) ||
       counts.some(key => body[key] !== undefined && !count(body[key])) ||
       (body.costUsd !== undefined && (!Number.isFinite(body.costUsd) || body.costUsd < 0))) return null;
   const priced = body.costUsd !== undefined;
   return {
     devboxId: record.id, turnId: body.turnId, recipe: record.recipe, harness,
     startedAt: body.startedAt, finishedAt: body.finishedAt, durationMs: body.durationMs,
-    status: body.status, ...(body.errorClass ? { errorClass: body.errorClass } : {}), model: body.model ?? null,
+    status: body.status, ...(body.errorClass ? { errorClass: body.errorClass } : {}),
+    ...(body.abortReason ? { abortReason: body.abortReason } : {}), ...(body.abortPhase ? { abortPhase: body.abortPhase } : {}), model: body.model ?? null,
     ...Object.fromEntries(counts.map(key => [key, body[key] ?? null])),
     costUsd: body.costUsd ?? null, currency: priced ? "USD" : null, costSource: priced ? "harness" : null,
     sessionRef: null, parentRef: null, workRef: null,

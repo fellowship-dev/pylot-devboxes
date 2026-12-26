@@ -27,7 +27,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { ExecRegistry } from "${dist("runtime/dist/exec.js")}";
 import { createRuntimeServer } from "${dist("runtime/dist/server.js")}";
-const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, between, gone, unread = 0, blind } = JSON.parse(process.env.SCRIPT);
+const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, between, gone, unread = 0, blind, bodiless } = JSON.parse(process.env.SCRIPT);
 let { drop = 0, refuse = 0 } = JSON.parse(process.env.SCRIPT), running, unreadable = unread;
 // Sends the scripted signal, and a second one if the script has \`again\`.
 function interruptIn(ms) {
@@ -72,10 +72,12 @@ const runtime = {
     if (step === lost) throw new Error("the answer is lost");
     return { turnId, status };
   },
-  abort: id => execs.abort(id), turn: id => execs.get(id), turns: () => execs.list(), subscribe: (id, listener) => execs.subscribe(id, listener),
+  abort: (id, reason) => (log("abort"), execs.abort(id, reason)), turn: id => bodiless ? { ...execs.get(id), abortReason: undefined, abortPhase: undefined } : execs.get(id), turns: () => execs.list(), subscribe: (id, listener) => execs.subscribe(id, listener),
 };
 // A test that needs the turn of \`seed\` names it \`seeded\`.
 const first = seed && start(seed).id;
+// How that turn stood when the command ended. Then it is stopped.
+if (first) process.on("exit", () => { writeFileSync(process.env.CALLS + "-ended", JSON.stringify(execs.get(first))); execs.abort(first); });
 async function listen(server) {
   server.on("connection", socket => socket.unref());
   await new Promise(done => server.listen(0, "127.0.0.1", done));
@@ -90,8 +92,9 @@ globalThis.setTimeout = (done, ms, ...rest) => later(done, limits[ms] ?? ms, ...
 AbortSignal.timeout = ms => limit.call(AbortSignal, limits[ms] ?? ms);
 globalThis.fetch = async (url, init) => {
   const pathname = new URL(url).pathname.replace(seeded, first);
+  if (bodiless && pathname.endsWith("/abort")) init = { ...init, body: undefined };
   if (!pathname.startsWith("/__devbox/")) {
-    const kind = init.body ? JSON.parse(init.body).argv[4] : "events";
+    const kind = init.body ? JSON.parse(init.body).argv?.[4] : "events";
     if (hang[kind]-- > 0) {
       if (interrupt === "silence") setTimeout(interruptOnce, 200);
       return real(silent + pathname, init);
@@ -154,7 +157,8 @@ function run(args, { guest = fresh("guest"), stdio, reader, ...script } = {}) {
   const { status, signal, stdout, stderr } = spawnSync(...pipe(reader, [process.execPath, "--import", pathToFileURL(file("control.mjs")).href, cli, "devbox", ...args]),
     { encoding: "utf8", timeout: 60_000, stdio, env: { PATH: process.env.PATH, HOME: home, PYLOT_CLOUDFLARE_CONFIG: file("profile.json"),
       SCRIPT: JSON.stringify(script), CALLS: file("calls"), GUEST: guest } });
-  return { status, signal, stdout, stderr, guest, calls: readFileSync(file("calls"), "utf8").split("\n").filter(Boolean) };
+  return { status, signal, stdout, stderr, guest, calls: readFileSync(file("calls"), "utf8").split("\n").filter(Boolean),
+    ended: script.seed && JSON.parse(readFileSync(file("calls-ended"), "utf8")) };
 }
 // A command line, or one followed by `reader`, a pipe in the words of a shell.
 const pipe = (reader, [command, ...args]) => reader ? ["sh", ["-c", '"$@" ' + reader, "sh", command, ...args]] : [command, args];
@@ -769,6 +773,26 @@ test("exec says after a signal that the command goes on, and how to end it", () 
     assert.equal(result.status, status, result.stderr);
     assert.match(result.stderr, /^Turn (\S+)\nThe turn goes on in the box\. Follow it: pylot-cloudflare devbox wait \S{36} \1\nEnd it: pylot-cloudflare devbox cancel \S{36} \1\n$/);
   }
+});
+
+test("cancel --reason records the reason, and refuses an unknown one before it asks for the stop", () => {
+  const turn = "11111111-1111-4111-8111-111111111111", script = { seeded: turn, seed: ["sleep", "30"] };
+  const given = run(["cancel", id, turn, "--reason", "superseded"], script);
+  assert.deepEqual([given.status, JSON.parse(given.stdout).status, given.stderr], [0, "aborted", ""]);
+  const { abortReason, abortPhase } = given.ended;
+  assert.deepEqual([abortReason, abortPhase], ["superseded", "running"]);
+  assert.equal(run(["cancel", id, turn], script).ended.abortReason, "unspecified");
+  const unknown = run(["cancel", id, turn, "--reason", "because"], { ...script, seed: ["sleep", "1"] });
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /^error: reason must be one of caller_cancel, superseded, client_timeout, operator_stop, other\n$/);
+  assert.deepEqual([given.calls.includes("abort"), unknown.calls.includes("abort"), unknown.ended.status], [true, false, "done"]);
+  for (const args of [["--reason"], ["--why", "superseded"], ["--reason", "superseded", "more"]]) {
+    assert.match(run(["cancel", id, turn, ...args]).stderr, /Unsupported command or arguments/);
+  }
+  // A runtime from before reasons ignores the body.
+  const older = run(["cancel", id, turn, "--reason", "superseded"], { ...script, bodiless: true });
+  assert.deepEqual([older.status, JSON.parse(older.stdout).status], [0, "aborted"], older.stderr);
+  assert.equal(older.stderr, "The box did not record the reason: its runtime is older than cancel reasons.\n");
 });
 
 test("cancel prints the turn as it ended", () => {

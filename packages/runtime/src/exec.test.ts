@@ -87,9 +87,9 @@ describe("ExecRegistry", () => {
   it("aborts a running exec: group killed, status aborted, exit 130", async () => {
     const { r } = registry();
     const t0 = r.start({ argv: ["sleep", "30"], cwd: "/tmp", timeoutMs: 30_000, env });
-    r.abort(t0.id);
+    r.abort(t0.id, "operator_stop");
     const t = await settle(r, t0.id);
-    expect(t).toMatchObject({ status: "aborted" });
+    expect(t).toMatchObject({ status: "aborted", abortReason: "operator_stop", abortPhase: "running" });
     expect(t.events.at(-1)).toEqual({ type: "done", exitCode: 130 });
   });
 
@@ -104,6 +104,15 @@ describe("ExecRegistry", () => {
     expect(r.get(quick.id)?.status).toBe("done");
     expect(r.get(stuck.id)).toMatchObject({ status: "aborted", error: expect.stringMatching(/aborted/) });
     await vi.waitFor(() => expect(groupAlive(pid)).toBe(false));
+  });
+
+  it("keeps the caller's reason when the box stops before the exec has ended", async () => {
+    const { r } = registry();
+    const t = r.start({ argv: ["sh", "-c", "trap '' TERM; echo up; while :; do sleep 0.2; done"], cwd: "/tmp", timeoutMs: 30_000, env });
+    await vi.waitFor(() => expect(JSON.stringify(t.events)).toContain("up"));
+    r.abort(t.id, "superseded");
+    await r.stopAll(0, "devbox terminating");
+    expect(t).toMatchObject({ status: "aborted", error: "aborted: devbox terminating", abortReason: "superseded", abortPhase: "running" });
   });
 
   it("keeps output that arrives after the process exits: a large write then an immediate exit is complete", async () => {

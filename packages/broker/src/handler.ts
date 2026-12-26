@@ -1,11 +1,13 @@
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from "aws-lambda";
 import {
+  ABORT_PHASES,
   BROKER_API_VERSION,
   BROKER_FEATURES,
   BROKER_MIN_CLIENT_API,
   BROKER_MIN_SECRETS_CLIENT_API,
   BROKER_ROUTES,
   RECIPE_NAME_PATTERN,
+  TURN_ABORT_REASONS,
   WORKLOAD_SECRET_DECLARATIONS_FEATURE,
   WORKLOAD_SECRET_MANAGEMENT_FEATURE,
   WORKLOAD_DECLARATIONS_BODY_MAX_BYTES,
@@ -835,5 +837,9 @@ export function validateTurnRecord(body: Record<string, unknown>, claims: Sessio
   if (typeof errorClass === "string" && (TURN_ERROR_CLASSES as readonly string[]).includes(errorClass)) record.errorClass = errorClass as TurnRecord["errorClass"];
   // A runtime from before errorClass sends error text: keep only that the turn had one.
   else if (record.status !== "done" && body.error !== undefined) record.errorClass = record.status === "aborted" ? "aborted" : "unknown";
+  const abortReason = TURN_ABORT_REASONS.find((r) => r === body.abortReason);
+  if (abortReason) record.abortReason = abortReason;
+  const abortPhase = ABORT_PHASES.find((p) => p === body.abortPhase);
+  if (abortPhase) record.abortPhase = abortPhase;
   return record;
 }

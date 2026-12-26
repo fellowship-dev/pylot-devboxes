@@ -217,7 +217,10 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   prints the output from the start. Ctrl-C on `exec`, `prompt` or `wait` does
   not end the turn. `cancel ID TURN` ends it and leaves the box running. On a
   client at 2.15.0 or newer it prints the turn after it ended; an older one can
-  still show `running`.
+  still show `running`. A client newer than 2.18.0 takes `--reason` with
+  `caller_cancel`, `superseded`, `client_timeout`, `operator_stop` or `other`,
+  which `turns` and `usage --turns` keep as `abortReason` when the box's runtime
+  is newer than 2.18.0 too. Say why when you cancel.
 - **`turns ID`** works only while the box runs. On a stopped box it exits 1
   and, with a client at 2.12.0 or newer, names `usage --turns`, which has model
   turns without their text and nothing about commands. Read results before

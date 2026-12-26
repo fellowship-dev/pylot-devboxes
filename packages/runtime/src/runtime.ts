@@ -2,6 +2,7 @@ import {
   EXEC_CAPABILITY,
   EXEC_DEFAULT_TIMEOUT_SECONDS,
   RUNTIME_CAPABILITIES,
+  type AbortReason,
   type AgentHarness,
   type BootFailure,
   type ExecRequest,
@@ -515,8 +516,8 @@ export class DevboxRuntime {
     return this.queue?.get(id) ?? this.execs.get(id);
   }
 
-  abort(id: string): Turn | undefined {
-    return this.execs.get(id) ? this.execs.abort(id) : this.queue?.abort(id);
+  abort(id: string, reason?: AbortReason): Turn | undefined {
+    return this.execs.get(id) ? this.execs.abort(id, reason) : this.queue?.abort(id, reason);
   }
 
   subscribe(id: string, listener: TurnListener): () => void {

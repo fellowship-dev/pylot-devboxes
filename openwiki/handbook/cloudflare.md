@@ -976,7 +976,10 @@ The operator token reads this Worker's `pylot.usage.v1` records in namespace
 retains them beyond Container teardown and recent-box list eviction. There
 is no automatic expiry. A devbox session may submit only its own turns.
 Exact retries count once. Conflicting totals leave a gap. Unknown token
-counts and harness cost estimates remain null. Operator exec and app-only
+counts and harness cost estimates remain null. A cancelled turn carries
+`abortReason` and `abortPhase`, as described under
+[cancel a turn](cloudflare-codex.md#retry-a-submission-or-cancel-a-turn), if its
+box ran a runtime newer than 2.18.0. Operator exec and app-only
 recipes have no model turns. Infrastructure charges require separate meters.
 
 Check `complete`, `retainedFrom` and `gaps` before aggregating. Earlier
@@ -1029,8 +1032,13 @@ PYLOT_RUNTIME_SHA256 with its 64 lowercase hexadecimal checksum. Do not
 commit the archive. The Container fetches it through its existing scoped
 broker during boot and checks the digest before installation. A missing
 archive or digest mismatch stops that boot. Keep the package and digest
-together through rollback. With the setting absent the original public pin
-remains in use. Verify the installed version inside a runtime probe.
+together through rollback. Never give a runtime newer than 2.18.0 to a Worker
+at 2.18.0 or older. That Worker refuses the report of every cancelled turn,
+with or without a reason, and the usage export shows a gap in its place. Upload
+the Worker's modules first or in the same upload. Before a rollback to such a
+Worker, stop the boxes that run the newer runtime. With the setting absent the
+original public pin remains in use. Verify the installed version inside a
+runtime probe.
 
 ## Experimental fixture snapshots
 

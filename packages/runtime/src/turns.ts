@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { transitionTurn, isTerminalTurn, isTraceOnlyEvent, type TraceOnlyEvent, type AgentHarness, type HarnessEvent, type Turn, type TurnStatus, type UsageTotals, type NativeAuthRenewalProof } from "@pylot-devboxes/core";
+import { transitionTurn, isTerminalTurn, isTraceOnlyEvent, type TraceOnlyEvent, type AgentHarness, type HarnessEvent, type Turn, type TurnStatus, type UsageTotals, type NativeAuthRenewalProof, type AbortPhase, type AbortReason, type TurnAbortReason } from "@pylot-devboxes/core";
 import { perTurnUsage, type SessionUsage } from "./session-usage.js";
 
 /**
@@ -54,6 +54,8 @@ interface Pending {
   turn: Turn;
   request: EnqueueRequest;
   abort: AbortController;
+  /** Set by the first abort that took effect. */
+  aborted?: { abortReason: TurnAbortReason; abortPhase: AbortPhase };
 }
 
 const ABORTED = Symbol("aborted");
@@ -126,13 +128,14 @@ export class TurnQueue {
   }
 
   /** Abort a queued or running turn. Returns the turn, or undefined if unknown. Terminal turns are returned unchanged. */
-  abort(id: string): Turn | undefined {
+  abort(id: string, reason?: AbortReason): Turn | undefined {
     const p = this.turns.get(id);
     if (!p) return undefined;
     if (p.turn.status === "queued") {
       const index = this.queue.indexOf(p);
       if (index < 0) return p.turn; // Already removed and awaiting a durable acknowledgement.
       this.queue.splice(index, 1);
+      p.aborted = { abortReason: reason ?? "unspecified", abortPhase: "queued" };
       const extra = { error: "aborted before start" };
       if (this.opts.flushTurn && !p.request.kind) {
         this.flushingAborts++;
@@ -145,6 +148,7 @@ export class TurnQueue {
         this.checkDrained();
       }
     } else if (p.turn.status === "running") {
+      p.aborted ??= { abortReason: reason ?? "unspecified", abortPhase: "running" };
       p.abort.abort();
     }
     return p.turn;
@@ -286,9 +290,10 @@ export class TurnQueue {
       extra = {error:"aborted"};
     }
     const finishedAt = this.now().toISOString();
+    const aborted = status === "aborted" ? p.aborted : undefined;
     if (!p.request.kind && this.opts.flushTurn) {
       try {
-        await this.opts.flushTurn({ ...p.turn, status, finishedAt, error: extra.error }, { model: p.request.model ?? this.opts.defaultModel });
+        await this.opts.flushTurn({ ...p.turn, status, finishedAt, error: extra.error, ...aborted }, { model: p.request.model ?? this.opts.defaultModel });
       } catch {
         // Delivery failure leaves a gap at the provider. Preserve the harness outcome.
       }
@@ -301,6 +306,7 @@ export class TurnQueue {
     if (p.request.kind && status !== "done") { delete p.turn.result; delete p.turn.nativeAuthRenewal; }
     p.turn.finishedAt = finishedAt;
     if (extra.error && status !== "done") p.turn.error = extra.error;
+    Object.assign(p.turn, aborted);
     for (const l of this.listeners.get(p.turn.id) ?? []) l({ kind: "end", turn: p.turn });
     this.listeners.delete(p.turn.id);
     const model = p.request.model ?? this.opts.defaultModel;

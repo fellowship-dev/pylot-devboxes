@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { constants as osConstants } from "node:os";
-import { ABORTED_EXIT_CODE, EXEC_OUTPUT_MAX_BYTES, transitionTurn, type HarnessEvent, type Turn, type TurnStatus } from "@pylot-devboxes/core";
+import { ABORTED_EXIT_CODE, EXEC_OUTPUT_MAX_BYTES, transitionTurn, type AbortReason, type HarnessEvent, type Turn, type TurnStatus } from "@pylot-devboxes/core";
 import type { TurnListener, TurnUpdate } from "./turns.js";
 import { silentLogger, type AgentUser, type Logger } from "./system.js";
 
@@ -161,7 +161,7 @@ interface Running {
   bytes: number;
   truncated: boolean;
   /** Why the runtime stopped it, if it did. */
-  stop?: { status: TurnStatus; error: string; exitCode: number; timedOut?: boolean };
+  stop?: { status: TurnStatus; error: string; exitCode: number; timedOut?: boolean; abortReason?: AbortReason };
   timers: Array<ReturnType<typeof setTimeout>>;
   ended: Promise<void>;
 }
@@ -267,9 +267,9 @@ export class ExecRegistry {
   }
 
   /** Abort a running exec (group SIGTERM, then SIGKILL). Returns the record, or undefined if unknown. */
-  abort(id: string): Turn | undefined {
+  abort(id: string, reason?: AbortReason): Turn | undefined {
     const r = this.running.get(id);
-    if (r) this.stop(r, { status: "aborted", error: "aborted", exitCode: ABORTED_EXIT_CODE });
+    if (r) this.stop(r, { status: "aborted", error: "aborted", exitCode: ABORTED_EXIT_CODE, ...(reason ? { abortReason: reason } : {}) });
     return this.records.get(id);
   }
 
@@ -287,7 +287,7 @@ export class ExecRegistry {
     }
     for (const r of this.running.values()) {
       r.proc.killGroup("SIGKILL");
-      this.finish(r, { status: "aborted", error: `aborted: ${reason}`, exitCode: ABORTED_EXIT_CODE });
+      this.finish(r, { status: "aborted", error: `aborted: ${reason}`, exitCode: ABORTED_EXIT_CODE, ...(r.stop?.abortReason ? { abortReason: r.stop.abortReason } : {}) });
     }
   }
 
@@ -337,6 +337,8 @@ export class ExecRegistry {
     turn.status = transitionTurn(turn.status, how.status);
     turn.finishedAt = finished.toISOString();
     if (how.status !== "done") turn.error = how.error;
+    // An exec is never queued. For a lifecycle stop, which no caller gave a reason for, `error` names the stop.
+    if (how.status === "aborted") Object.assign(turn, { abortReason: how.abortReason ?? "unspecified", abortPhase: "running" } satisfies Partial<Turn>);
     turn.exec = { ...(how.status === "done" ? { exitCode: how.exitCode } : {}), ...(how.timedOut ? { timedOut: true } : {}), truncated: r.truncated, durationMs };
     for (const l of this.listeners.get(turn.id) ?? []) l({ kind: "end", turn });
     this.listeners.delete(turn.id);

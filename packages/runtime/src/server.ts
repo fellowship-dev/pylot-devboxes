@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
-import { EXEC_MAX_TIMEOUT_SECONDS, RERUN_STAGES, RUNTIME_ROUTES, type RerunRequest, STREAM_GAP_EVENT, STREAM_IDLE_EVENT, TURN_STREAM_END_EVENT, isTerminalTurn, type ExecRequest, type PromptRequest, type Turn, type TurnEnd, type TurnSummary } from "@pylot-devboxes/core";
+import { checkAbortReason, type AbortReason, type AbortRequest, EXEC_MAX_TIMEOUT_SECONDS, RERUN_STAGES, RUNTIME_ROUTES, type RerunRequest, STREAM_GAP_EVENT, STREAM_IDLE_EVENT, TURN_STREAM_END_EVENT, isTerminalTurn, type ExecRequest, type PromptRequest, type Turn, type TurnEnd, type TurnSummary } from "@pylot-devboxes/core";
 import { handleHook, matchHook, type HookOptions } from "./hooks.js";
 import { HookCallerGuard, type ProcReader } from "./hook-caller.js";
 import { RuntimeError, type DevboxRuntime } from "./runtime.js";
@@ -90,6 +90,18 @@ function parseExec(body: unknown): ExecRequest {
     throw new HttpError(400, `timeoutSeconds must be a whole number from 1 to ${EXEC_MAX_TIMEOUT_SECONDS}`);
   }
   return { argv: b.argv, ...(b.cwd !== undefined ? { cwd: b.cwd } : {}), ...(t !== undefined ? { timeoutSeconds: t } : {}) };
+}
+
+/** No body, or one without a reason, is an abort without a reason: what older clients send. */
+function parseAbort(body: unknown): AbortReason | undefined {
+  if (body === undefined) return undefined;
+  const reason = body !== null && typeof body === "object" && !Array.isArray(body) ? (body as AbortRequest).reason : null;
+  if (reason === undefined) return undefined;
+  try {
+    return checkAbortReason(reason);
+  } catch (err) {
+    throw new HttpError(400, (err as Error).message);
+  }
 }
 
 function parseRerun(body: unknown): RerunRequest {
@@ -239,7 +251,9 @@ export function createRuntimeServer(opts: ServerOptions): Server {
       case RUNTIME_ROUTES.abort(turn.id): {
         want("POST");
         if (turn.kind !== undefined && OPERATOR_ABORT_KINDS.has(turn.kind) && !operatorControl(req)) throw new HttpError(403, "operator runtime control authorization required");
-        const t = runtime.abort(turn.id)!;
+        const reason = parseAbort(await readJson(req));
+        const t = runtime.abort(turn.id, reason);
+        if (!t) throw new HttpError(404, "turn not found"); // Its record was dropped while the body arrived.
         return send(res, 200, { turnId: t.id, status: t.status });
       }
     }

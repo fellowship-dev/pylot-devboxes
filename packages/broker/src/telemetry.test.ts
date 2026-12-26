@@ -425,6 +425,16 @@ describe("POST /v1/telemetry/turn", () => {
     expect((await post(turn({ durationMs: undefined }))).statusCode).toBe(400);
   });
 
+  it("keeps a known abort reason and phase, and accepts a report without them", async () => {
+    const turns: TurnRecord[] = [];
+    const { broker } = setup({ sinks: [{ name: "mem", turn: async (r) => void turns.push(r) }] });
+    const post = (body: unknown) => broker.handle(event("/v1/telemetry/turn", { authorization: `Bearer ${token()}` }, JSON.stringify(body)));
+    for (const [i, fields] of [{ abortReason: "superseded", abortPhase: "queued" }, {}, { abortReason: "private text", abortPhase: "private text" }].entries())
+      expect((await post(turn({ turnId: `t-${i}`, status: "aborted", ...fields }))).statusCode).toBe(200);
+    expect(turns.map((t) => [t.abortReason, t.abortPhase])).toEqual([["superseded", "queued"], [undefined, undefined], [undefined, undefined]]);
+    expect(JSON.stringify(turns)).not.toContain("private text");
+  });
+
   it("keeps only a coarse error class: legacy error text is never stored", async () => {
     const turns: TurnRecord[] = [];
     const { broker } = setup({ sinks: [{ name: "mem", turn: async (r) => void turns.push(r) }] });

@@ -81,16 +81,19 @@ test("an older Worker cannot silently process a keyed prompt as an ordinary subm
   assert.deepEqual(paths, ["/__devbox/submit"]);
 });
 
-test("cancel forwards the turn ID and requires the operator", async () => {
-  const paths = [];
-  const { send } = fixture(req => {
+test("cancel forwards the turn ID and the reason, and requires the operator", async () => {
+  const paths = [], bodies = [];
+  const { send } = fixture(async req => {
     paths.push(new URL(req.url).pathname);
+    bodies.push(await req.text());
     return Response.json({ turnId: "one", status: "aborted" });
   });
-  const abort = key => send(origin + "/v1/turns/one/abort", {
-    method: "POST", headers: { "x-devbox-id": id, "x-devbox-access": key },
+  const abort = (key, body) => send(origin + "/v1/turns/one/abort", {
+    method: "POST", headers: { "x-devbox-id": id, "x-devbox-access": key }, body,
   });
   assert.equal((await abort("wrong")).status, 404);
   assert.deepEqual(await (await abort(access)).json(), { turnId: "one", status: "aborted" });
-  assert.deepEqual(paths, ["/v1/turns/one/abort"]);
+  const reason = JSON.stringify({ reason: "superseded" });
+  assert.equal((await abort(access, reason)).status, 200);
+  assert.deepEqual([paths, bodies], [["/v1/turns/one/abort", "/v1/turns/one/abort"], ["", reason]]);
 });

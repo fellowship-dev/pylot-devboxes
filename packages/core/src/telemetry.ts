@@ -66,6 +66,26 @@ export interface TurnRecord {
   costUsd?: number;
   /** Coarse class of a failed or aborted turn; never the error text. */
   errorClass?: TurnErrorClass;
+  /** Set on an aborted turn; absent when its runtime is older than these two fields. */
+  abortReason?: TurnAbortReason;
+  abortPhase?: AbortPhase;
+}
+
+/** Why a caller stops a turn: this fixed set only, never free text, because the reason leaves the devbox. */
+export const ABORT_REASONS = ["caller_cancel", "superseded", "client_timeout", "operator_stop", "other"] as const;
+export type AbortReason = (typeof ABORT_REASONS)[number];
+/** What an aborted turn records: the caller's reason, or `unspecified` when none was given. */
+export const TURN_ABORT_REASONS = [...ABORT_REASONS, "unspecified"] as const;
+export type TurnAbortReason = (typeof TURN_ABORT_REASONS)[number];
+/** Whether the turn was still waiting or had started when it was aborted. */
+export const ABORT_PHASES = ["queued", "running"] as const;
+export type AbortPhase = (typeof ABORT_PHASES)[number];
+
+/** The value as a caller's reason; throws, without repeating the value, when it is not one. */
+export function checkAbortReason(value: unknown): AbortReason {
+  const reason = ABORT_REASONS.find((r) => r === value);
+  if (!reason) throw new Error(`reason must be one of ${ABORT_REASONS.join(", ")}`);
+  return reason;
 }
 
 /** Coarse, content-free classes of turn failure. */

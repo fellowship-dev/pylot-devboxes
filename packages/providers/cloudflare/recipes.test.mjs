@@ -41,7 +41,8 @@ import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { usageExport, exportTurn } from "../../core/dist/usage-export.js";
 import { database, registryStorage } from "./test-worker.mjs";
-import { UsageLedger, normalizeTurn, validWindow } from "./usage.mjs";
+import { ABORT_PHASES, TURN_ABORT_REASONS } from "../../core/dist/telemetry.js";
+import { UsageLedger, abortPhases, abortReasons, normalizeTurn, validWindow } from "./usage.mjs";
 
 const since = "2026-12-01T00:00:00.000Z";
 const until = "2026-12-02T00:00:00.000Z";
@@ -55,8 +56,13 @@ test("Cloudflare scope and wire fields match core, no untrusted identity or cont
   assert.deepEqual(normalizeTurn(record, raw), exportTurn(raw));
   const failed = { ...raw, status: "failed", costUsd: 0, errorClass: "timeout" };
   assert.deepEqual(normalizeTurn(record, failed), exportTurn(failed));
+  assert.deepEqual([abortReasons, abortPhases], [TURN_ABORT_REASONS, ABORT_PHASES]);
+  const aborted = { ...raw, status: "aborted", errorClass: "aborted" }; // From a runtime older than the two fields.
+  for (const turn of [aborted, { ...aborted, abortReason: "superseded", abortPhase: "queued" }]) {
+    assert.deepEqual(normalizeTurn(record, turn), exportTurn(turn));
+  }
   for (const extra of [{devboxId: "other"}, {recipe: "other"}, {prompt: "private"}, {nativeSessionId: "private"},
-    {turnId: "-bad"}, {errorClass: "private"}, {model: "private text"}, {costUsd: -1}, {inputTokens: 0.3}]) {
+    {turnId: "-bad"}, {errorClass: "private"}, {abortReason: "private"}, {abortPhase: "private"}, {model: "private text"}, {costUsd: -1}, {inputTokens: 0.3}]) {
     assert.equal(normalizeTurn(record, { ...raw, ...extra }), null);
   }
 });
@@ -181,7 +187,9 @@ test("broker credentials are devbox scoped and the operator reads only the confi
     new URLSearchParams({ account, since, until }), { headers: { "x-devbox-access": access } }), env);
   assert.equal((await get("session", "preview")).status, 404);
   assert.equal((await get("operator", "other")).status, 404);
-  assert.deepEqual(usageExport.parse(await (await get("operator", "preview")).json()).turns, [exportTurn(raw)]);
+  const aborted = { ...raw, turnId: "T2", status: "aborted", errorClass: "aborted", abortReason: "superseded", abortPhase: "running" };
+  assert.equal((await post("session", aborted)).status, 200);
+  assert.deepEqual(usageExport.parse(await (await get("operator", "preview")).json()).turns, [raw, aborted].map(turn => exportTurn(turn)));
 });
 
 test("private runtime uses a pinned archive and rejects malformed configuration", async () => {
