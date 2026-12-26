@@ -491,7 +491,8 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
   everything, unless it holds `.env` (or `.env.*`, except names that end in
   `.example`, `.sample` or `.template`), `.git`, `.ssh`, `.aws` or `.netrc`;
   then nothing is sent, and the refusal names up to 20 of them and counts the
-  rest. A single file named as SOURCE is always sent. Links stay links, executable
+  rest. A client older than 2.17.0 names only the first, and excepts only
+  `.env.example` and `.env.sample`. A single file named as SOURCE is always sent. Links stay links, executable
   bits are kept, and empty directories arrive only from outside a repository.
   A repository nested in SOURCE is sent too, under its own ignore rules.
 - **`--ref REF`** sends the files of a commit instead, below SOURCE and
