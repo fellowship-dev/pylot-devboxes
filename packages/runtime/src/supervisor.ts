@@ -471,6 +471,11 @@ export class Supervisor {
     return this.result;
   }
 
+  private commandLabel(step: { command: string; args: string[] }): string {
+    // Quoting or shortening a value can prevent an exact match.
+    return commandLine(this.redact(step.command), step.args.map((arg) => this.redact(arg)));
+  }
+
   private hide(values: string[]): void {
     for (const value of values) this.secretValues.add(value);
   }
@@ -556,7 +561,7 @@ export class Supervisor {
       attempts++;
       let failed: StageError | undefined;
       for (const step of steps) {
-        const label = commandLine(step.command, step.args);
+        const label = this.commandLabel(step);
         this.running = label;
         const left = Math.max(1_000, deadline - this.now());
         const r = await this.deps.exec(step.command, step.args, { cwd: first.dir, env: this.processEnv, timeoutMs: Math.min(left, READY_ATTEMPT_MAX_MS), signal, ...this.as() });
@@ -648,7 +653,7 @@ export class Supervisor {
     if (relPath && (await this.deps.fs.exists(join(first.dir, relPath)))) steps.push({ command: "bash", args: [join(first.dir, relPath)] });
     if (inline) steps.push({ command: "bash", args: ["-ec", inline] });
     for (const step of steps) {
-      const label = commandLine(step.command, step.args);
+      const label = this.commandLabel(step);
       this.running = label;
       const r = await this.deps.exec(step.command, step.args, { cwd: first.dir, env: this.result!.processEnv, timeoutMs, signal, ...this.as() });
       if (r.code !== 0) throw new StageError(label, r);

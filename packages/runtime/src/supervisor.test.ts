@@ -668,6 +668,26 @@ describe("the model login stays out of failure records and logs", () => {
     expect(sup.failure!.command).toBe("bash -ec 'check [redacted]'");
   });
 
+  it.each(["readyRun", "startRun"] as const)("redacts %s before the command label crosses 200 characters", async (field) => {
+    const sessionToken = "synthetic-session-" + "s".repeat(100);
+    const recipe = "synthetic-recipe-" + "r".repeat(100);
+    const broker = fakeBroker({ env: { API_KEY: recipe }, creds: () => ({ claudeOauthToken: CLAUDE }) });
+    for (const secret of [sessionToken, recipe, CLAUDE]) {
+      const prefix = "check " + "x".repeat(130) + " ";
+      const inline = prefix + secret;
+      const logged: unknown[] = [];
+      const logger = { ...silentLogger, error: (...args: unknown[]) => void logged.push(args) };
+      const exec = new FakeExec((c) => c.args[1] === inline ? { code: 1, stderr: "failed" } : healthyGit(c));
+      const { sup } = setup({ broker, logger }, exec);
+      await expect(sup.boot(payload({ sessionToken, [field]: inline, readyTimeoutSeconds: 0 }))).rejects.toThrow();
+      const label = `bash -ec '${prefix}[redacted]'`;
+      expect(sup.failure?.command).toBe(label);
+      expect(sup.failure?.message).toContain(label);
+      expect(JSON.stringify(logged)).toContain(label);
+      expect(JSON.stringify([sup.failure, sup.error, sup.phases, logged])).not.toContain("synthetic-");
+    }
+  });
+
   it("Codex: each token inside auth.json, also where the record cuts a token in two", async () => {
     let out = authJson("first");
     const { sup, records } = printing(() => out, codexBroker());
