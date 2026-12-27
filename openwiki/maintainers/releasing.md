@@ -44,6 +44,11 @@ and the digest recorded during acceptance. Tag that head. After publishing,
 compare the GitHub and npm downloads against the same digest before
 publishing a security advisory.
 
+For 2.23.1, upgrade the client. The live trial points to Cloudflare setup
+when the local profile is missing. If a Cloudflare push cannot confirm the
+final step, the client reports where temporary staging files may remain.
+The existing Cloudflare Worker and guest runtime support this release.
+
 For 2.23.0, upgrade the client. Cloudflare `up` waits for a free slot by
 default. Use `--no-wait-for-slot` to fail immediately when the Worker is
 full. The client changes require no Cloudflare Worker or guest runtime

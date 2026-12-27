@@ -30,19 +30,19 @@ The operator can build images, run, suspend and terminate MicroVMs named `<names
 ## 2. Install the CLI
 
 Install the published CLI with Node.js 22 or newer. If your Cloudflare
-installation already reports 2.23.0, reuse it. Keep the CLI in its own
+installation already reports 2.23.1, reuse it. Keep the CLI in its own
 prefix so the Cloudflare selector can use `~/.local/bin/pylot`.
 
 ```sh
 prefix="$HOME/.local/share/pylot-aws"
-npm install -g --prefix "$prefix" pylot-cli@2.23.0
+npm install -g --prefix "$prefix" pylot-cli@2.23.1
 export PATH="$HOME/.local/bin:$prefix/bin:$PATH"
 pylot --version
 pylot secrets --help
 pylot devbox init --help
 ```
 
-For the GitHub release, [download with curl and verify the checksum](agent-install.md#verify-the-download-before-installing), then install the local file in place of `pylot-cli@2.23.0`.
+For the GitHub release, [download with curl and verify the checksum](agent-install.md#verify-the-download-before-installing), then install the local file in place of `pylot-cli@2.23.1`.
 
 Check that help includes `secrets list`, `secrets set`, `--operator` and
 `--retire-bootstrap-key`. For an existing AWS stack, check

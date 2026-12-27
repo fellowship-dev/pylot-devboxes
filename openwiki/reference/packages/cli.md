@@ -43,7 +43,7 @@ The global `--region <name|auto>` (before or after the command) picks a [region 
 
 ## First run
 
-With Node 22+, use `npx --yes pylot-cli@2.23.0 try` or run `pylot try`
+With Node 22+, use `npx --yes pylot-cli@2.23.1 try` or run `pylot try`
 after installation. The provider pages install the CLI from npm
 ([AWS](../../handbook/aws-quickstart.md#2-install-the-cli),
 [Cloudflare](../../handbook/cloudflare.md#setup)). npm serves the same

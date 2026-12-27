@@ -136,7 +136,7 @@ only the person can do: an agent stops there, says what to do and waits.
 
    ```bash
    prefix="$HOME/.local/share/pylot-preview" &&
-   npm install --global --prefix "$prefix" pylot-cli@2.23.0 &&
+   npm install --global --prefix "$prefix" pylot-cli@2.23.1 &&
    export PATH="$HOME/.local/bin:$prefix/bin:$PATH" &&
    export PYLOT_UPSTREAM="$prefix/bin/pylot" &&
    cd "$prefix/lib/node_modules/pylot-cli/cloudflare" &&
@@ -144,11 +144,11 @@ only the person can do: an agent stops there, says what to do and waits.
    ```
 
    Expect `"evidence":"plan"`. This step creates no cloud resources.
-   For the GitHub release, [download with curl and verify the checksum](agent-install.md#verify-the-download-before-installing), then install the local file in place of `pylot-cli@2.23.0`.
+   For the GitHub release, [download with curl and verify the checksum](agent-install.md#verify-the-download-before-installing), then install the local file in place of `pylot-cli@2.23.1`.
    To build from source, run `npm ci && npm run build && npm run pack:cli`
-   from the repository root. Replace `pylot-cli@2.23.0` in the block with the
+   from the repository root. Replace `pylot-cli@2.23.1` in the block with the
    tarball's absolute path, for example
-   `"/absolute/path/to/pylot-devboxes/dist/pylot-cli-2.23.0.tgz"`.
+   `"/absolute/path/to/pylot-devboxes/dist/pylot-cli-2.23.1.tgz"`.
    The selector becomes available after the installer step below.
 
    Everything below uses the settings of this shell. **In a new shell, repeat
@@ -544,9 +544,10 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
 - **Failure.** The client verifies the transferred size and SHA-256 before
   installing a complete copy at DEST. On failure the client exits 1 and tries
   to remove temporary transfer files. If it cannot confirm the final step,
-  it says to check DEST before retrying and gives the paths where temporary
-  `.pylot-push-<uuid>-work` or `.pylot-push-<uuid>-failed` entries may remain
-  until the devbox stops. For directory replacement it also gives the backup path.
+  it says to check DEST before retrying. From 2.23.1, it also gives the paths
+  where temporary `.pylot-push-<uuid>-work` or `.pylot-push-<uuid>-failed`
+  entries may remain until the devbox stops. For directory replacement it
+  also gives the backup path.
   While the connection fails, or a step is not accepted within 60 seconds, its
   request is sent up to three times. That is safe for the last step too: one
   copy does the work and the others wait for it. Ctrl-C stops the push at once
