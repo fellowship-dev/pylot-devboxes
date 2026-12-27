@@ -35,12 +35,14 @@ prefix so the Cloudflare selector can use `~/.local/bin/pylot`.
 
 ```sh
 prefix="$HOME/.local/share/pylot-aws"
-npm install -g --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.22.0/pylot-cli-2.22.0.tgz
+npm install -g --prefix "$prefix" pylot-cli@2.22.0
 export PATH="$HOME/.local/bin:$prefix/bin:$PATH"
 pylot --version
 pylot secrets --help
 pylot devbox init --help
 ```
+
+For the GitHub release, [download with curl and verify the checksum](agent-install.md#verify-the-download-before-installing), then install the local file in place of `pylot-cli@2.22.0`.
 
 Check that help includes `secrets list`, `secrets set`, `--operator` and
 `--retire-bootstrap-key`. For an existing AWS stack, check
