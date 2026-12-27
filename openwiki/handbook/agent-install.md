@@ -33,11 +33,9 @@ instead.
 ## npm and the GitHub release
 
 `pylot-cli@2.22.0` on npm is the same tarball as the
-`pylot-cli-2.22.0.tgz` asset of the `v2.22.0` GitHub release. The two
-commands below fetch it from npm. The provider pages install the release
-asset, which you can
-[check against its published checksum](#verify-the-download-before-installing)
-first.
+`pylot-cli-2.22.0.tgz` asset of the `v2.22.0` GitHub release. The `npx`
+commands below and the provider install steps fetch it from npm.
+You can also [verify and install the GitHub release asset](#verify-the-download-before-installing).
 
 ## Replay a task without an account
 
@@ -90,10 +88,8 @@ the same checks as JSON. Show the person the output before going on.
 
 ## Verify the download before installing
 
-The two commands above install nothing permanent. Each provider route
-installs the release asset into its own prefix with `npm install`. The
-release publishes a `SHA256SUMS` file next to the tarball. To check the
-tarball before installing it, download both into an empty directory.
+The GitHub release publishes a `SHA256SUMS` file next to the tarball. To
+check the tarball before installing it, download both into an empty directory.
 
 ```sh
 base=https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.22.0
@@ -102,9 +98,9 @@ curl -fsSLO "$base/SHA256SUMS"
 sha256sum -c SHA256SUMS     # macOS: shasum -a 256 -c SHA256SUMS
 ```
 
-Expect `pylot-cli-2.22.0.tgz: OK`. Then substitute the tarball's absolute
-path for the download URL in the provider's install step. After that step,
-`pylot --version` prints `2.22.0`.
+Expect `pylot-cli-2.22.0.tgz: OK`. Then replace `pylot-cli@2.22.0` in the
+`npm install` command with the local tarball's absolute path. After
+installation, the CLI in that prefix reports `2.22.0` with `--version`.
 
 ## Ask the person first
 

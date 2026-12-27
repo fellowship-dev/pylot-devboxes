@@ -136,7 +136,7 @@ only the person can do: an agent stops there, says what to do and waits.
 
    ```bash
    prefix="$HOME/.local/share/pylot-preview" &&
-   npm install --global --prefix "$prefix" https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.22.0/pylot-cli-2.22.0.tgz &&
+   npm install --global --prefix "$prefix" pylot-cli@2.22.0 &&
    export PATH="$HOME/.local/bin:$prefix/bin:$PATH" &&
    export PYLOT_UPSTREAM="$prefix/bin/pylot" &&
    cd "$prefix/lib/node_modules/pylot-cli/cloudflare" &&
@@ -144,8 +144,11 @@ only the person can do: an agent stops there, says what to do and waits.
    ```
 
    Expect `"evidence":"plan"`. This step creates no cloud resources.
-   To build from a source checkout instead, run `npm ci && npm run build && npm run pack:cli`
-   in the root and substitute `./dist/pylot-cli-*.tgz` for the download URL above.
+   For the GitHub release, [download with curl and verify the checksum](agent-install.md#verify-the-download-before-installing), then install the local file in place of `pylot-cli@2.22.0`.
+   To build from source, run `npm ci && npm run build && npm run pack:cli`
+   from the repository root. Replace `pylot-cli@2.22.0` in the block with the
+   tarball's absolute path, for example
+   `"/absolute/path/to/pylot-devboxes/dist/pylot-cli-2.22.0.tgz"`.
    The selector becomes available after the installer step below.
 
    Everything below uses the settings of this shell. **In a new shell, repeat
@@ -173,6 +176,8 @@ only the person can do: an agent stops there, says what to do and waits.
    npm install --global --prefix "$prefix" wrangler@4
    hash -r
    ```
+
+   npm 12 may warn that it blocked the `esbuild` and `workerd` install scripts. With both blocked, `wrangler --version` and `wrangler whoami` still ran (tested December 27, 2026, Wrangler 4.177.0).
 
 2. This step creates a **new Worker**.
    If you already have a Worker, skip this step and use the second-machine instructions below.
