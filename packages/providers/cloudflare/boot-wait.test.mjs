@@ -158,10 +158,37 @@ test("a failed up --wait says which case it was and whether the box still runs",
   assert.match(failedUp({ states: [], up: 409 }).error, /^Refused\. Devbox ID: \S{36}\. If it started.* devbox status \S{36}$/);
 });
 
-test("up at the limit names --wait, and up --wait waits on stderr and prints only the ID", () => {
-  const refused = run({ states: [ready], full: 1 }, ["up", "web"]);
+test("plain up waits for a slot and returns the ID before readiness", () => {
+  const won = run({ states: [booting], full: 1 }, ["up", "web"]);
+  assert.equal(won.status, 0, won.stderr);
+  assert.match(won.stdout, /^\S{36}\n$/);
+  assert.equal(won.stderr, "Starting " + won.stdout + "Every devbox slot is taken. Waiting up to 180 seconds for a free one.\nThe next lease ends in 600 seconds.\n");
+  assert.deepEqual(won.calls, ["up", "status", "up"]);
+  const free = run({ states: [booting] }, ["up", "web"]);
+  assert.equal(free.status, 0, free.stderr);
+  assert.match(free.stdout, /^\S{36}\n$/);
+  assert.equal(free.stderr, "Starting " + free.stdout);
+  assert.deepEqual(free.calls, ["up"]);
+});
+
+test("up --no-wait-for-slot refuses the first slot conflict", () => {
+  for (const args of [[], ["--wait"]]) {
+    const refused = run({ states: [ready], full: 1 }, ["up", "web", "--no-wait-for-slot", ...args]);
+    assert.deepEqual([refused.status, refused.stdout, refused.calls], [1, "", ["up"]], refused.stderr);
+    assert.match(refused.stderr, /\nerror: The configured concurrent devbox limit has been reached\. No devbox was started\. Remove --no-wait-for-slot to wait for a free slot\.\n$/);
+  }
+  const readyBox = run({ states: [ready] }, ["up", "web", "--no-wait-for-slot", "--wait"]);
+  assert.equal(readyBox.status, 0, readyBox.stderr);
+  assert.deepEqual(readyBox.calls, ["up", "status"]);
+});
+
+test("plain up with a zero slot wait checks once and reports how to proceed", () => {
+  const refused = run({ states: [ready], full: 1 }, ["up", "web"], { PYLOT_CLOUDFLARE_WAIT_SECONDS: "0" });
   assert.deepEqual([refused.status, refused.stdout, refused.calls], [1, "", ["up"]]);
-  assert.match(refused.stderr, /\nerror: The configured concurrent devbox limit has been reached\. No devbox was started\. Add --wait to wait for a free slot\.\n$/);
+  assert.match(refused.stderr, /\nerror: No devbox slot became free in 0 seconds\. No devbox was started, so there is nothing to stop\. Try again when a slot is free\.\n$/);
+});
+
+test("up --wait waits for a slot and then waits for readiness", () => {
   const won = run({ states: [ready], full: 1 }, ["up", "web", "--wait"]);
   assert.equal(won.status, 0, won.stderr);
   assert.match(won.stdout, /^\S{36}\n$/);
@@ -172,7 +199,7 @@ test("up at the limit names --wait, and up --wait waits on stderr and prints onl
   // Won with 2 of 180 seconds left: the boot gets 60, not 180 more.
   const late = run({ states: [booting], full: 1, skip: 178 }, ["up", "web", "--wait"]);
   assert.match(late.stderr, /still booting after 6\d seconds/);
-  assert.match(never.stderr, /\nerror: No devbox slot became free in 1 seconds\. No devbox was started, so there is nothing to stop\.\n$/);
+  assert.match(never.stderr, /\nerror: No devbox slot became free in 1 seconds\. No devbox was started, so there is nothing to stop\. Try again when a slot is free\.\n$/);
 });
 
 test("Ctrl-C ends the wait for a slot, and names a box that started meanwhile", () => {

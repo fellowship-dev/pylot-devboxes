@@ -29,9 +29,10 @@ const usage = `pylot-cloudflare devbox <command>
   builds RECIPE              List the recipe's builds
   promote RECIPE BUILD       Select a verified candidate
   rollback RECIPE BUILD      Restore a previous verified release
-  up RECIPE [--build BUILD] [--label TEXT] [--wait [--down-on-failure]]
-                             Launch the default or a verified build. The last
-                             flag stops the box if it does not become ready
+  up RECIPE [--build BUILD] [--label TEXT] [--no-wait-for-slot] [--wait [--down-on-failure]]
+                             Launch the default or a verified build. --wait
+                             waits until ready. --down-on-failure stops the box
+                             if it does not become ready.
                              TEXT marks the box in ls and status: up to 160
                              letters, digits and _ . : @ + -
   up pony [--wait]           Start the pinned Pony app on Cloudflare
@@ -100,8 +101,9 @@ IDs may be full UUIDs or unique prefixes. Use --json with ls or status.
 up --wait, forward and the commands that reach the runtime wait while a box
 boots: ${DEFAULT_WAIT_SECONDS} seconds unless PYLOT_CLOUDFLARE_WAIT_SECONDS is set (0 to 3600, 0 checks
 once), and never past the lease. They fail at once in any other state.
-up --wait first waits for a free slot, within the same limit. A slot won late
-still leaves the box up to 60 seconds to boot.`;
+up and run first wait for a free slot, within the same limit. Add
+--no-wait-for-slot to up to fail immediately if the Worker is full. A slot won
+late still leaves up --wait and run up to 60 seconds for the box to boot.`;
 
 function waitLimit(value = process.env.PYLOT_CLOUDFLARE_WAIT_SECONDS) {
   if (!value) return undefined;
@@ -622,17 +624,19 @@ async function main([group, command, ...args]) {
   }
   if (runArgs) return runProject(config, provider, runArgs);
   if (command === "up") {
-    const { recipe, buildId, label, wait, downOnFailure } = buildArgs;
+    const { recipe, buildId, label, wait, noWaitForSlot, downOnFailure } = buildArgs;
 
     const id = randomUUID();
     console.error("Starting " + id);
     try {
       const request = { devboxId: id, recipe, buildId, label };
-      const { box, bootSeconds } = wait ? await startInFreeSlot(provider, request, !downOnFailure) : { box: await provider.create(request) };
+      const { box, bootSeconds } = noWaitForSlot
+        ? { box: await provider.create(request) }
+        : await startInFreeSlot(provider, request, !downOnFailure);
       if (box.label !== label) console.error("The Worker did not record the label. It needs a Worker at 2.12.0 or newer.");
       if (wait) await provider.waitUntilReady(id, { started: true, stopHint: !downOnFailure, seconds: bootSeconds });
     } catch (error) {
-      if (error.full) error.message += " Add --wait to wait for a free slot.";
+      if (error.full) error.message += " Remove --no-wait-for-slot to wait for a free slot.";
       if (error.refused) throw error; // Nothing started, so there is no box to check or stop.
       const stopped = downOnFailure ? await stopAfter(provider, id) : "";
       const message = error.message.includes(id) ? error.message : error.message.replace(/\.?$/, ".") + " Devbox ID: " + id + "." +

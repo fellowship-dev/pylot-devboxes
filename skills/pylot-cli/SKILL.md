@@ -76,14 +76,16 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   from `status "$id" --json` right after `up`, and size the work to what is
   left. There is no suspend, resume or checkpoint: push work before the
   lease ends.
-- **`up`** takes a recipe name, `--build <build id>`, `--label <text>`,
-  `--wait` and, with `--wait`, `--down-on-failure`. A failed `--wait` exits 1; its error has the
-  full id, the state or boot stage, and whether the box still runs. A box
-  that still runs is yours to `down`, unless you passed `--down-on-failure`.
-  A full Worker answers "The configured concurrent devbox limit has been
-  reached" (four boxes unless configured otherwise). On a client at
-  2.14.0 or newer, `--wait` waits for a free slot too: do not write a retry loop around
-  `up`. "No devbox was started" in its error means there is nothing to `down`.
+- **`up`** takes a recipe name, `--build <build id>`, and `--label <text>`.
+  It waits for a free slot like `run` (180 s by default, set by
+  `PYLOT_CLOUDFLARE_WAIT_SECONDS`) and prints the id on allocation. Use
+  `--no-wait-for-slot` to fail immediately if the Worker is full. Add
+  `--wait` to wait for readiness and `--down-on-failure` with `--wait` to
+  stop a box that fails to become ready. A failed readiness wait exits 1,
+  names the box and the reason, and says whether it still runs. Use `down`
+  if it still runs. The Worker allows four boxes unless configured otherwise.
+  Let the client handle slot retries. If the wait expires, there is no box
+  to stop. Try again when a slot is free.
 - **Label what you start** when others share the Worker: `up web --label
   run-42` (up to 160 letters, digits and `_ . : @ + -`, nothing private).
   `ls --json` and `status --json` return it as `label`, beside `operator`, the

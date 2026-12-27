@@ -234,7 +234,7 @@ export class CloudflareProvider {
       }
       const waited = Math.round((Date.now() - begun) / 1000);
       if (waited >= limit) {
-        throw Object.assign(new Error("No devbox slot became free in " + limit + " seconds. No devbox was started, so there is nothing to stop."), { refused: true });
+        throw Object.assign(new Error("No devbox slot became free in " + limit + " seconds. No devbox was started, so there is nothing to stop. Try again when a slot is free."), { refused: true });
       }
       if (told === undefined && !signal.aborted) {
         told = Date.now();

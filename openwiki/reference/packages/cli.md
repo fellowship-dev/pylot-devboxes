@@ -3,6 +3,9 @@ type: reference
 title: "@pylot-devboxes/cli"
 sources:
   - resource: repo://packages/cli/src/app.ts
+  - resource: repo://packages/providers/cloudflare/cli.mjs
+  - resource: repo://packages/providers/cloudflare/build-cli.mjs
+  - resource: repo://packages/providers/cloudflare/provider.mjs
   - resource: repo://packages/cli/src/mcp/tools.ts
   - resource: repo://packages/cli/src/ops/abort.ts
   - resource: repo://packages/cli/src/init.ts
@@ -16,13 +19,16 @@ sources:
 ---
 # @pylot-devboxes/cli
 
-This reference covers the published AWS CLI. For Cloudflare, install the
-[preview companion](../../handbook/cloudflare.md) and use its documented
-command subset. Nothing under `pylot devbox` on this page reaches a
-Cloudflare devbox. `pylot devbox --provider cloudflare ...` is not an option
-of this CLI: the Cloudflare setup puts a launcher in front of it that hands
-those commands to `pylot-cloudflare`. `pylot try --live` is the one command
-here that starts a Cloudflare devbox.
+This reference covers the published AWS CLI. The [Cloudflare
+setup](../../handbook/cloudflare.md) installs a launcher that routes
+`pylot devbox --provider cloudflare ...` to the `pylot-cloudflare` companion.
+The AWS CLI also runs a live Cloudflare trial with `pylot try --live`.
+
+The companion's `pylot devbox --provider cloudflare up RECIPE` waits for a
+slot if the Worker is full, then prints the box ID as soon as it is allocated.
+Add `--wait` to wait for readiness or `--no-wait-for-slot` to fail immediately
+if the Worker is full. The flags can be combined. See the [Cloudflare
+handbook](../../handbook/cloudflare.md#use-it) for the slot wait limit.
 
 The installable package is `pylot-cli`; `@pylot-devboxes/cli` is its
 workspace name and is never published.

@@ -8,7 +8,8 @@ const commands = {
   builds: {},
   promote: {},
   rollback: {},
-  up: { build: { type: "string" }, label: { type: "string" }, wait: { type: "boolean" }, "down-on-failure": { type: "boolean" } },
+  up: { build: { type: "string" }, label: { type: "string" }, wait: { type: "boolean" },
+    "no-wait-for-slot": { type: "boolean" }, "down-on-failure": { type: "boolean" } },
 };
 
 export function checkLabel(label) {
@@ -28,7 +29,8 @@ export function parseBuildCommand(command, args) {
   }
   checkLabel(values.label);
   return { command, recipe: positionals[0], buildId: selection ? positionals[1] : values.build,
-    refresh: values.refresh, check: values.check, wait: values.wait, label: values.label, downOnFailure: values["down-on-failure"] };
+    refresh: values.refresh, check: values.check, wait: values.wait, label: values.label,
+    noWaitForSlot: values["no-wait-for-slot"], downOnFailure: values["down-on-failure"] };
 }
 
 const failures = new Set(["failed", "quarantined"]);

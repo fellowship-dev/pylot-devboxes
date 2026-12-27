@@ -118,7 +118,7 @@ Check these before you deploy anything.
    the lease ends. `down` prints the ID followed by `terminated`. The last
    command should show `"state": "terminated"`. If the wait fails, take the
    ID from the error, or from the `Starting` line that `up` printed first,
-   and use it with `status` and `down`.
+   and use it with `status` and `down` if a box may have started.
 5. For a model turn, store the Claude token with [Setup](#setup) step 3 and
    continue at [Use it](#use-it) with `claude-pony`. The guest of a direct
    Claude box [can use and read that login](../reference/credential-support.md#can-the-guest-use-the-model-login).
@@ -629,7 +629,7 @@ reach the runtime (`exec`, `prompt`, `submit`, `submit-exec`, `turns`, `wait`,
 `cancel`) send their own request once. Those to the runtime fail with the code
 and the box: "fetch failed (ECONNRESET). Devbox ID: ...". `turns` and `wait`
 only read, so repeat them. Before repeating another, check the box. A 4xx error
-is final at once.
+is final at once except for the capacity conflict described below.
 
 **While a box boots.** Since 2.12.0, `exec` and the other commands that
 need a ready box wait for one that is booting: 180 seconds by default, never
@@ -639,14 +639,22 @@ at once and name it. When `up --wait` fails, the error says whether the box
 still runs; add `--down-on-failure` to have it stopped. Up to 2.11.0, these
 commands fail at once on a booting box.
 
-**When every slot is taken.** On a client at 2.14.0 or newer, `up --wait` also
-waits for a free slot, within the same limit. It says so on stderr, with when
-the next lease ends, and asks again every five seconds. A slot won late still
-leaves the box up to 60 seconds to boot, so the whole wait can be that much
-longer than the limit. If no slot is freed, the error says that no box was
-started. Ctrl-C ends the wait for a slot, and the error says whether a box was
-started. There is no queue: whoever asks first after a slot is freed gets it.
-Without `--wait`, and on earlier clients, `up` fails at once.
+**When every slot is taken.** `up` and `run` wait for a free slot for up to
+180 seconds by default.
+`PYLOT_CLOUDFLARE_WAIT_SECONDS` sets the limit (0 to 3600, 0 checks once).
+The client reports the wait on stderr, shows when the next lease ends if
+available, and asks again every five seconds or when the limit is reached.
+There is no queue. The first request after a slot is freed gets it.
+
+Plain `up` prints the box ID as soon as the Worker allocates it. Add `--wait`
+to wait for readiness. If a slot opens late, the box gets up to 60 more
+seconds to boot. Pass `--no-wait-for-slot` to `up` to fail immediately when
+the Worker is full. Combine it with `--wait` to wait for readiness after an
+immediate allocation.
+
+If the slot wait expires, the error says that no box was started and to try
+again when a slot is free. Ctrl-C ends the wait for a slot, and the error says
+whether a box was started.
 
 **Why a box ended.** `ls --all --json` and `status <id> --json` return
 `readyAt` or `failedAt` for the first time a status check saw the box ready
