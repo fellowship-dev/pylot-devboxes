@@ -1997,6 +1997,27 @@ describe("builds prune (KTD13)", () => {
 });
 
 describe("misc", () => {
+  it("links Cloudflare setup for a missing live-trial profile and keeps the error for an invalid profile", async () => {
+    const home = await mkdtemp(join(tmpdir(), "pylot-live-trial-"));
+    try {
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("PYLOT_CLOUDFLARE_CONFIG", undefined);
+      const missing = setup();
+      expect(await missing.run("try", "--live", "--yes")).toBe(1);
+      expect(missing.stderr()).toBe("error: No Cloudflare profile on this machine. Set up Cloudflare: https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/handbook/cloudflare.md#setup\n");
+
+      const profile = join(home, "profile.json");
+      await writeFile(profile, "{");
+      vi.stubEnv("PYLOT_CLOUDFLARE_CONFIG", profile);
+      const invalid = setup();
+      expect(await invalid.run("try", "--live", "--yes")).toBe(1);
+      expect(invalid.stderr()).toBe("error: Live trial couldn't start. Check your Cloudflare profile and claude-openseo recipe.\n");
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it("shell explains when the provider has no shell access", async () => {
     const t = setup();
     t.provider.boxes = [box(ID_A)];

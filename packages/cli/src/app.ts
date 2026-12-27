@@ -1,4 +1,4 @@
-import { registerDoctor } from "./doctor.js";
+import { CLOUDFLARE_SETUP_URL, registerDoctor } from "./doctor.js";
 import { registerTrial } from "./trial.js";
 import { fitCommand } from "./fit.js";
 import { Argument, Command, CommanderError, Option } from "commander";
@@ -2218,7 +2218,7 @@ export async function run(deps: Deps, args: string[]): Promise<number> {
     if (err instanceof Exit) return err.code;
     // The Cloudflare selector handles --provider before this CLI runs, so here it is not installed.
     if (err instanceof CommanderError && err.code === "commander.unknownOption" && args.some((a) => /^(--provider=)?cloudflare$/.test(a)))
-      deps.out.error("--provider cloudflare needs the Cloudflare selector first on PATH: https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/handbook/cloudflare.md#setup\n");
+      deps.out.error(`--provider cloudflare needs the Cloudflare selector first on PATH: ${CLOUDFLARE_SETUP_URL}\n`);
     // Commander already printed its message. Its own parse errors (unknown option, missing argument,
     // invalid choice) are usage errors; help/version keep 0 and our CommanderErrors (init) keep their code.
     if (err instanceof CommanderError) return err.code.startsWith("commander.") && err.exitCode !== 0 ? EXIT.USAGE : err.exitCode;

@@ -1,5 +1,6 @@
 import { replay } from "./openseo-replay.js";
 import type { Command } from "commander";
+import { cloudflareProfile, CLOUDFLARE_SETUP_URL } from "./doctor.js";
 import { EXIT } from "./exit-codes.js";
 import { runLiveTrial } from "./live-trial.js";
 
@@ -13,6 +14,9 @@ export function registerTrial(program: Command, output: (text: string, status: n
       if (!!options.live !== !!options.yes) {
         output("Use try alone for a free replay. To authorize a paid Cloudflare task, use try --live --yes.\n", EXIT.USAGE);
         return;
+      }
+      if (options.live && cloudflareProfile() === "absent") {
+        throw new Error(`No Cloudflare profile on this machine. Set up Cloudflare: ${CLOUDFLARE_SETUP_URL}`);
       }
       const result = options.live ? await runLiveTrial() : replay();
       const intro = "boxId" in result

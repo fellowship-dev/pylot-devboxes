@@ -10,9 +10,9 @@ sources:
 ---
 # @pylot-devboxes/provider-microsandbox
 
-`DevboxProvider` that runs devboxes as local microVMs through [microsandbox](https://github.com/superradcompany/microsandbox) (npm `microsandbox` 0.7.x). Free, for development on a laptop.
+`DevboxProvider` that runs devboxes as local microVMs through [microsandbox](https://github.com/superradcompany/microsandbox) (npm `microsandbox` 0.7.x).
 
-> Experimental. The initial Linux smoke passed 12 repository tests in one guest and verified destruction. A lifecycle trial confirmed process continuity and a 60-second timer expiring during pause.
+> Experimental. No supported start path from the released client yet. The CLI can build local images, but starting a devbox still requires a broker session. The initial Linux smoke passed 12 repository tests in one guest and verified destruction. A lifecycle trial confirmed process continuity and a 60-second timer expiring during pause.
 
 ```ts
 import { createProvider } from "@pylot-devboxes/provider-microsandbox";
