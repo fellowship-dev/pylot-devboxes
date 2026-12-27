@@ -1,28 +1,21 @@
-# Publish pylot-cli to npm with trusted publishing (OIDC). No npm token exists.
-#
-# One-time setup on npmjs.com: package pylot-cli -> Settings -> Trusted publisher
-# -> GitHub Actions. Enter organization `fellowship-dev`, repository
-# `pylot-devboxes`, workflow filename `publish.yml`, and leave environment blank.
-#
-# Pack once: this workflow never builds or repacks. It publishes the exact
-# tarball attached to a published GitHub release (the one the live check
-# installed), after checking it against the release's SHA256SUMS and the
-# asset digest GitHub recorded at upload. See docs/releasing.md.
-#
-# Runs on manual dispatch on the release tag itself:
-#   gh workflow run publish.yml --ref vX.Y.Z
-# so the run's commit (and npm provenance's source commit) is the tagged commit
-# the tarball was packed from, not whatever main is today. Provenance follows
-# repository visibility: npm only attaches it for public repositories.
+# Publish pylot-cli to npm with trusted publishing (OIDC).
+# npm's trusted publisher is bound to this file name, publish.yml.
+# Both dispatch modes publish the exact tarball attached to the GitHub release.
+# See openwiki/maintainers/releasing.md for release order and provenance.
 
 name: publish
 
 on:
   workflow_dispatch:
-
-permissions:
-  contents: read
-  id-token: write
+    inputs:
+      version:
+        description: 'Draft release tag (vX.Y.Z). Required on main.'
+        type: string
+        required: false
+      dry_run:
+        description: 'Verify the release and run npm publish in dry-run mode'
+        type: boolean
+        default: false
 
 concurrency:
   group: publish
@@ -31,42 +24,101 @@ concurrency:
 jobs:
   publish:
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    steps:
-      - uses: actions/setup-node@v4
+    env:
+      TAG: ${{ github.ref_name }}
+      EXPECT_DRAFT: 'false'
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps: &publish_steps
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - run: npm --version   # trusted publishing needs npm >= 11.5.1
       - name: Verify release asset
         id: asset
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tag must look like v1.2.3, got $TAG"; exit 1; }
+          fail() { echo "::error::$1"; exit 1; }
+
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            rehearsal=false
+          elif [[ "$EXPECT_DRAFT" == true && "$DRY_RUN" == true && "$TAG" =~ ^v0\.0\.0-rehearsal\.[0-9]+$ ]]; then
+            rehearsal=true
+          else
+            fail 'Use a vX.Y.Z tag (v0.0.0-rehearsal.N is draft dry-run only)'
+          fi
           version="${TAG#v}"
           file="pylot-cli-$version.tgz"
-          gh release view "$TAG" -R "$REPO" --json isDraft,isPrerelease,assets > release.json
-          test "$(jq -r .isDraft release.json)" = false || { echo "$TAG is still a draft"; exit 1; }
-          digest=$(jq -r --arg f "$file" '.assets[] | select(.name == $f) | .digest' release.json)
-          [[ "$digest" == sha256:* ]] || { echo "$TAG has no asset $file with a recorded digest"; exit 1; }
-          gh release download "$TAG" -R "$REPO" -p "$file" -p SHA256SUMS -D out
+
+          release=$(gh release view "$TAG" -R "$REPO" --json isDraft,assets 2>/dev/null) ||
+            fail 'Cannot read the release'
+          jq -e --argjson expected "$EXPECT_DRAFT" '.isDraft == $expected' <<< "$release" >/dev/null 2>&1 ||
+            fail "Release must have isDraft=$EXPECT_DRAFT"
+          digest=$(jq -r --arg file "$file" '.assets[] | select(.name == $file) | .digest' <<< "$release" 2>/dev/null) ||
+            fail 'Cannot read the asset digest'
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'Release has no matching asset with a SHA-256 digest'
+          gh release download "$TAG" -R "$REPO" -p "$file" -p SHA256SUMS -D out >/dev/null 2>&1 ||
+            fail 'Cannot download the tarball and SHA256SUMS'
           cd out
-          grep -E "^[0-9a-f]{64}  $file\$" SHA256SUMS | sha256sum -c -
-          test "sha256:$(sha256sum "$file" | cut -d' ' -f1)" = "$digest" || { echo "tarball differs from the uploaded asset digest"; exit 1; }
-          name=$(tar -xOzf "$file" package/package.json | jq -r .name)
-          inner=$(tar -xOzf "$file" package/package.json | jq -r .version)
-          test "$name" = pylot-cli || { echo "tarball is $name, not pylot-cli"; exit 1; }
-          test "$inner" = "$version" || { echo "tarball says $inner, tag says $version"; exit 1; }
-          if npm view "pylot-cli@$version" version >/dev/null 2>&1; then echo "pylot-cli@$version is already on npm"; exit 1; fi
+          checksum=$(sha256sum "$file" 2>/dev/null | cut -d' ' -f1) ||
+            fail 'Cannot hash the tarball'
+          grep -Fxq -- "$checksum  $file" SHA256SUMS 2>/dev/null ||
+            fail 'Tarball does not match SHA256SUMS'
+          [[ "sha256:$checksum" == "$digest" ]] || fail 'Tarball does not match the uploaded asset digest'
+          tar -xOzf "$file" package/package.json 2>/dev/null |
+            jq -se --arg version "$version" 'length == 1 and .[0].name == "pylot-cli" and .[0].version == $version' >/dev/null 2>&1 ||
+            fail 'Tarball package name or version is invalid'
+
+          status=$(curl --silent --max-time 30 --output /dev/null --write-out '%{http_code}' \
+            "https://registry.npmjs.org/pylot-cli/$version") || fail 'Cannot check the npm version'
+          case "$status" in
+            200) fail "pylot-cli@$version is already on npm" ;;
+            404) ;;
+            *) fail 'Cannot check the npm version' ;;
+          esac
+
           echo "file=out/$file" >> "$GITHUB_OUTPUT"
-          echo "sha256 ${digest#sha256:}  $file"
+          echo "rehearsal=$rehearsal" >> "$GITHUB_OUTPUT"
+          echo "sha256 $checksum  $file"
       - name: Publish
         env:
           FILE: ${{ steps.asset.outputs.file }}
+          REHEARSAL: ${{ steps.asset.outputs.rehearsal }}
           PROVENANCE: ${{ github.event.repository.private && 'false' || 'true' }}
-        run: npm publish "./$FILE" --access public --provenance="$PROVENANCE"
+        run: |
+          args=(--registry=https://registry.npmjs.org --access public --provenance="$PROVENANCE" --ignore-scripts)
+          if [[ "$DRY_RUN" == true ]]; then
+            args+=(--dry-run)
+            if [[ "$REHEARSAL" == true ]]; then args+=(--tag rehearsal); fi
+          fi
+          if [[ "$EXPECT_DRAFT" != true ]]; then
+            npm publish "./$FILE" "${args[@]}"
+          else
+            # The source is still private: log npm's error code and nothing else.
+            log="$RUNNER_TEMP/npm-publish.log"
+            if ! npm publish "./$FILE" "${args[@]}" --loglevel=error >"$log" 2>&1; then
+              code=$(grep -Eom1 '^npm error code [A-Z0-9_]+$' "$log" || true)
+              echo "::error::npm publish failed (${code:-no error code})"
+              exit 1
+            fi
+          fi
+
+  publish-draft:
+    if: github.ref_type == 'branch' && (github.ref == 'refs/heads/main' || inputs.dry_run)
+    permissions:
+      contents: write
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ inputs.version }}
+      EXPECT_DRAFT: 'true'
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps: *publish_steps
