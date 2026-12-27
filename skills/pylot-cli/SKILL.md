@@ -2,7 +2,7 @@
 name: pylot-cli
 description: Operate self-hosted devboxes with pylot-cli on either route. On AWS Lambda MicroVMs, use the pylot MCP tools when the host has them and the `pylot devbox` CLI otherwise. On Cloudflare Containers, use `pylot devbox --provider cloudflare`, which is a different command set and copies local files into a box with `push`. Use to build an image, boot a devbox, prompt the coding agent inside it, read results and logs, browse an app port, open a PR, and suspend, resume or tear it down. For writing or fixing an AWS recipe, use the devbox-recipe skill.
 metadata:
-  version: 2.22.0
+  version: 2.23.0
 ---
 
 # pylot-cli: operating devboxes
@@ -77,15 +77,17 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   left. There is no suspend, resume or checkpoint: push work before the
   lease ends.
 - **`up`** takes a recipe name, `--build <build id>`, and `--label <text>`.
-  It waits for a free slot like `run` (180 s by default, set by
+  From 2.23.0, it waits for a free slot like `run` (180 s by default, set by
   `PYLOT_CLOUDFLARE_WAIT_SECONDS`) and prints the id on allocation. Use
   `--no-wait-for-slot` to fail immediately if the Worker is full. Add
   `--wait` to wait for readiness and `--down-on-failure` with `--wait` to
   stop a box that fails to become ready. A failed readiness wait exits 1,
   names the box and the reason, and says whether it still runs. Use `down`
   if it still runs. The Worker allows four boxes unless configured otherwise.
-  Let the client handle slot retries. If the wait expires, there is no box
-  to stop. Try again when a slot is free.
+  On older clients, plain `up` fails immediately when the Worker is full and
+  rejects `--no-wait-for-slot`. Let the client handle slot retries.
+  If the slot wait expires ("No devbox was started"), there is no box to stop.
+  Try again when a slot is free.
 - **Label what you start** when others share the Worker: `up web --label
   run-42` (up to 160 letters, digits and `_ . : @ + -`, nothing private).
   `ls --json` and `status --json` return it as `label`, beside `operator`, the
@@ -151,14 +153,14 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   A file explicitly named for `push` bypasses that check.
   For a git directory, `--ref REF` sends a commit instead. `--commit` makes DEST a git
   repository for tools that need one. A relative DEST starts at the checkout.
-  For an existing file or directory, repeat
-  `push ID SOURCE DEST --replace` with a source of the same type. A replaced
-  directory is saved beside DEST and the client prints its backup path. Each
-  replacement keeps one more backup: remove the `.pylot-push-<id>-previous`
-  directory in that path with `exec ID -- rm -rf` when you no longer need it. Clients
-  from 2.14.0 through 2.22.0 only replace files. Push, run and pull send compressed data in
-  parts. Each transfer allows 100 MiB of file contents, 32 MiB of file
-  metadata, and 133 MiB compressed.
+  Use `push ID SOURCE DEST --replace` to update a file. From 2.23.0, it also
+  replaces a directory with a new directory. The client saves the previous
+  tree beside DEST and prints its backup path. Each replacement keeps one more
+  backup. When you no longer need it, remove the `.pylot-push-<id>-previous`
+  directory in that path with `exec ID -- rm -rf`. Clients from 2.14.0 through
+  2.22.0 support file replacement only. Each push, run or pull transfer allows
+  100 MiB of file contents, 32 MiB of file metadata, and 133 MiB compressed.
+  Clients through 2.22.0 stop at 20 MiB compressed.
 - **Files from the box: `pull ID SOURCE DEST [--replace]`** (a client at
   2.15.0 or newer): a report, a build, a screenshot, one file or a directory,
   checked by SHA-256. Ignored files come too, `.git` does not. DEST must not

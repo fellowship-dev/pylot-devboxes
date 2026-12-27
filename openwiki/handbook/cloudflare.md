@@ -136,7 +136,7 @@ only the person can do: an agent stops there, says what to do and waits.
 
    ```bash
    prefix="$HOME/.local/share/pylot-preview" &&
-   npm install --global --prefix "$prefix" pylot-cli@2.22.0 &&
+   npm install --global --prefix "$prefix" pylot-cli@2.23.0 &&
    export PATH="$HOME/.local/bin:$prefix/bin:$PATH" &&
    export PYLOT_UPSTREAM="$prefix/bin/pylot" &&
    cd "$prefix/lib/node_modules/pylot-cli/cloudflare" &&
@@ -144,11 +144,11 @@ only the person can do: an agent stops there, says what to do and waits.
    ```
 
    Expect `"evidence":"plan"`. This step creates no cloud resources.
-   For the GitHub release, [download with curl and verify the checksum](agent-install.md#verify-the-download-before-installing), then install the local file in place of `pylot-cli@2.22.0`.
+   For the GitHub release, [download with curl and verify the checksum](agent-install.md#verify-the-download-before-installing), then install the local file in place of `pylot-cli@2.23.0`.
    To build from source, run `npm ci && npm run build && npm run pack:cli`
-   from the repository root. Replace `pylot-cli@2.22.0` in the block with the
+   from the repository root. Replace `pylot-cli@2.23.0` in the block with the
    tarball's absolute path, for example
-   `"/absolute/path/to/pylot-devboxes/dist/pylot-cli-2.22.0.tgz"`.
+   `"/absolute/path/to/pylot-devboxes/dist/pylot-cli-2.23.0.tgz"`.
    The selector becomes available after the installer step below.
 
    Everything below uses the settings of this shell. **In a new shell, repeat
@@ -522,8 +522,9 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
   [pylot-cli skill](../../skills/pylot-cli/SKILL.md) has the command.
 - **DEST** is the path the copy gets. A relative path starts at the recipe's
   checkout, `/workspace/<repository>`. An existing path requires `--replace`.
-- **`push ID SOURCE DEST --replace`** updates a regular file or replaces a
-  directory with the complete new tree. SOURCE and DEST must be the same type
+- **`push ID SOURCE DEST --replace`** updates a regular file. With a client at
+  2.23.0 or newer, it also replaces a directory with the complete new tree.
+  SOURCE and DEST must be the same type
   when DEST exists. For files, the new file takes over in one rename and gets
   SOURCE's executable bit. For directories, the client moves the previous
   tree to a sibling backup before installing the new tree. The old tree,
@@ -535,10 +536,11 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
   DEST can be briefly absent between the two renames. The checkout itself
   and its ancestors cannot be replaced as directories. A link at DEST is
   left alone. Clients from 2.14.0 through 2.22.0 support file replacement only.
-- **Limits.** `push`, `run`, and `pull` allow up to 100 MiB of file contents,
-  32 MiB of file metadata, and 133 MiB compressed per transfer. The client
-  sends the compressed archive in parts of up to 720 KiB before base64
-  encoding. Push requires enough time on the lease to send all parts.
+- **Limits.** With a client at 2.23.0 or newer, `push`, `run`, and `pull`
+  allow up to 100 MiB of file contents, 32 MiB of file metadata, and 133 MiB
+  compressed per transfer. The client sends the compressed archive in parts
+  of up to 720 KiB before base64 encoding. Push requires enough time on the
+  lease to send all parts.
 - **Failure.** The client verifies the transferred size and SHA-256 before
   installing a complete copy at DEST. On failure the client exits 1 and tries
   to remove temporary transfer files. If it cannot confirm the final step,
@@ -650,7 +652,9 @@ Plain `up` prints the box ID as soon as the Worker allocates it. Add `--wait`
 to wait for readiness. If a slot opens late, the box gets up to 60 more
 seconds to boot. Pass `--no-wait-for-slot` to `up` to fail immediately when
 the Worker is full. Combine it with `--wait` to wait for readiness after an
-immediate allocation.
+immediate allocation. Plain `up` waits for a slot from 2.23.0 onward. On older
+clients, plain `up` fails immediately when the Worker is full and rejects
+`--no-wait-for-slot`.
 
 If the slot wait expires, the error says that no box was started and to try
 again when a slot is free. Ctrl-C ends the wait for a slot, and the error says

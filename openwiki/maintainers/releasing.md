@@ -44,6 +44,13 @@ and the digest recorded during acceptance. Tag that head. After publishing,
 compare the GitHub and npm downloads against the same digest before
 publishing a security advisory.
 
+For 2.23.0, upgrade the client. Cloudflare `up` waits for a free slot by
+default. Use `--no-wait-for-slot` to fail immediately when the Worker is
+full. The client changes require no Cloudflare Worker or guest runtime
+deployment. The install guides use the pinned npm package. For embargoed fixes, the
+[npm-first release procedure](#publish-a-security-fix-to-npm-before-disclosing-source)
+verifies the tarball from npm before the source goes public.
+
 For 2.21.0, update strict `pylot.usage.v1` readers first to accept the
 optional Cloudflare `endReason` on interrupted gaps. Upgrade clients,
 then deploy the matching Worker and runtime together with the new runtime

@@ -32,8 +32,8 @@ instead.
 
 ## npm and the GitHub release
 
-`pylot-cli@2.22.0` on npm is the same tarball as the
-`pylot-cli-2.22.0.tgz` asset of the `v2.22.0` GitHub release. The `npx`
+`pylot-cli@2.23.0` on npm is the same tarball as the
+`pylot-cli-2.23.0.tgz` asset of the `v2.23.0` GitHub release. The `npx`
 commands below and the provider install steps fetch it from npm.
 You can also [verify and install the GitHub release asset](#verify-the-download-before-installing).
 
@@ -43,7 +43,7 @@ Run this in any directory. `npx` fetches the package from npm.
 
 ```sh
 node -v     # needs v22 or newer
-npx --yes pylot-cli@2.22.0 try
+npx --yes pylot-cli@2.23.0 try
 ```
 
 The command replays a patch an agent made to a public repository and checks
@@ -68,7 +68,7 @@ command.
 ## Check this machine
 
 ```sh
-npx --yes pylot-cli@2.22.0 doctor
+npx --yes pylot-cli@2.23.0 doctor
 ```
 
 The check runs locally. It contacts no provider and tests no credentials.
@@ -92,15 +92,15 @@ The GitHub release publishes a `SHA256SUMS` file next to the tarball. To
 check the tarball before installing it, download both into an empty directory.
 
 ```sh
-base=https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.22.0
-curl -fsSLO "$base/pylot-cli-2.22.0.tgz"
+base=https://github.com/fellowship-dev/pylot-devboxes/releases/download/v2.23.0
+curl -fsSLO "$base/pylot-cli-2.23.0.tgz"
 curl -fsSLO "$base/SHA256SUMS"
 sha256sum -c SHA256SUMS     # macOS: shasum -a 256 -c SHA256SUMS
 ```
 
-Expect `pylot-cli-2.22.0.tgz: OK`. Then replace `pylot-cli@2.22.0` in the
+Expect `pylot-cli-2.23.0.tgz: OK`. Then replace `pylot-cli@2.23.0` in the
 `npm install` command with the local tarball's absolute path. After
-installation, the CLI in that prefix reports `2.22.0` with `--version`.
+installation, the CLI in that prefix reports `2.23.0` with `--version`.
 
 ## Ask the person first
 
