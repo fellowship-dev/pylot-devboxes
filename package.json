@@ -24,7 +24,7 @@
     "pack-check": "node scripts/pack-check.mjs",
     "skill-check": "node scripts/skill-check.mjs",
     "pack:cli": "node scripts/pack-check.mjs --out dist",
-    "test:operator": "node --test scripts/npm-pack.test.mjs scripts/live-release-check.test.mjs scripts/qualification-security.test.mjs scripts/provision-native-auth.test.mjs scripts/restored-b-custody.test.mjs scripts/claude-b-after-custody.test.mjs scripts/workload-secrets-acceptance.test.mjs",
+    "test:operator": "node --test scripts/npm-pack.test.mjs scripts/publish-workflow.test.mjs scripts/live-release-check.test.mjs scripts/qualification-security.test.mjs scripts/provision-native-auth.test.mjs scripts/restored-b-custody.test.mjs scripts/claude-b-after-custody.test.mjs scripts/workload-secrets-acceptance.test.mjs",
     "skill-install-check": "node scripts/skill-install-check.mjs",
     "test:scripts": "node --test scripts/skill-lint.test.mjs scripts/skill-install-check.test.mjs scripts/mcp-acceptance.test.mjs"
   },

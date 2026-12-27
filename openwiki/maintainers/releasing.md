@@ -65,6 +65,114 @@ A Worker at 2.18.0 or earlier rejects cancellation reports from the new
 runtime. Follow the [Cloudflare handbook](../handbook/cloudflare.md)
 for the runtime checksum and rollback procedure.
 
+### Publish a security fix to npm before disclosing source
+
+Use this order for an embargoed fix. Complete the applicable release checks
+on the private candidate. Run the commands in Bash on Linux from the private
+checkout at the reviewed fix commit. Use a GitHub CLI account with release
+access. Keep the fix, release notes and validation output private until step 5.
+
+1. Pack the reviewed commit and record the tarball checksum. Set `version` to
+   the version in `packages/cli/package.json` under `pylotPublish.version`.
+
+   ```bash
+   set -euo pipefail
+   repo=fellowship-dev/pylot-devboxes
+   version=X.Y.Z
+   tag="v$version"
+   file="pylot-cli-$version.tgz"
+   fix=$(git rev-parse HEAD)
+   public="https://github.com/$repo.git"
+   test -z "$(git status --porcelain)"
+   npm ci
+   npm run pack:cli
+   (cd dist && sha256sum "$file" > SHA256SUMS)
+   ```
+
+2. Attach the exact tarball and checksum to a draft in the public repository.
+   `--target main` lets GitHub stage the draft without the fix commit.
+   Supply the reviewed notes in `release-notes.md`.
+
+   ```bash
+   remote_tag=$(git ls-remote --tags "$public" "refs/tags/$tag")
+   test -z "$remote_tag"
+   gh release create "$tag" -R "$repo" --draft --target main \
+     --title "$tag" --notes-file release-notes.md "dist/$file" dist/SHA256SUMS
+   test "$(gh release view "$tag" -R "$repo" --json isDraft --jq .isDraft)" = true
+   ```
+
+3. Rehearse the dispatch and read the URL it returns. Wait for the
+   `publish-draft` job to succeed. The rehearsal downloads and verifies the
+   same assets and runs `npm publish --dry-run`.
+
+   ```bash
+   gh workflow run publish.yml -R "$repo" --ref main \
+     -f version="$tag" -f dry_run=true
+   ```
+
+4. Dispatch the real publish on `main` and wait for `publish-draft` to
+   succeed. Verify that the public npm registry serves the exact tarball.
+   If the registry has yet to serve it, retry the read before continuing.
+
+   ```bash
+   gh workflow run publish.yml -R "$repo" --ref main \
+     -f version="$tag" -f dry_run=false
+   # After publish-draft succeeds:
+   verify=$(mktemp -d)
+   npm_url=$(npm view "pylot-cli@$version" dist.tarball --registry=https://registry.npmjs.org)
+   curl --fail --silent --show-error --location "$npm_url" -o "$verify/$file"
+   (cd "$verify" && sha256sum -c "$OLDPWD/dist/SHA256SUMS")
+   ```
+
+5. Push the approved source and annotated tag to the public repository, then
+   publish the draft. Use the repository's approved source integration
+   procedure if a direct fast-forward to `main` is unavailable. The tag must
+   still point to the exact reviewed fix commit. The existing tag is what
+   binds the release to the fix.
+
+   ```bash
+   git tag -a "$tag" "$fix" -m "$tag"
+   git push --atomic "$public" "$fix:refs/heads/main" "refs/tags/$tag"
+   gh release edit "$tag" -R "$repo" --verify-tag --draft=false
+   ```
+
+6. Confirm the public source accounts for the npm package. Repack from the
+   public tag with the same Node and npm versions used in step 1. Compare
+   SHA-256 digests for a reproducible pack. When the digests differ, compare
+   the archive member names and file contents. Resolve any difference before
+   publishing the advisory.
+
+   ```bash
+   git clone --depth 1 --branch "$tag" "$public" "$verify/source"
+   test "$(git -C "$verify/source" rev-parse HEAD)" = "$fix"
+   (cd "$verify/source" && npm ci && npm run pack:cli)
+   rebuilt="$verify/source/dist/$file"
+   if ! cmp -s "$rebuilt" "$verify/$file"; then
+     tar -tzf "$rebuilt" | LC_ALL=C sort > "$verify/tag.members"
+     tar -tzf "$verify/$file" | LC_ALL=C sort > "$verify/npm.members"
+     diff -u "$verify/tag.members" "$verify/npm.members"
+     mkdir "$verify/tag" "$verify/npm"
+     tar -xzf "$rebuilt" -C "$verify/tag"
+     tar -xzf "$verify/$file" -C "$verify/npm"
+     diff -r --no-dereference "$verify/tag" "$verify/npm"
+   fi
+   sha256sum "$rebuilt" "$verify/$file"
+   ```
+
+7. Publish the reviewed advisory. Set `advisory` to the draft's GHSA ID.
+
+   ```bash
+   advisory=GHSA-xxxx-xxxx-xxxx
+   gh api --method PATCH "repos/$repo/security-advisories/$advisory" \
+     -f state=published --jq .html_url
+   ```
+
+npm provenance on this path names the **public `main` commit that ran the
+workflow**. The fix commit becomes public in step 5. The comparison in
+step 6 ties the npm tarball to that source. The
+[tag dispatch](#procedure) remains available for ordinary releases, with
+provenance tied to the tag's commit.
+
 ### Check a bundled Cloudflare candidate
 
 Use a clean user account on Linux or macOS with Node 22 or newer.
@@ -155,7 +263,7 @@ The procedure below preserves the first AWS release acceptance contract.
 
 The launch targets the owner's Claude subscription and ChatGPT login on self-hosted AWS devboxes. API keys are follow-up issue 6; OpenCode comes afterward in issue 5. Disable parked routes from the first-release profile before tagging; merely removing docs is insufficient. Every later supported route must bring real acceptance and non-secret credential requirements.
 
-Implementation is tracked in issue 2. The manual `publish` workflow publishes an existing GitHub release's tarball to npm unchanged (pack once); it does not create the release or enforce this procedure. A small operator-run live procedure is enough for launch; a generalized eval platform is deferred.
+Implementation is tracked in issue 2. The manual `publish` workflow publishes a GitHub release's tarball to npm unchanged (pack once); it does not create the release or enforce this procedure. A small operator-run live procedure is enough for launch; a generalized eval platform is deferred.
 
 ## Required before release
 
