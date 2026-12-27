@@ -402,7 +402,7 @@ test("--replace updates one file in place, whole or not at all, and nothing else
     // Another file took its place. A copy into the old one could stop halfway.
     assert.notEqual(lstatSync(join(guest, "app/tool")).ino, ino);
   }
-  const unsure = refused(push(join(source, "tool"), "app/tool", { guest, flags, cut: { close: 9 } }), /not confirmed: DEST is the old file or the new one\. Push it again\.\n$/);
+  const unsure = refused(push(join(source, "tool"), "app/tool", { guest, flags, cut: { close: 9 } }), /not confirmed: DEST is the old file or the new one\. Push it again\. Temporary files may remain in .*?-work or .*?-failed until the devbox stops\.\n$/);
   assert.equal(readFileSync(join(unsure.guest, "app/tool"), "utf8"), "#!/bin/sh\n");
   // A DEST that does not exist yet is created.
   assert.equal(push(join(source, "tool"), "app/new", { guest, flags }).status, 0);
