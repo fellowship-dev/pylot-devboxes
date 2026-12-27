@@ -263,7 +263,7 @@ test("when no slot is freed the error says that nothing was started, and it is t
   for (const waitSeconds of [180, 7, 0]) await t.test(String(waitSeconds), async t => {
     const { start, id, ids, elapsed, said } = await fullWorker(t, undefined, { waitSeconds });
     await assert.rejects(start(), error => error.refused &&
-      error.message === "No devbox slot became free in " + waitSeconds + " seconds. No devbox was started, so there is nothing to stop.");
+      error.message === "No devbox slot became free in " + waitSeconds + " seconds. No devbox was started, so there is nothing to stop. Try again when a slot is free.");
     assert.deepEqual([elapsed(), (await ids()).includes(id), said.length > 0], [waitSeconds, false, waitSeconds > 0]);
   });
 });
