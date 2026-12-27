@@ -528,6 +528,10 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
   SOURCE's executable bit. For directories, the client moves the previous
   tree to a sibling backup before installing the new tree. The old tree,
   including files absent from SOURCE, remains at the printed backup path.
+  Git in the checkout ignores it. Every replacement keeps one more backup
+  until the box stops, and each takes disk space. When you no longer need one,
+  remove the `.pylot-push-<id>-previous` directory in the printed path:
+  `exec ID -- rm -rf <path up to and including that directory>`.
   DEST can be briefly absent between the two renames. The checkout itself
   and its ancestors cannot be replaced as directories. A link at DEST is
   left alone. Clients from 2.14.0 through 2.22.0 support file replacement only.

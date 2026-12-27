@@ -292,7 +292,7 @@ function pylotPush(step, ...args) {
   function place(work, staging, dest, parts, size, hash, commit, kind, replace, previous) {
     const packed = Buffer.concat(Array.from({ length: Number(parts) }, (_, i) => fs.readFileSync(path.join(work, String(i)))));
     if (packed.length !== Number(size) || sha256(packed) !== hash) {
-      throw new Error("The bytes that arrived are not the ones sent");
+      throw new Error("The bytes that arrived are not the ones sent" + (previous ? ". DEST was not changed" : ""));
     }
     const data = require("node:zlib").gunzipSync(packed);
     const tree = path.join(work, "tree");
@@ -328,8 +328,12 @@ function pylotPush(step, ...args) {
   function replaceDirectory(staging, tree, dest, previous) {
     const saved = oldTree(staging);
     fs.mkdirSync(backup(staging), { mode: 0o700 });
+    const ignore = path.join(backup(staging), ".gitignore");
     let moved = false;
     try {
+      // DEST is often in a checkout. There git must neither commit the old
+      // tree, with files that were ignored at their old path, nor clean it away.
+      fs.writeFileSync(ignore, "*\n");
       fs.renameSync(dest, saved);
       moved = true;
       if (identity(entry(saved)) !== previous || entry(dest)) throw new Error(dest + " changed during the transfer");
@@ -345,7 +349,9 @@ function pylotPush(step, ...args) {
         throw new Error(error.message + ". The previous directory is at " + saved);
       }
       fs.rmSync(receipt(staging), { force: true });
+      fs.rmSync(ignore, { force: true });
       fs.rmdirSync(backup(staging));
+      if (moved) error.message = error.message.replace(/\.?$/, ".") + " DEST was not changed";
       throw error;
     }
   }
@@ -441,7 +447,8 @@ export async function push(connect, { data, parts, kind, replace }, { dest, comm
       ? await step(AbortSignal.timeout(20_000), "drop", staging, staging + "-failed", ...(error.answered ? [staging + "-work"] : [])).then(() => "",
         () => " Temporary files may remain in " + staging + " until the devbox stops.")
       : error.answered ? "" : " An empty directory " + name + " may remain near DEST.";
-    const outcome = closing && saved
+    const unchanged = error.answered && error.message.endsWith(". DEST was not changed");
+    const outcome = unchanged ? "" : closing && saved
       ? " Check DEST before pushing again. If the previous directory was moved, look in " + saved + "."
       : closing && !error.answered
         ? " The last step was not confirmed: " + (replace && kind === "file" ? "DEST is the old file or the new one. Push it again." : "check whether DEST exists before pushing again.")
