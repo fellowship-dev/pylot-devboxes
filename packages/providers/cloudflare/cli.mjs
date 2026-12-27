@@ -12,7 +12,7 @@ import { checkLabel, execRequest, failedBuild, parseBuildCommand, runBuildComman
 import { operatorAccess } from "./operators.mjs";
 import { CloudflareProvider, DEFAULT_WAIT_SECONDS, protectForward } from "./provider.mjs";
 import { checkDest, parsePull, pull } from "./pull.mjs";
-import { pack, parsePush, push } from "./push.mjs";
+import { MAX_BYTES, MAX_LIST, MAX_PACKED, pack, parsePush, push } from "./push.mjs";
 import { abortPhases, abortReasons, endReasons, uuidPattern } from "./usage.mjs";
 import { skillExport } from "./skills.mjs";
 
@@ -61,17 +61,20 @@ const usage = `pylot-cloudflare devbox <command>
   push <id> SOURCE DEST [--ref REF] [--commit] [--replace]
                              Copy a local file or directory into the devbox.
                              A relative DEST is below the checkout. DEST must
-                             not exist, but --replace updates one file there.
+                             not exist unless --replace is given and its type
+                             matches SOURCE. A replaced directory is saved
+                             beside DEST and its location is printed.
                              In a git repository, ignored files are left out.
                              --ref sends the files of a commit instead. --commit
-                             makes DEST a git repository with one commit. Limit:
-                             100 MiB of files, 20 MiB compressed. Push smaller
-                             sources to separate destinations if needed.
+                             makes DEST a git repository with one commit.
+                             Sends up to ${MAX_BYTES / 2 ** 20} MiB of files and ${MAX_LIST / 2 ** 20} MiB of file
+                             metadata in parts, up to ${MAX_PACKED / 2 ** 20} MiB compressed.
   pull <id> SOURCE DEST [--replace]
                              Copy a file or a directory out of the devbox,
                              ignored files included and .git left out. A
-                             relative SOURCE is below the checkout. DEST and the
-                             limits are as in push
+                             relative SOURCE is below the checkout. --replace
+                             replaces a single local file. Size limits are the
+                             same as push. Directories need an unused DEST.
   forward <id> <port>        Forward Pony (8787), status (8080) or declared previewPort
   prompt <id> <text>         Run a guest model turn and wait for completion
   submit <id> <text>         Queue one guest turn and print its ID
@@ -195,9 +198,10 @@ async function runPush(config, provider, box, args, { packed = pack(args), say =
     box = seen;
   });
   const begun = Date.now();
-  const dest = await push(connect, packed, { ...args, lease: remainingLease(box) });
+  const { dest, saved } = await push(connect, packed, { ...args, lease: remainingLease(box) });
   say("Sent " + packed.files + (packed.files === 1 ? " file, " : " files, ") + packed.bytes + " bytes in " +
     ((Date.now() - begun) / 1000).toFixed(1) + " s to " + dest + (packed.from ? " from commit " + packed.from : ""));
+  if (saved) console.error("Previous directory saved at " + saved);
   return dest;
 }
 
@@ -446,11 +450,13 @@ async function runProject(config, provider, { recipe, label, seconds, keep, pull
     let box = await unlessStopped(provider.waitUntilReady(id, { started: true, stopHint: false, seconds: bootSeconds }));
     // Beside the checkout, so that git in the project does not find the checkout's repository.
     const send = dest => unlessStopped(runPush(config, provider, box, { ...args, dest }, { packed, say: console.error }));
-    const dest = await send("../project").catch(error => {
-      // Mostly the checkout itself is called project. Never after a part was sent.
+    const tryElsewhere = (error, dest) => {
+      // The checkout can already be called project. Retry only before any part was sent.
       if (!error.unsent || !/ already exists/.test(error.message)) throw error;
-      return send("../local-project");
-    });
+      return send(dest);
+    };
+    const dest = await send("../project").catch(error =>
+      tryElsewhere(error, "../local-project").catch(error => tryElsewhere(error, "../local-project-" + id)));
     const client = await unlessStopped(runtimeClient(config, provider, id, seen => { box = seen; }));
     const allowed = Math.max(1, Math.min(seconds, remainingLease(box) - (pulls.length ? PULL_MARGIN_SECONDS : LEASE_MARGIN_SECONDS)));
     let leaseEnd = Date.now() + remainingLease(box) * 1000;

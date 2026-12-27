@@ -10,9 +10,8 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { gunzipSync } from "node:zlib";
 import { overConnection } from "./provider.mjs";
-import { inParallel, MAX_BYTES, MAX_PACKED, PART_BYTES, runStep, sha256 } from "./push.mjs";
+import { inParallel, MAX_BYTES, MAX_LIST, MAX_PACKED, PART_BYTES, runStep, sha256 } from "./push.mjs";
 
-const MAX_LIST = 32 * 1024 * 1024;
 const MAX_ENTRIES = 100_000;
 
 export function parsePull(args) {
@@ -44,7 +43,7 @@ function pylotPull(step, ...args) {
   const fs = require("node:fs"), path = require("node:path");
   const steps = {
     // Packs SOURCE once, so that every part is of the same moment.
-    open(source, staging, maxBytes, maxPacked) {
+    open(source, staging, maxBytes, maxList, maxPacked) {
       const root = path.resolve(source), entries = [], contents = [], left = [];
       const text = bytes => {
         const name = bytes.toString();
@@ -52,6 +51,9 @@ function pylotPull(step, ...args) {
         return name;
       };
       let bytes = 0;
+      const checkSize = size => {
+        if (size > maxBytes) throw new Error("SOURCE has more than " + maxBytes / 1048576 + " MiB of files, the limit of one pull. Name a smaller directory or a file in it");
+      };
       const add = below => {
         const file = path.join(root, below), found = below ? fs.lstatSync(file) : fs.statSync(file);
         if (found.isSymbolicLink()) entries.push({ path: below, link: text(fs.readlinkSync(file, "buffer")) });
@@ -62,14 +64,17 @@ function pylotPull(step, ...args) {
             else add(path.join(below, name));
           }
         } else if (found.isFile()) {
-          if ((bytes += found.size) > maxBytes) throw new Error("SOURCE has more than " + maxBytes / 1048576 + " MiB of files, the limit of one pull. Name a smaller directory or a file in it");
+          checkSize(bytes + found.size);
           const content = fs.readFileSync(file);
+          checkSize(bytes += content.length);
           contents.push(content);
           entries.push({ path: below, size: content.length, mode: found.mode & 0o111 ? 0o755 : 0o644 });
         } else throw new Error("Cannot send " + JSON.stringify(file) + ": it is not a file, a directory or a link");
       };
       add("");
-      const data = require("node:zlib").gzipSync(Buffer.concat([Buffer.from(JSON.stringify(entries) + "\n"), ...contents]));
+      const list = Buffer.from(JSON.stringify(entries) + "\n");
+      if (list.length > maxList) throw new Error("SOURCE has more than " + maxList / 1048576 + " MiB of file metadata. Name a smaller directory or a file in it");
+      const data = require("node:zlib").gzipSync(Buffer.concat([list, ...contents]));
       if (data.length > maxPacked) throw new Error("SOURCE is " + (data.length / 1048576).toFixed(1) + " MiB compressed. The limit of one pull is " + maxPacked / 1048576 + " MiB");
       const own = staging + "." + process.pid;
       fs.writeFileSync(own, data, { mode: 0o600 });
@@ -133,10 +138,10 @@ export function unpack(data, tree) {
       directories.add(path);
     } else {
       if (!Number.isSafeInteger(size) || size < 0 || at + size > data.length) refuse(path, "with a wrong size");
+      if ((bytes += size) > MAX_BYTES) refuse(path, "with more than " + MAX_BYTES / 1048576 + " MiB of files");
       writeFileSync(file, data.subarray(at, at += size), { flag: "wx" });
       chmodSync(file, mode === 0o755 ? 0o755 : 0o644);
       files++;
-      bytes += size;
     }
   }
   if (at !== data.length) refuse("", "with bytes that belong to no file");
@@ -162,7 +167,7 @@ export async function pull(connect, { source, dest: name, replace, lease, signal
   const step = (signal, ...args) => overConnection(() => runStep(connect, signal, GUEST, ...args.map(String)));
   let work;
   try {
-    const { size, hash, left } = JSON.parse(await step(stop.signal, "open", source, staging, MAX_BYTES, MAX_PACKED));
+    const { size, hash, left } = JSON.parse(await step(stop.signal, "open", source, staging, MAX_BYTES, MAX_LIST, MAX_PACKED));
     if (!Number.isSafeInteger(size) || size < 1 || size > MAX_PACKED) throw new Error("The devbox stated a wrong size");
     const packed = Buffer.alloc(size);
     await inParallel(Math.ceil(size / PART_BYTES), stop, async index => {

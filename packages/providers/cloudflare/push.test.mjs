@@ -21,13 +21,13 @@ writeFileSync(file("profile.json"), JSON.stringify({ origin: "https://fixture.in
   pylotCliDir: fileURLToPath(dist("cli")) }));
 writeFileSync(file("operator.json"), JSON.stringify({ DEVBOX_ACCESS: "a".repeat(64) }), { mode: 0o600 });
 writeFileSync(file("control.mjs"), `
-import fs, { appendFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { ExecRegistry } from "${dist("runtime/dist/exec.js")}";
 import { createRuntimeServer } from "${dist("runtime/dist/server.js")}";
-const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, vanish, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, between, gone, unread = 0, blind, bodiless } = JSON.parse(process.env.SCRIPT);
+const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, retake, vanish, installFails, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, between, gone, unread = 0, blind, bodiless } = JSON.parse(process.env.SCRIPT);
 let { drop = 0, refuse = 0 } = JSON.parse(process.env.SCRIPT), running, unreadable = unread;
 // Sends the scripted signal, and a second one if the script has \`again\`.
 function interruptIn(ms) {
@@ -65,6 +65,16 @@ const runtime = {
     if (step === "part" && moved) argv[6] = "0"; // A pull gets other bytes of the same length.
     if (step === interrupt) interruptOnce();
     if (step === "close" && appear) writeFileSync(join(process.env.GUEST, appear), "theirs\\n");
+    if (step === "close" && retake) {
+      const dest = join(process.env.GUEST, retake);
+      renameSync(dest, dest + "-moved");
+      fs.mkdirSync(dest);
+      writeFileSync(join(dest, "other"), "theirs");
+    }
+    if (step === "close" && installFails) {
+      argv[2] = 'const fs = require("node:fs"), rename = fs.renameSync; fs.renameSync = (from, to) => {' +
+        'if (from.endsWith("-work/tree")) throw Error("Scripted install failure"); return rename(from, to); }; ' + argv[2];
+    }
     if (step === "close" && vanish) rmSync(argv[5], { recursive: true });
     if (step === twice) start(argv);
     const { id: turnId, status } = start(argv, timeoutSeconds * 1000);
@@ -351,7 +361,7 @@ test("one file is sent under the name DEST, and nothing that exists is replaced"
   const guest = write(fresh("guest"), { "taken": "mine\n", "full/file": "mine\n" });
   const before = snapshot(guest);
   for (const dest of ["taken", "full", ".", join(guest, "taken")]) {
-    const result = refused(push(join(source, "tool"), dest, { guest }), /already exists\. Choose a new DEST\. (One file as SOURCE can replace it with --replace\. )?DEST was not changed\./);
+    const result = refused(push(join(source, "tool"), dest, { guest }), /already exists\. Choose a new DEST\. (Use push ID SOURCE DEST --replace to replace this file\. )?DEST was not changed\./);
     assert.deepEqual(result.calls, ["status", "status", "open"]);
     refused(push(source, dest, { guest }), /already exists\. Choose a new DEST/);
   }
@@ -369,10 +379,10 @@ test("--replace updates one file in place, whole or not at all, and nothing else
   symlinkSync("kept", join(guest, "app/link"));
   const before = snapshot(guest);
   // Refused as a new file, with the way to do it.
-  refused(push(join(source, "tool"), "app/tool", { guest }), /app\/tool already exists\. Choose a new DEST\. One file as SOURCE can replace it with --replace\. DEST was not changed\.\n$/);
+  refused(push(join(source, "tool"), "app/tool", { guest }), /app\/tool already exists\. Choose a new DEST\. Use push ID SOURCE DEST --replace to replace this file\. DEST was not changed\.\n$/);
   for (const dest of ["app", "app/link", "."])
     refused(push(join(source, "tool"), dest, { guest, flags }), /is not a regular file, so --replace leaves it alone\. Choose a new DEST\. DEST was not changed\.\n$/);
-  sentNothing(refused(push(source, "app/tool", { guest, flags }), /--replace needs one file as SOURCE\. Use a new DEST without --replace/));
+  refused(push(source, "app/tool", { guest, flags }), /is not a directory, so --replace leaves it alone/);
   for (const script of [{ fail: 2 }, { damage: true }, { interrupt: "part" }])
     refused(push(join(source, "big.bin"), "app/tool", { guest, flags, ...script }), /DEST was not changed\.\n$/);
   // Something else removed the parts, for example "git clean". An old DEST is not a success.
@@ -391,6 +401,45 @@ test("--replace updates one file in place, whole or not at all, and nothing else
   assert.equal(readFileSync(join(unsure.guest, "app/tool"), "utf8"), "#!/bin/sh\n");
   // A DEST that does not exist yet is created.
   assert.equal(push(join(source, "tool"), "app/new", { guest, flags }).status, 0);
+});
+
+test("push --replace installs a complete directory and keeps the previous tree", () => {
+  const source = write(fresh("source"), { "tool": "new\n", "sub/new.txt": "contents\n" });
+  const flags = ["--replace"];
+  for (const script of [{}, { twice: "close" }, { cut: { close: 1 } }]) {
+    const guest = write(fresh("guest"), { "app/tool": "old\n", "app/old.txt": "keep in backup\n", "sibling": "untouched\n" });
+    symlinkSync("../sibling", join(guest, "app/link"));
+    const previous = snapshot(join(guest, "app"));
+    refused(push(source, "app", { guest }), /already exists.*Use push ID SOURCE DEST --replace to replace this directory/);
+    const result = push(source, "app", { guest, flags, ...script });
+    assert.equal(result.status, 0, result.stderr);
+    const saved = /^Previous directory saved at (.+)\n$/.exec(result.stderr)?.[1];
+    assert.ok(saved, result.stderr);
+    assert.equal(dirname(dirname(saved)), guest);
+    assert.deepEqual(snapshot(saved), previous);
+    assert.deepEqual(snapshot(join(guest, "app")), snapshot(source));
+    assert.equal(readFileSync(join(guest, "sibling"), "utf8"), "untouched\n");
+    assert.deepEqual(readdirSync(guest).sort(), [dirname(saved).slice(guest.length + 1), "app", "sibling"].sort());
+  }
+});
+
+test("push --replace protects directories on failures and when DEST changes", () => {
+  const source = write(fresh("source"), { "tool": "new\n" });
+  const guest = write(fresh("guest"), { "app/old.txt": "old\n", "sibling/keep": "untouched\n" });
+  symlinkSync("sibling", join(guest, "link"));
+  const flags = ["--replace"], before = snapshot(guest);
+  refused(push(source, ".", { guest }), /already exists\. Choose a new DEST\. DEST was not changed/);
+  refused(push(source, ".", { guest, flags }), /Cannot replace the checkout or one of its parents/);
+  refused(push(source, "link", { guest, flags }), /is not a directory/);
+  refused(push(source, "app", { guest, flags, vanish: true }), /The copy was not completed/);
+  refused(push(source, "app", { guest, flags, damage: true }), /not the ones sent/);
+  refused(push(source, "app", { guest, flags, installFails: true }), /Scripted install failure/);
+  assert.deepEqual(snapshot(guest), before);
+  refused(push(source, "app", { guest, flags, retake: "app" }), /changed during the transfer/);
+  assert.equal(readFileSync(join(guest, "app/other"), "utf8"), "theirs");
+  assert.equal(readFileSync(join(guest, "app-moved/old.txt"), "utf8"), "old\n");
+  assert.equal(push(source, "new", { guest, flags }).status, 0);
+  assert.deepEqual(snapshot(join(guest, "new")), snapshot(source));
 });
 
 test("a push that fails halfway leaves no DEST and no temporary files", () => {
@@ -422,7 +471,7 @@ test("a step whose answer is lost is sent again without harm", () => {
     assert.deepEqual([readdirSync(guest), snapshot(join(guest, "copy"))], [["copy"], snapshot(source)], JSON.stringify(script));
   }
   // Somebody else makes DEST before the last step, whose first answer is lost.
-  const taken = refused(push(source, "copy", { appear: "copy", cut: { close: 1 } }), /copy already exists\. Choose a new DEST\. One file as SOURCE can replace it with --replace\. DEST was not changed\.\n$/);
+  const taken = refused(push(source, "copy", { appear: "copy", cut: { close: 1 } }), /copy already exists\. Choose a new DEST\. DEST was not changed\.\n$/);
   assert.deepEqual([readdirSync(taken.guest), readFileSync(join(taken.guest, "copy"), "utf8")], [["copy"], "theirs\n"]);
   assert.equal(taken.calls.filter(step => step === "close").length, 2);
   const { guest, calls } = refused(push(source, "copy", { cut: { part: 99 } }), /failed \(ECONNRESET\)\. This is not an answer from the Worker\. DEST was not changed\.\n$/);
@@ -454,8 +503,6 @@ test("a source over a limit or too long for the lease is refused before anything
   writeFileSync(join(source, "sparse"), "");
   truncateSync(join(source, "sparse"), 101 * 1024 * 1024);
   sentNothing(refused(push(source, "copy"), /more than 100 MiB of files.*smaller sources.*separate destinations/));
-  writeFileSync(join(source, "sparse"), randomBytes(21 * 1024 * 1024));
-  sentNothing(refused(push(source, "copy"), /is 21\.0 MiB compressed\. The limit of one push is 20 MiB.*smaller sources.*separate destinations/));
   writeFileSync(join(source, "sparse"), "small");
   sentNothing(refused(push(source, "copy", { states: [{ state: "ready", remainingSeconds: 5 }] }), /Nothing was sent.* 12 seconds of lease and 5 remain/));
   assert.deepEqual(refused(run(["push", id, source]), /Use push <id> SOURCE DEST/).calls, []);
@@ -464,10 +511,23 @@ test("a source over a limit or too long for the lease is refused before anything
   assert.deepEqual([late.status, late.stderr], [0, ""]);
 });
 
+const largeBytes = 57 * 512 * 1024;
+const largeTree = root => write(root, { "sub/random.bin": randomBytes(largeBytes), "readme": "contents\n" });
+const partCount = result => result.calls.filter(step => step === "part").length;
+
+test("push sends a directory over 20 MiB compressed in bounded parts", () => {
+  const source = largeTree(fresh("source"));
+  const sent = push(source, "copy");
+  assert.equal(sent.status, 0, sent.stderr);
+  assert.equal(partCount(sent), 41);
+  assert.deepEqual(snapshot(join(sent.guest, "copy")), snapshot(source));
+});
+
 // In a guest whose checkout is a repository of its own, as in a real box.
-function runInBox(source, argv, { flags = [], checkout = "checkout", ...script } = {}) {
+function runInBox(source, argv, { flags = [], checkout = "checkout", preexisting = {}, ...script } = {}) {
   const guest = join(fresh("box"), checkout);
   mkdirSync(guest);
+  write(dirname(guest), preexisting);
   return run(["run", "web", source, ...flags, "--", ...argv], { guest, ...script });
 }
 
@@ -484,10 +544,27 @@ test("run sends a project, runs a command there, passes on its output and exit c
   assert.deepEqual([late.status, late.calls.at(-1)], [124, "down"], late.stderr);
 });
 
+test("run starts with a directory over 20 MiB compressed and stops after the command", () => {
+  const source = largeTree(fresh("source"));
+  const result = runInBox(source, ["wc", "-c", "sub/random.bin"], { flags: ["--label", "transfer"] });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^\s*29884416 sub\/random\.bin\n$/);
+  assert.equal(partCount(result), 41);
+  assert.deepEqual([result.calls[0], result.calls.at(-1)], ["up transfer", "down"]);
+  assert.deepEqual(snapshot(join(result.guest, "../project")), snapshot(source));
+});
+
 test("run works beside a checkout called project, and ends a command before the lease does", () => {
   const source = write(fresh("source"), { "a.txt": "a\n" });
   const beside = runInBox(source, ["sh", "-c", "pwd; ls"], { checkout: "project" });
   assert.deepEqual([beside.status, beside.stdout], [0, join(beside.guest, "../local-project") + "\na.txt\n"], beside.stderr);
+  const bothTaken = runInBox(source, ["pwd"], {
+    checkout: "project", preexisting: { "project/checkout-file": "checkout", "local-project/keep": "existing" },
+  });
+  assert.equal(bothTaken.status, 0, bothTaken.stderr);
+  assert.match(bothTaken.stdout, /\/local-project-[a-f0-9-]{36}\n$/);
+  assert.equal(readFileSync(join(bothTaken.guest, "checkout-file"), "utf8"), "checkout");
+  assert.equal(readFileSync(join(bothTaken.guest, "../local-project/keep"), "utf8"), "existing");
   // Not after the copy was sent: somebody else made that one.
   const raced = refused(runInBox(source, ["true"], { appear: "../project" }), /already exists.*It has now been stopped\.\n$/);
   assert.equal(raced.calls.filter(call => call === "open").length, 1);
@@ -697,6 +774,15 @@ test("pull brings a directory back identical, with ignored files and without .gi
   nothingLeft(join(place, "new"));
 });
 
+test("pull receives a directory over 20 MiB compressed in bounded parts", () => {
+  const guest = fresh("guest"), place = fresh("place");
+  const source = largeTree(join(guest, "out"));
+  const result = received(pull("out", join(place, "copy"), { guest }), /^Received 2 files, /);
+  assert.equal(partCount(result), 41);
+  assert.deepEqual(snapshot(join(place, "copy")), snapshot(source));
+  nothingLeft(place);
+});
+
 test("pull replaces one file only when asked, and changes nothing when it fails", () => {
   const guest = write(fresh("guest"), { "report.txt": "new\n", "dir/a.txt": "a\n" }), place = write(fresh("place"), { "report.txt": "old\n", "kept/b.txt": "b\n" });
   const dest = join(place, "report.txt");
@@ -717,6 +803,16 @@ test("pull replaces one file only when asked, and changes nothing when it fails"
   refused(pull("random", join(place, "random"), { guest, unpacking: true }), /^error: Interrupted\. DEST was not changed\.\n$/);
   assert.ok(!existsSync(join(place, "random")));
   nothingLeft(place);
+});
+
+test("pull refuses more than 100 MiB of received file contents even with a valid list", () => {
+  const size = 100 * 1024 * 1024 + 1;
+  const header = JSON.stringify([{ path: "", size }]) + "\n";
+  const data = Buffer.alloc(size + Buffer.byteLength(header));
+  data.write(header);
+  const dest = join(fresh("place"), "file");
+  assert.throws(() => unpack(data, dest), /more than 100 MiB of files/);
+  assert.ok(!existsSync(dest));
 });
 
 test("pull writes nothing outside DEST, whatever a devbox sends", () => {

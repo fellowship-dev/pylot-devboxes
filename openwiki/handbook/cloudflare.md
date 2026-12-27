@@ -435,7 +435,9 @@ pylot devbox --provider cloudflare run workspace . -- sh -c 'npm ci && npm test'
 starts a box from the recipe, copies DIR to
 `/workspace/project` by the rules of `push` below, runs the command there and
 stops the box. If there is already a `project`, for example the recipe's own
-checkout, a client at 2.15.0 or newer copies to `/workspace/local-project`. The command's output arrives as it is written, stdout and stderr
+checkout, a client at 2.15.0 or newer tries `/workspace/local-project`. If that
+path also exists, the client tries `/workspace/local-project-<devbox-id>`.
+The command's output arrives as it is written, stdout and stderr
 apart, and its exit code is the exit code of `run`. What `run` itself has to
 say goes to stderr.
 
@@ -513,21 +515,26 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
 - **`--commit`** makes DEST a git repository with one commit, for tools that
   need one and for getting the changes back out: the
   [pylot-cli skill](../../skills/pylot-cli/SKILL.md) has the command.
-- **DEST** is the name the copy gets, not a directory to put it in. A relative
-  one starts at the recipe's checkout, `/workspace/<repository>`. It must not
-  exist. To send a new version of a directory, choose a new DEST, such as
-  `src-next` if `src` already exists.
-- **`--replace`** (a client at 2.14.0 or newer) updates one file that is
-  already in the box, or creates it: SOURCE must be a single file. DEST is the
-  old file or the complete new one at every moment, and gets SOURCE's
-  executable bit, not its own old mode or owner. A directory or a link at DEST
-  is left alone.
-- **Limits.** 100 MiB of files and 20 MiB compressed. A larger source, or a
-  lease about to end, is refused before anything is sent. For a large tree,
-  push smaller subdirectories separately, each to a new destination.
-- **Failure.** DEST appears only after the size and SHA-256 of what arrived
-  match, so a failed or interrupted push leaves no part of it, exits 1 and
-  removes its temporary files. The error says when it could not confirm that.
+- **DEST** is the path the copy gets. A relative path starts at the recipe's
+  checkout, `/workspace/<repository>`. An existing path requires `--replace`.
+- **`push ID SOURCE DEST --replace`** updates a regular file or replaces a
+  directory with the complete new tree. SOURCE and DEST must be the same type
+  when DEST exists. For files, the new file takes over in one rename and gets
+  SOURCE's executable bit. For directories, the client moves the previous
+  tree to a sibling backup before installing the new tree. The old tree,
+  including files absent from SOURCE, remains at the printed backup path.
+  DEST can be briefly absent between the two renames. The checkout itself
+  and its ancestors cannot be replaced as directories. A link at DEST is
+  left alone. Clients from 2.14.0 through 2.22.0 support file replacement only.
+- **Limits.** `push`, `run`, and `pull` allow up to 100 MiB of file contents,
+  32 MiB of file metadata, and 133 MiB compressed per transfer. The client
+  sends the compressed archive in parts of up to 720 KiB before base64
+  encoding. Push requires enough time on the lease to send all parts.
+- **Failure.** The client verifies the transferred size and SHA-256 before
+  installing a complete copy at DEST. On failure the client exits 1 and tries
+  to remove temporary transfer files. If it cannot confirm the final step,
+  it says to check DEST before retrying. For directory replacement it also
+  gives the backup path.
   While the connection fails, or a step is not accepted within 60 seconds, its
   request is sent up to three times. That is safe for the last step too: one
   copy does the work and the others wait for it. Ctrl-C stops the push at once
@@ -554,15 +561,16 @@ pylot devbox --provider cloudflare pull "$id" /workspace/mine/coverage ./coverag
   pull and nothing is kept. An absolute link counts as leading out, also when
   it points into SOURCE. The content is still whatever the box made: look at a
   file before you run it.
-- **Limits** are those of `push`: 100 MiB of files and 20 MiB compressed. Name a
-  smaller directory if there is more.
+- **Limits** match `push` at 100 MiB of file contents, 32 MiB of file metadata,
+  and 133 MiB compressed. Name a smaller directory if there is more.
 
 Do not redirect `exec ID -- cat FILE` for a binary file: command output is
 UTF-8 text, so the copy is damaged. A client at 2.15.0 or newer warns about it.
 
 The bytes travel as arguments or output of ordinary commands. The runtime keeps
-the last 50 command records, and the largest push or pull adds about 30, so read
-the result of an earlier command first. `turns` shortens the text of long commands.
+the last 50 finished command records. A 28.5 MiB compressed archive takes 41
+part commands, plus setup and completion, so read any earlier command results
+you need before sending a large transfer. `turns` shortens long command text.
 
 **Help and version.** Since 2.12.0, `--help` or `-h` after any command prints
 the command list, exits 0 and needs no profile or Worker. Everything after a
