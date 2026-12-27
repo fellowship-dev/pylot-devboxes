@@ -92,3 +92,49 @@ test("only the draft job can write contents, and each job expects its own releas
   assert.match(draftJob, /EXPECT_DRAFT: 'true'/);
   assert.match(draftJob, /if: github\.ref_type == 'branch' && \(github\.ref == 'refs\/heads\/main' \|\| inputs\.dry_run\)/);
 });
+
+const guide = readFileSync(new URL("../openwiki/maintainers/releasing.md", import.meta.url), "utf8");
+const step5 = guide.match(/^5\. Push the approved source[^]*?^   ```bash\n([^]*?)^   ```/m)?.[1];
+
+for (const [description, pushStatus, remoteFix, shouldPublish] of [
+  ["publishes when the remote tag resolves to the fix", 0, "fix-sha", true],
+  ["blocks publication after a failed push", 1, "fix-sha", false],
+  ["blocks publication without a remote tag", 0, "", false],
+  ["blocks publication when the remote tag resolves to another commit", 0, "wrong-sha", false],
+]) {
+  test(`release guide ${description}`, () => {
+    assert.ok(step5, "missing step 5 release commands");
+    assert.ok(step5.includes('"${fix}:refs/heads/main"'), "brace the fix variable in the push refspec");
+    const stubs = String.raw`
+      git() {
+        case "$1" in
+          tag) return 0 ;;
+          push) return "$PUSH_STATUS" ;;
+          ls-remote)
+            test "$#" -eq 4 && test "$2" = --exit-code &&
+              test "$4" = "refs/tags/$tag^{}" || return 99
+            test -n "$REMOTE_FIX" || return 2
+            printf '%s\t%s\n' "$REMOTE_FIX" "$4"
+            ;;
+          *) return 99 ;;
+        esac
+      }
+      gh() { printf 'release published\n'; }
+    `;
+    const result = spawnSync("/bin/bash", ["-c", `${stubs}\n${step5}`], {
+      encoding: "utf8",
+      env: {
+        PATH: "",
+        PUSH_STATUS: String(pushStatus),
+        REMOTE_FIX: remoteFix,
+        tag: "v1.2.3",
+        fix: "fix-sha",
+        public: "example/project",
+        repo: "example/project",
+      },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.stdout, shouldPublish ? "release published\n" : "", result.stderr);
+    assert.equal(result.status === 0, shouldPublish, result.stderr);
+  });
+}
