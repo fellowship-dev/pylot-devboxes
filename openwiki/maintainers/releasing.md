@@ -84,6 +84,9 @@ access. Keep the fix, release notes and validation output private until step 5.
    fix=$(git rev-parse HEAD)
    public="https://github.com/$repo.git"
    test -z "$(git status --porcelain)"
+   git fetch "$public" main
+   git merge-base --is-ancestor FETCH_HEAD "$fix"
+   git log --oneline FETCH_HEAD.."$fix"  # step 5 makes all of these public
    npm ci
    npm run pack:cli
    (cd dist && sha256sum "$file" > SHA256SUMS)
@@ -103,24 +106,38 @@ access. Keep the fix, release notes and validation output private until step 5.
 
 3. Rehearse the dispatch and read the URL it returns. Wait for the
    `publish-draft` job to succeed. The rehearsal downloads and verifies the
-   same assets and runs `npm publish --dry-run`.
+   same assets and runs `npm publish --dry-run`. The public run log shows the
+   version and tarball checksum. A passing dry run does not prove that npm
+   accepts the workflow's identity.
 
    ```bash
    gh workflow run publish.yml -R "$repo" --ref main \
      -f version="$tag" -f dry_run=true
    ```
 
-4. Dispatch the real publish on `main` and wait for `publish-draft` to
-   succeed. Verify that the public npm registry serves the exact tarball.
-   If the registry has yet to serve it, retry the read before continuing.
+4. Dispatch the real publish on `main`. This cannot be undone.
 
    ```bash
    gh workflow run publish.yml -R "$repo" --ref main \
      -f version="$tag" -f dry_run=false
-   # After publish-draft succeeds:
+   ```
+
+   Set `run_id` to the number at the end of the returned URL. Wait for the
+   run to succeed, then for the public registry to serve the exact tarball.
+   npm can take a few minutes. Continue only when the checksum prints `OK`.
+
+   ```bash
+   run_id=RUN_ID
+   gh run watch "$run_id" -R "$repo" --exit-status
    verify=$(mktemp -d)
-   npm_url=$(npm view "pylot-cli@$version" dist.tarball --registry=https://registry.npmjs.org)
-   curl --fail --silent --show-error --location "$npm_url" -o "$verify/$file"
+   npm_url=""
+   until [ -n "$npm_url" ]; do
+     sleep 10
+     npm_url=$(npm view "pylot-cli@$version" dist.tarball \
+       --registry=https://registry.npmjs.org 2>/dev/null || true)
+   done
+   curl --fail --silent --show-error --location --retry 10 --retry-delay 10 \
+     --retry-all-errors "$npm_url" -o "$verify/$file"
    (cd "$verify" && sha256sum -c "$OLDPWD/dist/SHA256SUMS")
    ```
 

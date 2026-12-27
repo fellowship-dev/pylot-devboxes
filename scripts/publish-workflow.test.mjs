@@ -37,3 +37,58 @@ for (const [description, expected, actual, error] of [
     assert.ok(result.stdout.startsWith(`::error::${error}`), result.stdout + result.stderr);
   });
 }
+
+const publish = workflow.match(/- name: Publish\n[^]*?        run: \|\n((?:          .*\n|\n)+)/)?.[1];
+
+function runPublish(t, { draft, dryRun, npmStatus = 0 }) {
+  assert.ok(publish, "missing publish step");
+  const cwd = mkdtempSync(join(tmpdir(), "publish-workflow-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "npm"), '#!/bin/bash\nprintf "%s\\n" "$@" > "$ARGS_FILE"\necho "npm notice private-file.js"\necho "npm error code E403" >&2\nexit "$NPM_STATUS"\n', { mode: 0o700 });
+  const argsFile = join(cwd, "args");
+  const result = spawnSync("bash", ["-e", "-c", publish], {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: cwd + delimiter + process.env.PATH,
+      RUNNER_TEMP: cwd,
+      ARGS_FILE: argsFile,
+      NPM_STATUS: String(npmStatus),
+      FILE: "out/example.tgz",
+      REHEARSAL: "false",
+      PROVENANCE: "true",
+      EXPECT_DRAFT: String(draft),
+      DRY_RUN: String(dryRun),
+    },
+  });
+  assert.ifError(result.error);
+  return { status: result.status, output: result.stdout + result.stderr, args: readFileSync(argsFile, "utf8").split("\n") };
+}
+
+for (const draft of [true, false]) {
+  for (const dryRun of [true, false]) {
+    test(`publish step: draft=${draft} dry_run=${dryRun}`, t => {
+      const { status, output, args } = runPublish(t, { draft, dryRun });
+      assert.equal(status, 0, output);
+      assert.equal(args.includes("--dry-run"), dryRun);
+      assert.equal(output.includes("private-file.js"), !draft);
+    });
+  }
+  test(`publish step fails when npm fails: draft=${draft}`, t => {
+    const { status, output } = runPublish(t, { draft, dryRun: false, npmStatus: 1 });
+    assert.equal(status, 1, output);
+    if (draft) assert.equal(output, "::error::npm publish failed (npm error code E403)\n");
+  });
+}
+
+test("only the draft job can write contents, and each job expects its own release state", () => {
+  const [tagJob, draftJob] = workflow.split("\n  publish-draft:\n");
+  assert.ok(draftJob, "missing publish-draft job");
+  assert.match(tagJob, /contents: read/);
+  assert.doesNotMatch(tagJob, /contents: write/);
+  assert.match(tagJob, /EXPECT_DRAFT: 'false'/);
+  assert.match(draftJob, /contents: write/);
+  assert.match(draftJob, /EXPECT_DRAFT: 'true'/);
+  assert.match(draftJob, /if: github\.ref_type == 'branch' && \(github\.ref == 'refs\/heads\/main' \|\| inputs\.dry_run\)/);
+});

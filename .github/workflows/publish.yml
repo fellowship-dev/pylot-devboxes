@@ -34,7 +34,7 @@ jobs:
       EXPECT_DRAFT: 'false'
       DRY_RUN: ${{ inputs.dry_run }}
     steps: &publish_steps
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
@@ -93,15 +93,21 @@ jobs:
           REHEARSAL: ${{ steps.asset.outputs.rehearsal }}
           PROVENANCE: ${{ github.event.repository.private && 'false' || 'true' }}
         run: |
-          args=()
+          args=(--registry=https://registry.npmjs.org --access public --provenance="$PROVENANCE" --ignore-scripts)
           if [[ "$DRY_RUN" == true ]]; then
             args+=(--dry-run)
             if [[ "$REHEARSAL" == true ]]; then args+=(--tag rehearsal); fi
           fi
-          if ! npm publish "./$FILE" "${args[@]}" --registry=https://registry.npmjs.org \
-            --access public --provenance="$PROVENANCE" --ignore-scripts --loglevel=silent >/dev/null 2>&1; then
-            echo '::error::npm publish command failed'
-            exit 1
+          if [[ "$EXPECT_DRAFT" != true ]]; then
+            npm publish "./$FILE" "${args[@]}"
+          else
+            # The source is still private: log npm's error code and nothing else.
+            log="$RUNNER_TEMP/npm-publish.log"
+            if ! npm publish "./$FILE" "${args[@]}" --loglevel=error >"$log" 2>&1; then
+              code=$(grep -Eom1 '^npm error code [A-Z0-9_]+$' "$log" || true)
+              echo "::error::npm publish failed (${code:-no error code})"
+              exit 1
+            fi
           fi
 
   publish-draft:
