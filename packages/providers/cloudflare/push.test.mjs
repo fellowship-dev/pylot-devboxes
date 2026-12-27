@@ -27,7 +27,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { ExecRegistry } from "${dist("runtime/dist/exec.js")}";
 import { createRuntimeServer } from "${dist("runtime/dist/server.js")}";
-const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, twice, cut = {}, hang = {}, limits = {}, appear, retake, vanish, installFails, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, between, gone, unread = 0, blind, bodiless } = JSON.parse(process.env.SCRIPT);
+const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, holdClose, twice, cut = {}, hang = {}, limits = {}, appear, retake, vanish, installFails, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, between, gone, unread = 0, blind, bodiless } = JSON.parse(process.env.SCRIPT);
 let { drop = 0, refuse = 0 } = JSON.parse(process.env.SCRIPT), running, unreadable = unread;
 // Sends the scripted signal, and a second one if the script has \`again\`.
 function interruptIn(ms) {
@@ -76,6 +76,11 @@ const runtime = {
         'if (from.endsWith("-work/tree")) throw Error("Scripted install failure"); return rename(from, to); }; ' + argv[2];
     }
     if (step === "close" && vanish) rmSync(argv[5], { recursive: true });
+    if (step === "close" && holdClose) {
+      // The remote close took ownership of staging and has yet to publish DEST.
+      renameSync(argv[5], argv[5] + "-work");
+      throw new Error("The answer is lost before publication");
+    }
     if (step === twice) start(argv);
     const { id: turnId, status } = start(argv, timeoutSeconds * 1000);
     if (argv[3] === "run") running = turnId;
@@ -472,10 +477,16 @@ test("a push that fails halfway leaves no DEST and no temporary files", () => {
   }
   const gone = refused(push(source, "copy", { down: 2 }), /DEST was not changed\. Temporary files may remain in \S+\.pylot-push-\S+ until the devbox stops/);
   assert.ok(!existsSync(join(gone.guest, "copy")));
-  // Nobody waits for the last step here. It ends by itself, whole or not at all.
-  for (const script of [{ lost: "close" }, { interrupt: "close" }, { cut: { close: 9 } }]) {
+  // A close without an acknowledgement can still hold staging. Only the
+  // final rename publishes DEST, and any published tree must be complete.
+  for (const script of [{ holdClose: true }, { lost: "close" }, { interrupt: "close" }, { cut: { close: 9 } }]) {
     const { guest } = refused(push(source, "copy", script), /last step was not confirmed: check whether DEST exists/);
-    if (readdirSync(guest).length) assert.deepEqual([readdirSync(guest), snapshot(join(guest, "copy"))], [["copy"], snapshot(source)], JSON.stringify(script));
+    const entries = readdirSync(guest);
+    const published = entries.includes("copy");
+    const staging = entries.filter(name => name !== "copy");
+    assert.ok(staging.every(name => /^\.pylot-push-[a-f0-9-]{36}-(?:work|failed)$/.test(name)), entries.join(", "));
+    if (script.holdClose) assert.deepEqual([published, staging.length], [false, 1]);
+    if (published) assert.deepEqual(snapshot(join(guest, "copy")), snapshot(source), JSON.stringify(script));
   }
 });
 
