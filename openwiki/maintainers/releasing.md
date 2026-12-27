@@ -151,13 +151,19 @@ access. Keep the fix, release notes and validation output private until step 5.
 5. Push the approved source and annotated tag to the public repository, then
    publish the draft. Use the repository's approved source integration
    procedure if a direct fast-forward to `main` is unavailable. The tag must
-   still point to the exact reviewed fix commit. The existing tag is what
-   binds the release to the fix.
+   still point to the exact reviewed fix commit. With a positional tag alone,
+   `gh release edit --verify-tag` skips the existence check, and GitHub created
+   the missing tag at `main` when a push failed for a draft made with
+   `--target main`. [GitHub CLI source](https://github.com/cli/cli/blob/v2.88.1/pkg/cmd/release/edit/edit.go#L108-L118)
+
+   Run this as a single block. Continue only if it succeeds.
 
    ```bash
-   git tag -a "$tag" "$fix" -m "$tag"
-   git push --atomic "$public" "$fix:refs/heads/main" "refs/tags/$tag"
-   gh release edit "$tag" -R "$repo" --verify-tag --draft=false
+   git tag -a "$tag" "$fix" -m "$tag" &&
+     git push --atomic "$public" "${fix}:refs/heads/main" "refs/tags/$tag" &&
+     remote_tag=$(git ls-remote --exit-code "$public" "refs/tags/${tag}^{}") &&
+     test "$remote_tag" = "$(printf '%s\trefs/tags/%s^{}' "$fix" "$tag")" &&
+     gh release edit "$tag" -R "$repo" --verify-tag --draft=false
    ```
 
 6. Confirm the public source accounts for the npm package. Repack from the
