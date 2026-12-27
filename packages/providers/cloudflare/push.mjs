@@ -442,15 +442,20 @@ export async function push(connect, { data, parts, kind, replace }, { dest, comm
       sha256(data), commit ? "commit" : "", kind, replace ?? "", opened.previous);
     return { dest: opened.dest, saved };
   } catch (error) {
-    // A last step that did not answer may still be at work, and removes that itself.
-    const left = staging
-      ? await step(AbortSignal.timeout(20_000), "drop", staging, staging + "-failed", ...(error.answered ? [staging + "-work"] : [])).then(() => "",
-        () => " Temporary files may remain in " + staging + " until the devbox stops.")
-      : error.answered ? "" : " An empty directory " + name + " may remain near DEST.";
+    // An unconfirmed close can still own its work or leave a late failure record.
+    const unconfirmedClose = closing && !error.answered;
+    const closePaths = unconfirmedClose ? [staging + "-work", staging + "-failed"] : [];
+    const remaining = staging
+      ? await step(AbortSignal.timeout(20_000), "drop", staging, staging + "-failed", ...(error.answered ? [staging + "-work"] : []))
+        .then(() => closePaths, () => [staging, ...closePaths])
+      : [];
+    const left = remaining.length
+      ? " Temporary files may remain in " + remaining.join(" or ") + " until the devbox stops."
+      : !staging && !error.answered ? " An empty directory " + name + " may remain near DEST." : "";
     const unchanged = error.answered && error.message.endsWith(". DEST was not changed");
     const outcome = unchanged ? "" : closing && saved
       ? " Check DEST before pushing again. If the previous directory was moved, look in " + saved + "."
-      : closing && !error.answered
+      : unconfirmedClose
         ? " The last step was not confirmed: " + (replace && kind === "file" ? "DEST is the old file or the new one. Push it again." : "check whether DEST exists before pushing again.")
         : " DEST was not changed.";
     throw Object.assign(new Error(error.message.replace(/\.?$/, ".") + outcome + left), { unsent: !staging });
