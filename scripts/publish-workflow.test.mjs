@@ -136,5 +136,7 @@ for (const [description, pushStatus, remoteFix, shouldPublish] of [
     assert.ifError(result.error);
     assert.equal(result.stdout, shouldPublish ? "release published\n" : "", result.stderr);
     assert.equal(result.status === 0, shouldPublish, result.stderr);
+    assert.equal(result.stderr, shouldPublish ? "" :
+      "Draft was not published. Check the push and verify the remote tag exists at the fix commit.\n");
   });
 }

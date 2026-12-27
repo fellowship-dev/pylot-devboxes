@@ -159,11 +159,16 @@ access. Keep the fix, release notes and validation output private until step 5.
    Run this as a single block. Continue only if it succeeds.
 
    ```bash
-   git tag -a "$tag" "$fix" -m "$tag" &&
+   if git tag -a "$tag" "$fix" -m "$tag" &&
      git push --atomic "$public" "${fix}:refs/heads/main" "refs/tags/$tag" &&
      remote_tag=$(git ls-remote --exit-code "$public" "refs/tags/${tag}^{}") &&
-     test "$remote_tag" = "$(printf '%s\trefs/tags/%s^{}' "$fix" "$tag")" &&
-     gh release edit "$tag" -R "$repo" --verify-tag --draft=false
+     test "$remote_tag" = "$(printf '%s\trefs/tags/%s^{}' "$fix" "$tag")"; then
+     gh release edit "$tag" -R "$repo" --verify-tag --draft=false ||
+       { echo 'Release edit failed. Check whether the draft was published.' >&2; false; }
+   else
+     echo 'Draft was not published. Check the push and verify the remote tag exists at the fix commit.' >&2
+     false
+   fi
    ```
 
 6. Confirm the public source accounts for the npm package. Repack from the
