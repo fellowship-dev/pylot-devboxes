@@ -432,14 +432,30 @@ test("push --replace protects directories on failures and when DEST changes", ()
   refused(push(source, ".", { guest, flags }), /Cannot replace the checkout or one of its parents/);
   refused(push(source, "link", { guest, flags }), /is not a directory/);
   refused(push(source, "app", { guest, flags, vanish: true }), /The copy was not completed/);
-  refused(push(source, "app", { guest, flags, damage: true }), /not the ones sent/);
-  refused(push(source, "app", { guest, flags, installFails: true }), /Scripted install failure/);
+  refused(push(source, "app", { guest, flags, damage: true }), /not the ones sent\. DEST was not changed\.\n$/);
+  refused(push(source, "app", { guest, flags, installFails: true }), /Scripted install failure\. DEST was not changed\.\n$/);
   assert.deepEqual(snapshot(guest), before);
   refused(push(source, "app", { guest, flags, retake: "app" }), /changed during the transfer/);
   assert.equal(readFileSync(join(guest, "app/other"), "utf8"), "theirs");
   assert.equal(readFileSync(join(guest, "app-moved/old.txt"), "utf8"), "old\n");
   assert.equal(push(source, "new", { guest, flags }).status, 0);
   assert.deepEqual(snapshot(join(guest, "new")), snapshot(source));
+});
+
+test("git in the checkout neither commits nor cleans away a directory that push replaced", () => {
+  const source = write(fresh("source"), { "tool": "new\n" });
+  const guest = write(fresh("guest"), { ".gitignore": "/app/secret\n", "app/tool": "old\n", "app/secret": "private\n" });
+  git(guest, "init", "-q");
+  git(guest, "add", "-A");
+  git(guest, "commit", "-qm", "first");
+  const result = push(source, "app", { guest, flags: ["--replace"] });
+  assert.equal(result.status, 0, result.stderr);
+  const saved = /^Previous directory saved at (.+)\n$/.exec(result.stderr)?.[1];
+  assert.ok(saved, result.stderr);
+  git(guest, "clean", "-fdq");
+  assert.equal(readFileSync(join(saved, "secret"), "utf8"), "private\n");
+  git(guest, "add", "-A");
+  assert.equal(git(guest, "diff", "--cached", "--name-only"), "app/tool");
 });
 
 test("a push that fails halfway leaves no DEST and no temporary files", () => {

@@ -151,7 +151,9 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   repository for tools that need one. A relative DEST starts at the checkout.
   For an existing file or directory, repeat
   `push ID SOURCE DEST --replace` with a source of the same type. A replaced
-  directory is saved beside DEST and the client prints its backup path. Clients
+  directory is saved beside DEST and the client prints its backup path. Each
+  replacement keeps one more backup: remove the `.pylot-push-<id>-previous`
+  directory in that path with `exec ID -- rm -rf` when you no longer need it. Clients
   from 2.14.0 through 2.22.0 only replace files. Push, run and pull send compressed data in
   parts. Each transfer allows 100 MiB of file contents, 32 MiB of file
   metadata, and 133 MiB compressed.
