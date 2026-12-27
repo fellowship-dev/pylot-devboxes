@@ -201,6 +201,8 @@ export async function pull(connect, { source, dest: name, replace, lease, signal
     process.off("SIGINT", interrupt).off("SIGTERM", interrupt);
     signal?.removeEventListener("abort", interrupt);
     if (work) rmSync(work, { recursive: true, force: true });
-    await step(AbortSignal.timeout(20_000), "drop", staging).catch(() => {}); // It ends with the box.
+    // An interrupted run stops the box, which also removes its staging file.
+    const cleanup = AbortSignal.timeout(20_000);
+    await step(signal ? AbortSignal.any([cleanup, signal]) : cleanup, "drop", staging).catch(() => {});
   }
 }

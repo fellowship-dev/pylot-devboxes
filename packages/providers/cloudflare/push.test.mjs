@@ -636,6 +636,7 @@ test("run --pull brings files home before the box stops, whatever the command's 
   assert.deepEqual([stopped.status, stopped.calls.at(-1)], [130, "down"], stopped.stderr);
   const copying = pulled(["sh", "-c", "echo z > z; exit 7"], [["z", "z"], ["z", "z2"]], { unpacking: true, signal: "SIGHUP", flags: ["--keep"] });
   assert.deepEqual([copying.status, copying.calls.at(-1)], [129, "down"], copying.stderr);
+  assert.ok(!copying.calls.includes("drop"), copying.calls.join());
   assert.match(copying.stderr, /\nerror: Interrupted\. .* It has now been stopped\.\n$/);
   assert.doesNotMatch(copying.stderr, /not copied|Kept/);
   for (const between of ["SIGINT", "SIGHUP"]) {
