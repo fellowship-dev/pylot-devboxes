@@ -33,8 +33,8 @@ instead.
 ## npm and the GitHub release
 
 `pylot-cli@2.22.0` on npm is the same tarball as the
-`pylot-cli-2.22.0.tgz` asset of the `v2.22.0` GitHub release. The commands
-below and the provider install steps fetch it from npm.
+`pylot-cli-2.22.0.tgz` asset of the `v2.22.0` GitHub release. The `npx`
+commands below and the provider install steps fetch it from npm.
 You can also [verify and install the GitHub release asset](#verify-the-download-before-installing).
 
 ## Replay a task without an account

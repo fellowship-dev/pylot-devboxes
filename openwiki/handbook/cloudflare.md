@@ -177,7 +177,7 @@ only the person can do: an agent stops there, says what to do and waits.
    hash -r
    ```
 
-   On npm 12, expect a warning about blocked `esbuild` and `workerd` install scripts, which were skipped in a successful `wrangler deploy` of this Worker on December 27, 2026 with Wrangler 4.177.0.
+   npm 12 may warn that it blocked the `esbuild` and `workerd` install scripts. With both blocked, `wrangler --version` and `wrangler whoami` still ran (tested December 27, 2026, Wrangler 4.177.0).
 
 2. This step creates a **new Worker**.
    If you already have a Worker, skip this step and use the second-machine instructions below.
