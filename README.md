@@ -36,6 +36,8 @@ The check runs locally. It cannot verify account access.
 
 ## Choose where the work runs
 
+Starting a real devbox on a supported route requires a paid Cloudflare account or an AWS account, and without either the replay (`try`) is as far as you can go.
+
 - **[Cloudflare preview](openwiki/handbook/cloudflare.md#first-devbox-on-cloudflare)** needs Workers Paid ($5/month [plus usage beyond the included limits](openwiki/handbook/cloudflare.md#usage-and-costs)), a browser sign-in that only a person can complete, Bash, Node.js 22.19+, npm, and Wrangler 4.172.1+. The live OpenSEO edit also needs a Claude login.
 - **[AWS quickstart](openwiki/handbook/aws-quickstart.md)** needs an AWS account with Lambda MicroVMs, a temporary admin key and separate admin access, Node.js 22+, AWS CLI v2, a GitHub App or token, and Claude Code or Codex with a login. Budget [a few dollars a month for the stack plus devbox usage](openwiki/handbook/aws-quickstart.md#cost).
 

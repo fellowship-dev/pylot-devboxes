@@ -5,6 +5,8 @@ import { loadConfig, nodeConfigEnvironment, selectRegion, type ConfigEnvironment
 import { EXIT } from "./exit-codes.js";
 import { providerOptions } from "./providers.js";
 
+export const CLOUDFLARE_SETUP_URL = "https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/handbook/cloudflare.md#setup";
+
 function executable(name: string, path = ""): boolean {
   return path.split(delimiter).filter(Boolean).some(dir => {
     try {
@@ -60,7 +62,7 @@ function awsSettings(local: ConfigEnvironment, region?: string) {
   }
 }
 
-function cloudflareProfile({ home, env }: ConfigEnvironment) {
+export function cloudflareProfile({ home, env }: ConfigEnvironment = nodeConfigEnvironment()) {
   const path = env.PYLOT_CLOUDFLARE_CONFIG ?? join(home, ".config", "pylot-cloudflare", "profile.json");
   try {
     const metadata = lstatSync(path, { throwIfNoEntry: false });
