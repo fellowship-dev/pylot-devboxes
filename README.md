@@ -17,7 +17,7 @@ npx --yes pylot-cli@2.22.0 try
 An agent fixed a report title in a disposable [OpenSEO checkout](https://github.com/every-app/open-seo/tree/90ec204eea64ac7ee6347f01ddd50f3c8edbd246).
 This command replays its patch in memory and checks the formatter before
 and after the change. You get a diff to review. Your files stay untouched.
-There’s no login, global install or model call.
+The replay starts no remote computer and needs no login, global install or model call.
 
 ```text
 Before: SEO url api (incorrect)
@@ -36,8 +36,8 @@ The check runs locally. It cannot verify account access.
 
 ## Choose where the work runs
 
-- **[Cloudflare preview](openwiki/handbook/cloudflare.md#first-devbox-on-cloudflare)** runs the OpenSEO example. **The Workers Free plan cannot run it:** every devbox is a Cloudflare Container, and Containers need Workers Paid. You'll also need a Claude login for the edit. The linked page lists the tools, limits and cost before the first deploy, then starts and stops one box.
-- **[AWS quickstart](openwiki/handbook/aws-quickstart.md)** sets up a workspace for Claude Code or Codex with your own AWS account and GitHub App.
+- **[Cloudflare preview](openwiki/handbook/cloudflare.md#first-devbox-on-cloudflare)** needs Workers Paid ($5/month [plus usage beyond the included limits](openwiki/handbook/cloudflare.md#usage-and-costs)) and a browser sign-in that only a person can complete. The live OpenSEO edit also needs a Claude login.
+- **[AWS quickstart](openwiki/handbook/aws-quickstart.md)** needs an AWS account with Lambda MicroVMs, a temporary admin key and separate admin access, Node.js 22+, AWS CLI v2, permission to install a GitHub App, and Claude Code or Codex with a login. Budget [a few dollars a month for the stack plus devbox usage](openwiki/handbook/aws-quickstart.md#cost).
 
 On both, the agent signs in with your own Claude or ChatGPT login, and the code and agent inside the devbox can use and read that login. [Where the model login lives](openwiki/reference/credential-support.md) says what you can limit or revoke.
 
