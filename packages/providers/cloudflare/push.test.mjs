@@ -402,7 +402,7 @@ test("--replace updates one file in place, whole or not at all, and nothing else
     // Another file took its place. A copy into the old one could stop halfway.
     assert.notEqual(lstatSync(join(guest, "app/tool")).ino, ino);
   }
-  const unsure = refused(push(join(source, "tool"), "app/tool", { guest, flags, cut: { close: 9 } }), /not confirmed: DEST is the old file or the new one\. Push it again\.\n$/);
+  const unsure = refused(push(join(source, "tool"), "app/tool", { guest, flags, cut: { close: 9 } }), /not confirmed: DEST is the old file or the new one\. Push it again\. Temporary files may remain in .*?-work or .*?-failed until the devbox stops\.\n$/);
   assert.equal(readFileSync(join(unsure.guest, "app/tool"), "utf8"), "#!/bin/sh\n");
   // A DEST that does not exist yet is created.
   assert.equal(push(join(source, "tool"), "app/new", { guest, flags }).status, 0);
@@ -480,12 +480,17 @@ test("a push that fails halfway leaves no DEST and no temporary files", () => {
   // A close without an acknowledgement can still hold staging. Only the
   // final rename publishes DEST, and any published tree must be complete.
   for (const script of [{ holdClose: true }, { lost: "close" }, { interrupt: "close" }, { cut: { close: 9 } }]) {
-    const { guest } = refused(push(source, "copy", script), /last step was not confirmed: check whether DEST exists/);
+    const { guest, stderr } = refused(push(source, "copy", script), /last step was not confirmed: check whether DEST exists/);
     const entries = readdirSync(guest);
     const published = entries.includes("copy");
     const staging = entries.filter(name => name !== "copy");
     assert.ok(staging.every(name => /^\.pylot-push-[a-f0-9-]{36}-(?:work|failed)$/.test(name)), entries.join(", "));
-    if (script.holdClose) assert.deepEqual([published, staging.length], [false, 1]);
+    if (script.holdClose) {
+      assert.deepEqual([published, staging.length], [false, 1]);
+      const work = join(guest, staging[0]);
+      assert.ok(stderr.endsWith(" Temporary files may remain in " + work + " or " +
+        work.replace(/-work$/, "-failed") + " until the devbox stops.\n"), stderr);
+    }
     if (published) assert.deepEqual(snapshot(join(guest, "copy")), snapshot(source), JSON.stringify(script));
   }
 });

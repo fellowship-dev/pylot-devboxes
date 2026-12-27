@@ -544,8 +544,9 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
 - **Failure.** The client verifies the transferred size and SHA-256 before
   installing a complete copy at DEST. On failure the client exits 1 and tries
   to remove temporary transfer files. If it cannot confirm the final step,
-  it says to check DEST before retrying. For directory replacement it also
-  gives the backup path.
+  it says to check DEST before retrying and gives the paths where temporary
+  `.pylot-push-<uuid>-work` or `.pylot-push-<uuid>-failed` entries may remain
+  until the devbox stops. For directory replacement it also gives the backup path.
   While the connection fails, or a step is not accepted within 60 seconds, its
   request is sent up to three times. That is safe for the last step too: one
   copy does the work and the others wait for it. Ctrl-C stops the push at once
