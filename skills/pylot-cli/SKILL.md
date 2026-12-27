@@ -148,12 +148,15 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   private names, including `.kube` and `.envrc`, for both `push` and `run`.
   A file explicitly named for `push` bypasses that check.
   For a git directory, `--ref REF` sends a commit instead. `--commit` makes DEST a git
-  repository, for tools that need one. DEST names the copy itself, is relative
-  to the checkout and must not exist. After you edit a file, `push ID FILE DEST --replace`
-  updates that one file in place (2.14.0 or newer). For a new version of a
-  directory choose a new DEST. Each push allows 100 MiB of files and 20 MiB
-  compressed. For a large tree, push smaller subdirectories to separate destinations.
-  A failed push exits 1 and leaves no part of DEST.
+  repository for tools that need one. A relative DEST starts at the checkout.
+  For an existing file or directory, repeat
+  `push ID SOURCE DEST --replace` with a source of the same type. A replaced
+  directory is saved beside DEST and the client prints its backup path. Each
+  replacement keeps one more backup: remove the `.pylot-push-<id>-previous`
+  directory in that path with `exec ID -- rm -rf` when you no longer need it. Clients
+  from 2.14.0 through 2.22.0 only replace files. Push, run and pull send compressed data in
+  parts. Each transfer allows 100 MiB of file contents, 32 MiB of file
+  metadata, and 133 MiB compressed.
 - **Files from the box: `pull ID SOURCE DEST [--replace]`** (a client at
   2.15.0 or newer): a report, a build, a screenshot, one file or a directory,
   checked by SHA-256. Ignored files come too, `.git` does not. DEST must not
