@@ -1314,7 +1314,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           const source = { account: opts.account, region, namespace: loaded.config.namespace ?? "pylot-devboxes" };
           const objects = deps.regional?.usage ? await deps.regional.usage(current()) : await deps.usage();
           const result = await exportUsageTurns(objects, source, since, until, now);
-          out.write(JSON.stringify(result) + "\n");
+          writeJson(result);
           return result.complete ? EXIT.DONE : EXIT.FAILED;
         }
         if (opts.account !== undefined || opts.until !== undefined) throw new UserError("--account and --until require --turns");
@@ -1366,7 +1366,8 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         throw err;
       }
       const result = await (await awake(id, info)).rc.persist();
-      out.write(opts.json ? JSON.stringify(result) + "\n" : `${result.ok ? "checkpoint complete" : "checkpoint incomplete"}\n`);
+      if (opts.json) writeJson(result);
+      else out.write(`${result.ok ? "checkpoint complete" : "checkpoint incomplete"}\n`);
       return result.ok && result.sessionArchived ? EXIT.DONE : EXIT.FAILED;
     }));
 
@@ -1379,7 +1380,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
       action(async (prefix: string, opts: { json?: boolean }) => {
         const { id, info } = await resolveDevbox(prefix);
         const turns = [...(await (await awake(id, info)).rc.turns())].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-        if (opts.json) { out.write(JSON.stringify(turns) + "\n"); return; }
+        if (opts.json) { writeJson(turns); return; }
         const now = clock.now();
         out.write(
           table(
@@ -1415,7 +1416,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         }
         const t = await rc.turn(turnId);
         // turn keeps its historical codes (release pin): failed and aborted both exit FAILED.
-        if (opts.json) { out.write(JSON.stringify(t) + "\n"); return t.status === "failed" || t.status === "aborted" ? EXIT.FAILED : EXIT.DONE; }
+        if (opts.json) { writeJson(t); return t.status === "failed" || t.status === "aborted" ? EXIT.FAILED : EXIT.DONE; }
         const now = clock.now();
         out.write(`turn     ${t.id}\nstatus   ${t.status}\ncreated  ${t.createdAt} (${age(t.createdAt, now)} ago)\ntook     ${took(t, now)}\n`);
         if (t.sessionId) out.write(`session  ${t.sessionId}\n`);
@@ -1446,7 +1447,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
             try { runtime = await (await client(id, { info })).status(); } catch (err) { runtimeError = (err as Error).message; }
             if (runtime) await ops.observeRuntime(info, runtime);
           }
-          out.write(JSON.stringify({ providerName: provider.name, ...(multi ? { region: regionNow() } : {}), provider: { ...info, ...(info.tags[TAGS.localWorkspace] === "true" ? { harness: null } : {}) }, ...(runtime ? { runtime } : {}), ...(runtimeError ? { runtimeError } : {}) }) + "\n");
+          writeJson({ providerName: provider.name, ...(multi ? { region: regionNow() } : {}), provider: { ...info, ...(info.tags[TAGS.localWorkspace] === "true" ? { harness: null } : {}) }, ...(runtime ? { runtime } : {}), ...(runtimeError ? { runtimeError } : {}) });
           return;
         }
         const now = clock.now();
@@ -2066,10 +2067,10 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         if (request.includeContext) out.error("including private task context from your bucket (credential-filtered, best effort); handle the output as confidential\n");
         if (request.includeDebug) out.error("including targeted debug excerpts: tool input and output, which can contain file bodies; handle the output as confidential\n");
         if (opts.format === "ndjson") {
-          for (const r of page.records) out.write(JSON.stringify(r) + "\n");
-          out.write(JSON.stringify({ kind: "export.page", schema: page.schema, request: page.request, page: page.page }) + "\n");
-          out.write(JSON.stringify({ kind: "export.coverage", schema: page.schema, coverage: page.coverage }) + "\n");
-        } else out.write(JSON.stringify(page) + "\n");
+          for (const r of page.records) writeJson(r);
+          writeJson({ kind: "export.page", schema: page.schema, request: page.request, page: page.page });
+          writeJson({ kind: "export.coverage", schema: page.schema, coverage: page.coverage });
+        } else writeJson(page);
         let failed = false;
         for (const c of page.coverage.sources) {
           if (isHealthy(c)) continue;
