@@ -35,6 +35,7 @@ import { UNMANAGED_TAG } from "../app.js";
 import type { CliConfig, RegionProfile } from "../config.js";
 import { memoryRegionCache } from "../regions.js";
 import { createOps, execOutcome, type Clock } from "../ops/index.js";
+import { STREAM_IDLE_MS } from "../ops/stream-turn.js";
 import type { RecipeStore } from "../recipes.js";
 import { httpRuntimeClient, RuntimeHttpError, type RuntimeClient, type RuntimeClientFactory, type TurnStreamItem } from "../runtime-client.js";
 import { CLAUDE_CODE_WAIT_CAP_S, CODEX_WAIT_CAP_S, DEFAULT_WAIT_CAP_S, detectHost } from "./hosts.js";
@@ -811,10 +812,17 @@ describe("pylot mcp wait (L2)", () => {
     s.runtime.add({ id: TURN });
     const { call, inbound } = await connect(s);
     const at: number[] = [];
+    // The wait reads the turn file before opening the stream. Wait for the
+    // watchdog to arm before moving the clock, even if that read is slow.
+    const streaming = s.clock.nextSleep(STREAM_IDLE_MS);
     const withToken = call("wait", { devbox: ID_A, target: TURN }, { onprogress: () => void at.push(s.clock.t - T0) });
-    await s.clock.advance(65_000);
+    await streaming;
+    await s.clock.advance(40_000);
+    // Keep this test on the live stream, rather than testing idle reconnect.
+    s.runtime.emit(TURN, { type: "text", text: "still running" });
+    await s.clock.advance(25_000);
     s.runtime.finish(TURN, "done");
-    await withToken;
+    expect((await withToken).structuredContent).toMatchObject({ status: "done", exit: 0 });
     expect(at).toEqual([20_000, 40_000, 60_000]);
     expect(inbound.filter((m) => m === "notifications/progress")).toHaveLength(3);
   });

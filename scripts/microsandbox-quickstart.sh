@@ -154,8 +154,23 @@ step stop
 assert_empty
 box=
 
+host_clone="$HOME/.pylot-local/patch-fixture"
+mkdir "$host_clone"
+printf '%s\n' '# Patch fixture' > "$host_clone/README.md"
+printf '%s\n' '{"name":"patch-fixture","version":"1.0.0","scripts":{"test":"node --test"}}' > "$host_clone/package.json"
+printf '%s\n' '{"name":"patch-fixture","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"patch-fixture","version":"1.0.0"}}}' > "$host_clone/package-lock.json"
+printf '%s\n' 'require("node:test")("the fixture runs", () => require("node:assert/strict").equal(2 + 2, 4));' > "$host_clone/fixture.test.cjs"
+git -C "$host_clone" init -qb main
+git -C "$host_clone" add .
+git -C "$host_clone" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm fixture
+git -C "$host_clone" bundle create "$HOME/.pylot-local/patch-fixture.bundle" HEAD refs/heads/main
+
 step start
 test "$("$pylot" devbox exec "$box" -- uname -s)" = Linux
+"$pylot" devbox push "$box" "$HOME/.pylot-local/patch-fixture.bundle" patch-fixture.bundle
+repo_url=/workspace/patch-fixture.bundle
+step repository
+grep -Fx '+Reviewed in a local workspace.' "$HOME/.pylot-local/change.patch"
 step stop
 assert_empty
 box=
