@@ -117,9 +117,11 @@ Promise.all([
 });
 ' "$WALK_HOST" "$WALK_PRIVATE" "$WALK_PORT"
 
-step exec
 test "$("$pylot" devbox exec "$box" -- uname -s)" = Linux
 test "$("$pylot" devbox exec "$box" -- id -un)" = devbox
+"$pylot" devbox exec "$box" -- git --version
+"$pylot" devbox exec "$box" -- test -s /etc/ssl/certs/ca-certificates.crt
+"$pylot" devbox exec "$box" -- python3 --version
 "$pylot" devbox exec "$box" -- sh -c 'test -z "${RUNTIME_API_TOKEN-}" && ! command -v claude && ! command -v codex'
 node --input-type=module - "$state" "$box" <<'JS'
 import assert from "node:assert/strict";
@@ -132,7 +134,7 @@ assert.equal(response.status, 401);
 console.log("Verified the one-hour expiry and refusal without the runtime bearer");
 JS
 step copy
-cmp "$HOME/.pylot-local/message.txt" "$HOME/.pylot-local/returned.txt"
+test "$(cat "$HOME/.pylot-local/result.txt")" = 'Hello from the workspace'
 mkdir -p "$HOME/.pylot-local/source/sub"
 printf 'binary\000\377\n' > "$HOME/.pylot-local/source/sub/data.bin"
 "$pylot" devbox push "$box" "$HOME/.pylot-local/source" 'copy proof'
@@ -153,7 +155,6 @@ assert_empty
 box=
 
 step start
-step exec
 test "$("$pylot" devbox exec "$box" -- uname -s)" = Linux
 step stop
 assert_empty

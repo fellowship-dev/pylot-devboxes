@@ -11,16 +11,8 @@ sources:
 ---
 # Run a local devbox
 
-This experimental route uses Docker or Podman to prepare an image, then starts
-a VM with its own Linux kernel, a one-hour lease, and the same `up`, `exec`,
-and `down` commands as a remote Pylot workspace. The VM uses your computer’s
-CPU and memory and needs no cloud account or agent login; in Ubuntu CI the
-guest reached the public npm registry, while connections to the host listener
-and a private address were refused.
-
-Its files stay on disk until you run `down`. The control port listens only
-on 127.0.0.1 and needs a token. Docker or Podman downloads
-`node:22-bookworm-slim` by tag, not by digest.
+Run a project in a local Linux VM without a cloud account or agent login.
+Start it, push the project, run a command, pull the result, and stop it.
 
 ## Before you start
 
@@ -67,35 +59,19 @@ box=$("$pylot" devbox up local-workspace --wait)
 printf '%s\n' "$box"
 ```
 
-## 3. Run a command and copy a file
-
-Commands run as an unprivileged user in `/workspace`. Use `push` to copy a
-file into the box and `pull` to bring it back.
-
-<!-- quickstart: exec -->
-```sh
-"$pylot" devbox exec "$box" -- uname -s
-```
+## 3. Push a project, run it, and pull the result
 
 <!-- quickstart: copy -->
 ```sh
-printf '%s\n' 'Hello from the host' > "$HOME/.pylot-local/message.txt"
-"$pylot" devbox push "$box" "$HOME/.pylot-local/message.txt" message.txt
-"$pylot" devbox exec "$box" -- cat /workspace/message.txt
-"$pylot" devbox pull "$box" /workspace/message.txt "$HOME/.pylot-local/returned.txt"
+mkdir "$HOME/.pylot-local/project"
+printf '%s\n' 'console.log("Hello from the workspace")' > "$HOME/.pylot-local/project/main.js"
+"$pylot" devbox push "$box" "$HOME/.pylot-local/project" project
+"$pylot" devbox exec "$box" -- sh -c 'cd /workspace/project && node main.js > result.txt'
+"$pylot" devbox pull "$box" /workspace/project/result.txt "$HOME/.pylot-local/result.txt"
+cat "$HOME/.pylot-local/result.txt"
 ```
 
-Relative guest paths start at `/workspace`. Both commands also copy
-directories. Each copy can hold up to 100 MiB of files. From a Git repository,
-`push` leaves ignored files out. Outside Git, it refuses directories containing
-names that may be private, such as `.env`. Install Git on the host before
-pushing a directory. Choose a new destination for each copy.
-
 ## 4. Stop the workspace
-
-An empty list confirms that the VM is gone. If you closed the shell, repeat
-the `pylot` assignment in step 1 and the provider export in step 2, then run
-`"$pylot" devbox ls` to find its ID.
 
 <!-- quickstart: stop -->
 ```sh
@@ -103,10 +79,33 @@ the `pylot` assignment in step 1 and the provider export in step 2, then run
 "$pylot" devbox ls --json
 ```
 
+An empty list confirms that the VM is gone. If you closed the shell, repeat
+the `pylot` assignment in step 1 and the provider export in step 2, then run
+`"$pylot" devbox ls` to find its ID.
+
+### Workspace details
+
+This experimental route uses Docker or Podman to prepare an image, then starts
+a VM with its own Linux kernel, a one-hour lease, and the same `up`, `exec`,
+and `down` commands as a remote Pylot workspace. The VM uses your computer’s
+CPU and memory and needs no cloud account or agent login; in Ubuntu CI the
+guest reached the public npm registry, while connections to the host listener
+and a private address were refused.
+
+Its files stay on disk until you run `down`. The control port listens only
+on 127.0.0.1 and needs a token. Docker or Podman downloads
+`node:22-bookworm-slim` by tag, not by digest.
+
+Commands run as an unprivileged user in `/workspace`. Relative guest paths
+start there. Each copy can hold up to 100 MiB of files. From a Git repository,
+`push` leaves ignored files out. Outside Git, it refuses directories containing
+names that may be private, such as `.env`. Install Git on the host before
+pushing a directory. Choose a new destination for each copy.
+
 ## 5. Remove the local installation and cached guest images
 
 Stop every workspace listed in step 4 first. This removes the installation,
-the install’s npm cache, the guest images, and the sample file. The second directory
+the install’s npm cache, the guest images, and the sample project. The second directory
 contains local devbox history and cached images, including any from previous
 local workspaces. If `~/.microsandbox/msb.db` already existed, images are
 stored in `~/.microsandbox` and remain there.
@@ -115,6 +114,9 @@ stored in `~/.microsandbox` and remain there.
 ```sh
 rm -rf "$HOME/.pylot-local" "$HOME/.pylot-devboxes"
 ```
+
+The `npx` doctor can leave its own cached client in npm’s npx cache, outside
+these directories. Your user stays in the `kvm` group after cleanup.
 
 Docker or Podman may retain shared layers for `node:22-bookworm-slim` in
 its own cache. Use your builder's cache cleanup tools if you also want to
