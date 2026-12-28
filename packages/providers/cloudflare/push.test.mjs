@@ -27,7 +27,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { ExecRegistry } from "${dist("runtime/dist/exec.js")}";
 import { createRuntimeServer } from "${dist("runtime/dist/server.js")}";
-const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, holdClose, twice, cut = {}, hang = {}, limits = {}, appear, retake, vanish, installFails, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, between, gone, unread = 0, blind, bodiless, missingStream } = JSON.parse(process.env.SCRIPT);
+const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, holdClose, twice, cut = {}, hang = {}, limits = {}, appear, retake, vanish, installFails, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, between, gone, unread = 0, blind, bodiless } = JSON.parse(process.env.SCRIPT);
 let { drop = 0, refuse = 0 } = JSON.parse(process.env.SCRIPT), running, unreadable = unread;
 // Sends the scripted signal, and a second one if the script has \`again\`.
 function interruptIn(ms) {
@@ -100,6 +100,7 @@ async function listen(server) {
   return "http://127.0.0.1:" + server.address().port;
 }
 const local = await listen(createRuntimeServer({ runtime, apiToken: "fixture" })), real = globalThis.fetch;
+const { missingStream } = JSON.parse(process.env.SCRIPT);
 // Accepts every request and answers none. \`limits\` shortens a limit of the client.
 const silent = await listen(createServer(() => {}));
 const later = globalThis.setTimeout, limit = AbortSignal.timeout;
