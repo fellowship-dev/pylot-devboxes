@@ -25,7 +25,7 @@ Use Node.js 22 or newer and Git on your host. Look for
 
 <!-- quickstart: doctor -->
 ```sh
-npx --yes pylot-cli@2.25.0 doctor
+npm_config_cache="$HOME/.pylot-local/npm-cache" npx --yes pylot-cli@2.25.0 doctor
 ```
 
 If `/dev/kvm` belongs to the `kvm` group, add your user to that group.
@@ -84,6 +84,34 @@ An empty list confirms that the VM is gone. If you closed the shell, repeat
 the `pylot` assignment in step 1 and the provider export in step 2, then run
 `"$pylot" devbox ls` to find its ID.
 
+## Try a repository you do not trust yet
+
+Plain Docker is enough if you just need a container to run a familiar build.
+A local Pylot workspace gives you a VM with its own Linux kernel; in Ubuntu
+CI, the guest could reach the public npm registry but connections to the
+runner’s host listener and a private address were refused.
+
+Start a fresh workspace as in step 2. Set `repo_url` to the URL of a Node
+project with a package lock, an npm test script, and a tracked `README.md`.
+Set `host_clone` to a host clone of the same revision. Install and run the
+tests inside the workspace, then check the patch against the host clone.
+
+<!-- quickstart: repository -->
+```sh
+"$pylot" devbox exec "$box" -- git clone -- "$repo_url" /workspace/review
+"$pylot" devbox exec "$box" -- sh -c '
+  cd /workspace/review &&
+  npm ci --ignore-scripts &&
+  npm test &&
+  printf "\nReviewed in a local workspace.\n" >> README.md &&
+  git diff > /workspace/change.patch
+'
+"$pylot" devbox pull "$box" /workspace/change.patch "$HOME/.pylot-local/change.patch"
+git -C "$host_clone" apply --check "$HOME/.pylot-local/change.patch"
+```
+
+Read the patch before applying it. Stop the workspace as in step 4.
+
 ### Workspace details
 
 This experimental route uses Docker or Podman to prepare an image, then starts
@@ -107,7 +135,7 @@ copy.
 ## 5. Remove the local installation and cached guest images
 
 Stop every workspace listed in step 4 first. This removes the installation,
-the install’s npm cache, the guest images, and the sample project. The second directory
+the scoped npm and npx caches, the guest images, and the sample project. The second directory
 contains local devbox history and cached images, including any from previous
 local workspaces. If `~/.microsandbox/msb.db` already existed, images are
 stored in `~/.microsandbox` and remain there.
@@ -117,12 +145,13 @@ stored in `~/.microsandbox` and remain there.
 rm -rf "$HOME/.pylot-local" "$HOME/.pylot-devboxes"
 ```
 
-The `npx` doctor can leave its own cached client in npm’s npx cache, outside
-these directories. Your user stays in the `kvm` group after cleanup.
+To prune unused builder cache with Docker, run `docker builder prune`.
+For unused Podman images, run `podman image prune`. Both can affect images
+or cache from other projects.
 
-Docker or Podman may retain shared layers for `node:22-bookworm-slim` in
-its own cache. Use your builder's cache cleanup tools if you also want to
-remove unused shared layers.
+If you added yourself to the `kvm` group for this guide and no longer need
+it, run `sudo gpasswd -d "$(id -un)" kvm`, exit the `newgrp` shell, and sign
+out and back in to refresh your groups.
 
 If Microsandbox rejects a directory you own as writable by other accounts,
 its error prints the command to fix it. If the Unix socket path is too long,
