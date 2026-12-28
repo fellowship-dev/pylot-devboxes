@@ -13,6 +13,7 @@ sources:
 
 Run a project in a local Linux VM without a cloud account or agent login.
 Start it, push the project, run a command, pull the result, and stop it.
+[Enable Claude Code separately](local-claude.md) if you want an agent in the VM.
 
 ## Before you start
 
