@@ -80,6 +80,8 @@ jobs:
       - name: Walk the public quickstart from the packed client
         run: |
           ulimit -c 0
-          trial_home=$(mktemp -d /tmp/pylot.XXXXXX)
-          sudo -n setpriv --reuid "$(id -u)" --regid kvm --init-groups \
-            env -i PATH="$PATH" HOME="$trial_home" bash scripts/microsandbox-quickstart.sh "$PWD"/dist/pylot-cli-*.tgz
+          sudo -n useradd --create-home --shell /bin/bash --groups docker newcomer
+          sudo -n runuser -u newcomer -- test ! -w /dev/kvm
+          sudo -n usermod -aG kvm newcomer
+          printf 'id; umask 0002; exec bash %q %q\n' "$PWD/scripts/microsandbox-quickstart.sh" "$PWD"/dist/pylot-cli-*.tgz |
+            sudo -n runuser -u newcomer -- env -i PATH="$PATH" HOME=/home/newcomer newgrp kvm
