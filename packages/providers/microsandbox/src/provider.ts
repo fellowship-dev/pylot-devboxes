@@ -109,7 +109,8 @@ export interface LocalDockerfileInput {
  * Local image: the recipe's first stage (its Dockerfile verbatim, or FROM
  * base + steps), then the same distro-agnostic devbox layer as the Lambda
  * provider (kept as a small duplicate; providers do not depend on each
- * other): git/tar/CA certs and a `devbox` user when missing, node copied from
+ * other): Git, tar, CA certs and a `devbox` user when missing, plus Python 3
+ * for the built-in workspace. Agent images get Node copied from
  * a glibc node image, latest harness CLIs, the runtime, recipe.json and, for
  * `source: bake`, the repo sources. No Lambda hooks: the runtime boots from
  * DEVBOX_BOOT_PAYLOAD. There is no build snapshot locally, so bake.script
@@ -132,18 +133,17 @@ export function renderMicrosandboxDockerfile(input: LocalDockerfileInput, baseIm
     ...first,
     "USER root",
     "RUN set -e; \\",
-    ...(!workspace ? [
-      "  need=''; \\",
-      "  command -v git >/dev/null 2>&1 || need=\"$need git\"; \\",
-      "  command -v tar >/dev/null 2>&1 || need=\"$need tar\"; \\",
-      "  [ -e /etc/ssl/certs/ca-certificates.crt ] || [ -e /etc/pki/tls/certs/ca-bundle.crt ] || need=\"$need ca-certificates\"; \\",
-      "  id devbox >/dev/null 2>&1 || command -v useradd >/dev/null 2>&1 || command -v adduser >/dev/null 2>&1 || need=\"$need @useradd\"; \\",
-      "  if [ -n \"$need\" ]; then \\",
-      "    if command -v apt-get >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $(echo $need | sed 's/@useradd/passwd/') && rm -rf /var/lib/apt/lists/*; \\",
-      "    elif PM=\"$(command -v dnf || command -v microdnf || command -v yum)\"; then \"$PM\" install -y $(echo $need | sed 's/@useradd/shadow-utils/') && \"$PM\" clean all; \\",
-      "    else echo \"devbox layer: missing$need\" >&2; exit 1; fi; \\",
-      "  fi; \\",
-    ] : []),
+    "  need=''; \\",
+    "  command -v git >/dev/null 2>&1 || need=\"$need git\"; \\",
+    "  command -v tar >/dev/null 2>&1 || need=\"$need tar\"; \\",
+    ...(workspace ? ["  command -v python3 >/dev/null 2>&1 || need=\"$need python3\"; \\"] : []),
+    "  [ -e /etc/ssl/certs/ca-certificates.crt ] || [ -e /etc/pki/tls/certs/ca-bundle.crt ] || need=\"$need ca-certificates\"; \\",
+    "  id devbox >/dev/null 2>&1 || command -v useradd >/dev/null 2>&1 || command -v adduser >/dev/null 2>&1 || need=\"$need @useradd\"; \\",
+    "  if [ -n \"$need\" ]; then \\",
+    "    if command -v apt-get >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $(echo $need | sed 's/@useradd/passwd/') && rm -rf /var/lib/apt/lists/*; \\",
+    "    elif PM=\"$(command -v dnf || command -v microdnf || command -v yum)\"; then \"$PM\" install -y $(echo $need | sed 's/@useradd/shadow-utils/') && \"$PM\" clean all; \\",
+    "    else echo \"devbox layer: missing$need\" >&2; exit 1; fi; \\",
+    "  fi; \\",
     "  id devbox >/dev/null 2>&1 || useradd --create-home devbox 2>/dev/null || adduser --disabled-password --gecos '' devbox; \\",
     "  mkdir -p /workspace /opt/devbox/bin && chown devbox:devbox /workspace",
     ...(!workspace ? [

@@ -16,8 +16,8 @@ Start it, push the project, run a command, pull the result, and stop it.
 
 ## Before you start
 
-With Node.js 22 or newer, look for `Local workspace: ready` or a line
-explaining what to fix.
+Use Node.js 22 or newer and Git on your host. Look for
+`Local workspace: ready` or a line explaining what to fix.
 
 <!-- quickstart: doctor -->
 ```sh
@@ -32,10 +32,6 @@ there, or run `exit` to return to the previous shell.
 sudo usermod -aG kvm "$(id -un)"
 newgrp kvm
 ```
-
-The quickstart is tested on Ubuntu 24.04 with Docker. Podman, Linux arm64
-and macOS are untested.
-[GitHub's hosted arm64 macOS runners lack nested virtualization](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners).
 
 ## 1. Install the client
 
@@ -96,11 +92,16 @@ Its files stay on disk until you run `down`. The control port listens only
 on 127.0.0.1 and needs a token. Docker or Podman downloads
 `node:22-bookworm-slim` by tag, not by digest.
 
-Commands run as an unprivileged user in `/workspace`. Relative guest paths
+The quickstart is tested on Ubuntu 24.04 with Docker. Podman, Linux arm64
+and macOS are untested.
+[GitHub's hosted arm64 macOS runners lack nested virtualization](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners).
+
+The guest includes Node.js, Git, Python 3, and CA certificates. Commands run
+as an unprivileged user in `/workspace`. Relative guest paths
 start there. Each copy can hold up to 100 MiB of files. From a Git repository,
 `push` leaves ignored files out. Outside Git, it refuses directories containing
-names that may be private, such as `.env`. Install Git on the host before
-pushing a directory. Choose a new destination for each copy.
+names that may be private, such as `.env`. Choose a new destination for each
+copy.
 
 ## 5. Remove the local installation and cached guest images
 
