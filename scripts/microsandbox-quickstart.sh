@@ -102,17 +102,19 @@ async function probe(label, url) {
   try {
     const result = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(5000) });
     console.log(`guest network ${label}: HTTP ${result.status}`);
-    return result.ok;
+    return result.status;
   } catch (error) {
     console.log(`guest network ${label}: no response (${error.cause?.code ?? error.name})`);
-    return false;
+    return undefined;
   }
 }
 Promise.all([
   probe("runner host", `http://${host}:${port}`),
   probe("private address", `http://${privateAddress}:${port}`),
   probe("public internet", "https://registry.npmjs.org/-/ping"),
-]).then(([, , publicReachable]) => { if (!publicReachable) process.exitCode = 1; });
+]).then(([hostStatus, privateStatus, publicStatus]) => {
+  if (hostStatus !== undefined || privateStatus !== undefined || publicStatus !== 200) process.exitCode = 1;
+});
 ' "$WALK_HOST" "$WALK_PRIVATE" "$WALK_PORT"
 
 step exec

@@ -3,7 +3,8 @@ import { accessSync, constants, lstatSync, readFileSync, statSync } from "node:f
 import { delimiter, dirname, join } from "node:path";
 import { loadConfig, nodeConfigEnvironment, selectRegion, type ConfigEnvironment } from "./config.js";
 import { EXIT } from "./exit-codes.js";
-import { providerOptions } from "./providers.js";
+import { DevboxProviderError } from "@pylot-devboxes/core";
+import { checkLocalWorkspaceHost, providerOptions } from "./providers.js";
 
 export const CLOUDFLARE_SETUP_URL = "https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/handbook/cloudflare.md#setup";
 
@@ -81,18 +82,17 @@ export function cloudflareProfile({ home, env }: ConfigEnvironment = nodeConfigE
 
 async function localWorkspaceStatus(): Promise<string> {
   try {
-    const { checkMicrosandboxHost } = await import("@pylot-devboxes/provider-microsandbox");
-    await checkMicrosandboxHost();
+    await checkLocalWorkspaceHost();
     return "ready";
   } catch (error) {
-    return (error as Error).message.split(/\r?\n/, 1)[0]!;
+    return error instanceof DevboxProviderError ? error.message : "Microsandbox host check unavailable.";
   }
 }
 
 export function registerDoctor(program: Command, output: (text: string, status: number) => void,
   environment: () => ConfigEnvironment = nodeConfigEnvironment, checkLocalWorkspace = localWorkspaceStatus): void {
   program.command("doctor")
-    .description("Check local prerequisites without contacting providers or testing credentials")
+    .description("Check local prerequisites without testing cloud credentials")
     .option("--json", "print local checks as JSON")
     .action(async (options: { json?: boolean }) => {
       const local = environment();

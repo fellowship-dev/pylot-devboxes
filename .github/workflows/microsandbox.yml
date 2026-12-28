@@ -101,7 +101,7 @@ jobs:
           sudo -n ip address add "$private_address/32" dev lo
           node -e 'require("node:http").createServer((_, response) => response.end("probe")).listen(0, "0.0.0.0", function () { console.log(this.address().port); })' > "$trial/port" &
           listener=$!
-          trap 'kill "$listener"; sudo -n ip address del "$private_address/32" dev lo' EXIT
+          trap 'kill "$listener" 2>/dev/null || true; sudo -n ip address del "$private_address/32" dev lo' EXIT
           for attempt in 1 2 3 4 5; do
             test -s "$trial/port" && break
             sleep 1
