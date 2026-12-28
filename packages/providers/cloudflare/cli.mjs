@@ -679,6 +679,10 @@ async function main([group, command, ...args]) {
   if (["prompt", "submit", "submit-once", "submit-exec", "turns", "exec", "wait", "cancel"].includes(command)) {
     // These requests are sent once. fetch keeps the reason of a failure in its cause.
     await runTurn(config, provider, boxes[0], command, args.slice(1)).catch(error => {
+      if (command === "wait" && error.status === 404 && error.path?.endsWith("/events")) {
+        throw new Error(error.message + ". The turn may already have run." +
+          " Check recorded turns: pylot-cloudflare devbox turns " + boxes[0].id);
+      }
       throw error.cause?.code ? new Error(error.message + " (" + error.cause.code + "). Devbox ID: " + boxes[0].id) : error;
     });
     return;

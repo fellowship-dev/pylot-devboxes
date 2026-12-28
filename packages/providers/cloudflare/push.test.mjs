@@ -27,7 +27,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { ExecRegistry } from "${dist("runtime/dist/exec.js")}";
 import { createRuntimeServer } from "${dist("runtime/dist/server.js")}";
-const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, holdClose, twice, cut = {}, hang = {}, limits = {}, appear, retake, vanish, installFails, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, between, gone, unread = 0, blind, bodiless } = JSON.parse(process.env.SCRIPT);
+const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, holdClose, twice, cut = {}, hang = {}, limits = {}, appear, retake, vanish, installFails, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, between, gone, unread = 0, blind, bodiless, missingStream } = JSON.parse(process.env.SCRIPT);
 let { drop = 0, refuse = 0 } = JSON.parse(process.env.SCRIPT), running, unreadable = unread;
 // Sends the scripted signal, and a second one if the script has \`again\`.
 function interruptIn(ms) {
@@ -111,6 +111,10 @@ globalThis.fetch = async (url, init) => {
   if (bodiless && pathname.endsWith("/abort")) init = { ...init, body: undefined };
   if (!pathname.startsWith("/__devbox/")) {
     const kind = init.body ? JSON.parse(init.body).argv?.[4] : "events";
+    if (missingStream && pathname.endsWith("/events")) {
+      log("missing stream");
+      return new Response(null, { status: 404 });
+    }
     if (hang[kind]-- > 0) {
       if (interrupt === "silence") setTimeout(interruptOnce, 200);
       return real(silent + pathname, init);
@@ -768,6 +772,17 @@ test("push waits for a booting box and fails at once on a stopped one", () => {
   assert.deepEqual(waited.calls, ["status", "status", "status", "open", "part", "close"]);
   const stopped = refused(push(source, "copy", { states: [{ state: "terminated", endReason: "operator_stop" }] }), /is terminated \(operator_stop\)/);
   assert.deepEqual(stopped.calls, ["status", "status"]);
+});
+
+test("wait points to the box's turns when the event stream returns 404", () => {
+  const turn = "23345678-1234-4321-8123-123456789abc";
+  for (const missingStream of [false, true]) {
+    const { stderr, calls } = refused(run(["wait", id, turn], { missingStream }), /HTTP 404/);
+    assert.ok(stderr.includes("The turn may already have run. Check recorded turns: pylot-cloudflare devbox turns " + id),
+      stderr);
+    assert.deepEqual(calls, missingStream ? ["status", "status", "missing stream"] : ["status", "status"]);
+    assert.equal(stderr.includes("turn not found"), !missingStream, stderr);
+  }
 });
 
 test("turns prints the start of a long command", () => {
