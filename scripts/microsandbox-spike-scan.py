@@ -35,12 +35,16 @@ def inspect_archive(path, marker):
     return False
 
 
+def scan_error(error):
+    raise error
+
+
 def inspect(paths, marker):
     for name in paths:
         path = Path(name)
         if not path.exists():
             raise SystemExit(f"Missing scan input: {path}")
-        for current, _, files in os.walk(path, followlinks=False):
+        for current, _, files in os.walk(path, followlinks=False, onerror=scan_error):
             for filename in files:
                 entry = Path(current) / filename
                 if not stat.S_ISREG(entry.lstat().st_mode):

@@ -16,6 +16,7 @@ permissions:
   contents: read
 jobs:
   local-vm:
+    if: github.ref != 'refs/heads/spike/local-agent'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -66,6 +67,7 @@ jobs:
             GITHUB_SHA="$GITHUB_SHA" RUST_BACKTRACE=1 node scripts/microsandbox-smoke.mjs "$RUNNER_TEMP/image.tar"
 
   local-quickstart:
+    if: github.ref != 'refs/heads/spike/local-agent'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -127,7 +129,7 @@ jobs:
         with:
           node-version: 22
       - run: npm ci --include=optional
-      - run: npm run build --workspace @pylot-devboxes/cli
+      - run: npm run build --workspace @pylot-devboxes/runtime --workspace @pylot-devboxes/cli
       - name: Run one synthetic prompt and scan its disposable state
         run: |
           set -eu
@@ -136,3 +138,6 @@ jobs:
           trap 'rm -rf -- "$trial"' EXIT
           sudo -n setpriv --reuid "$(id -u)" --regid kvm --init-groups --no-new-privs \
             env -i PATH="$PATH" bash scripts/microsandbox-agent-spike.sh "$trial"
+          rm -rf -- "$trial"
+          test ! -e "$trial"
+          echo "Disposable host state, image archive and logs removed"

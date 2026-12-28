@@ -60,9 +60,11 @@ pylot devbox ls --json > "$trial/evidence/list.json"
 # These SDK reads inspect artifacts of the CLI-started VM. They do not mutate it.
 node --input-type=module - "$box" "$trial/evidence" <<'JS'
 import { Sandbox } from "microsandbox";
+import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 const [, , id, out] = process.argv;
 const vm = await Sandbox.get("pylot-devbox-" + id);
+assert.ok(vm.configJson.includes("DEVBOX_BOOT_PAYLOAD"), "SDK did not expose the launch payload");
 await writeFile(out + "/sdk-config.json", vm.configJson, { mode: 0o600 });
 await writeFile(out + "/guest-logs.json", JSON.stringify(await vm.logs({
   sources: ["system", "stdout", "stderr"],
@@ -86,7 +88,7 @@ rm -- "$trial/archive-control/layer.gz"
 printf '%s' "$secret" | python3 scripts/microsandbox-spike-scan.py present "$trial/archive-control"
 rm -- "$trial/archive-control/image.tar"
 
-pylot devbox down "$box"
+pylot devbox down "$box" 2>&1 | tee "$trial/evidence/down.log"
 box=
 test "$(pylot devbox ls --all --json)" = '[]'
 node --input-type=module <<'JS'
