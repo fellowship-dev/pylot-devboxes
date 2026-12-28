@@ -352,6 +352,7 @@ export const TAGS = {
   harness: "pylot-devboxes:harness",
   harnessAccess: "pylot-devboxes:harness-access",
   localWorkspace: "pylot-devboxes:local-workspace",
+  localClaude: "pylot-devboxes:local-claude",
   model: "pylot-devboxes:model",
   restoreFrom: "pylot-devboxes:restore-from",
   managed: "pylot-devboxes:managed",
