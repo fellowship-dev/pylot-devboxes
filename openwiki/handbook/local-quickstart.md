@@ -19,6 +19,7 @@ Start it, push the project, run a command, pull the result, and stop it.
 The quickstart is tested on Ubuntu 24.04 with Docker. Podman, Linux arm64
 and macOS are untested.
 [GitHub's hosted arm64 macOS runners lack nested virtualization](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners).
+The first start in step 2 downloads a Node.js base image and Debian packages.
 
 Use Node.js 22 or newer and Git on your host. Look for
 `Local workspace: ready` or a line explaining what to fix.
@@ -135,7 +136,8 @@ copy.
 ## 5. Remove the local installation and cached guest images
 
 Stop every workspace listed in step 4 first. This removes the installation,
-the scoped npm and npx caches, the guest images, and the sample project. The second directory
+the scoped npm and npx caches, the guest images, the sample project, and
+`change.patch`. Copy the patch elsewhere first if you want to keep it. The second directory
 contains local devbox history and cached images, including any from previous
 local workspaces. If `~/.microsandbox/msb.db` already existed, images are
 stored in `~/.microsandbox` and remain there.
@@ -145,9 +147,10 @@ stored in `~/.microsandbox` and remain there.
 rm -rf "$HOME/.pylot-local" "$HOME/.pylot-devboxes"
 ```
 
-To prune unused builder cache with Docker, run `docker builder prune`.
-For dangling Podman images, run `podman image prune`. Both can affect images
-or cache from other projects.
+Pylot removes its intermediate image after the build. The base image and
+build layers stay in Docker's or Podman's own cache, beside those of your
+other projects. This guide leaves them there, because a general prune would
+also remove cache that other projects use.
 
 If you added yourself to the `kvm` group for this guide and no longer need
 it, run `sudo gpasswd -d "$(id -un)" kvm`, exit the `newgrp` shell, and sign
