@@ -20,13 +20,13 @@ Client guides: [Codex](mcp-codex.md) · [Claude Code](mcp-claude-code.md).
 
 ```sh
 prefix="$HOME/.local/share/pylot-mcp"
-npm install -g --prefix "$prefix" pylot-cli@2.24.0
+npm install -g --prefix "$prefix" pylot-cli@2.25.0
 export PATH="$prefix/bin:$PATH"
 pylot mcp install codex --dry-run        # shows what would change; writes nothing
 pylot mcp install codex                  # or: claude-code
 ```
 
-For the GitHub release, [download with curl and verify the checksum](../handbook/agent-install.md#verify-the-download-before-installing), then install the local file in place of `pylot-cli@2.24.0`.
+For the GitHub release, [download with curl and verify the checksum](../handbook/agent-install.md#verify-the-download-before-installing), then install the local file in place of `pylot-cli@2.25.0`.
 
 Then **restart the client** and check:
 

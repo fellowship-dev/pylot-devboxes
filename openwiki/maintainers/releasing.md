@@ -44,6 +44,11 @@ and the digest recorded during acceptance. Tag that head. After publishing,
 compare the GitHub and npm downloads against the same digest before
 publishing a security advisory.
 
+For 2.25.0, upgrade the client. The experimental local workspace supports
+`push` and `pull` on your own computer. Follow the
+[local quickstart](../handbook/local-quickstart.md). Existing Cloudflare
+operators can keep the 2.22.0 Worker and guest runtime.
+
 For 2.24.0, upgrade the client. The experimental local workspace runs on
 your own computer without a cloud account. It needs Linux with KVM or an
 Apple-silicon Mac. The [local quickstart](../handbook/local-quickstart.md)

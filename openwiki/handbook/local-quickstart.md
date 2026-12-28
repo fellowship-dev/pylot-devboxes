@@ -21,7 +21,7 @@ Use Node.js 22 or newer and Git on your host. Look for
 
 <!-- quickstart: doctor -->
 ```sh
-npx --yes pylot-cli@2.24.0 doctor
+npx --yes pylot-cli@2.25.0 doctor
 ```
 
 If `/dev/kvm` belongs to the `kvm` group, add your user to that group.
@@ -39,7 +39,7 @@ The `push` and `pull` commands in step 3 require Pylot 2.25.0.
 
 <!-- quickstart: install -->
 ```sh
-npm install --prefix "$HOME/.pylot-local" --cache "$HOME/.pylot-local/npm-cache" --include=optional pylot-cli@2.24.0
+npm install --prefix "$HOME/.pylot-local" --cache "$HOME/.pylot-local/npm-cache" --include=optional pylot-cli@2.25.0
 pylot="$HOME/.pylot-local/node_modules/.bin/pylot"
 ```
 
