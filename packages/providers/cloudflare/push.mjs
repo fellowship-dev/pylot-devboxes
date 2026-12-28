@@ -444,10 +444,10 @@ export async function push(connect, { data, parts, kind, replace }, { dest, comm
   } catch (error) {
     // An unconfirmed close can still own its work or leave a late failure record.
     const unconfirmedClose = closing && !error.answered;
-    const closePaths = unconfirmedClose ? [staging + "-work", staging + "-failed"] : [];
+    const closePaths = closing ? [staging + "-work", staging + "-failed"] : [];
     const remaining = staging
       ? await step(AbortSignal.timeout(20_000), "drop", staging, staging + "-failed", ...(error.answered ? [staging + "-work"] : []))
-        .then(() => closePaths, () => [staging, ...closePaths])
+        .then(() => unconfirmedClose ? closePaths : [], () => [staging, ...closePaths])
       : [];
     const left = remaining.length
       ? " Temporary files may remain in " + remaining.join(" or ") + " until the devbox stops."
