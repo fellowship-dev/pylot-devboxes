@@ -1,5 +1,4 @@
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { prepareStorage } from "./storage.js";
 
 /**
  * The slice of microsandbox the local provider needs, behind an interface so
@@ -69,7 +68,7 @@ function labelsOf(configJson: string | undefined): Record<string, string> | unde
 }
 
 /** Real adapter over the `microsandbox` npm SDK (v0.7.x). Not exercised by the unit suite. */
-export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () => import("microsandbox")): LocalSandboxClient {
+export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () => import("microsandbox"), defaultHome?: string): LocalSandboxClient {
   const summary = (h: { name: string; id: string; status: string; createdAt: Date | null; configJson: string }): LocalSandboxSummary => {
     const s: LocalSandboxSummary = { name: h.name, id: h.id, status: h.status, createdAt: h.createdAt };
     const labels = labelsOf(h.configJson);
@@ -77,7 +76,9 @@ export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () 
     return s;
   };
 
+  let storage: Promise<void> | undefined;
   async function sdk(): Promise<Microsandbox> {
+    await (storage ??= prepareStorage(defaultHome));
     try {
       return await load();
     } catch (cause) {
@@ -177,11 +178,4 @@ export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () 
       await (await m.Sandbox.get(name)).destroy({ force: true });
     },
   };
-}
-
-export function microsandboxErrorMessage(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  if (!/catalog ancestor .*permits path substitution/i.test(message)) return message;
-  const root = process.env.MSB_HOME || join(homedir(), ".microsandbox");
-  return `${message}. Microsandbox storage is under ${root}. Set MSB_HOME to an absolute directory under a trusted, user-owned path.`;
 }

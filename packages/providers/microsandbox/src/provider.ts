@@ -25,8 +25,9 @@ import {
   readZip,
   repoPath,
 } from "@pylot-devboxes/core";
-import { createMicrosandboxClient, microsandboxErrorMessage, type LocalSandboxClient, type LocalSandboxSummary } from "./client.js";
+import { createMicrosandboxClient, type LocalSandboxClient, type LocalSandboxSummary } from "./client.js";
 
+import { microsandboxErrorMessage } from "./storage.js";
 import { checkVirtualization, findBuilder } from "./host.js";
 
 export interface ExecResult {
@@ -268,7 +269,8 @@ function tail(s: string, n = 2000): string {
 }
 
 export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {}): DevboxProvider {
-  const client = opts.client ?? createMicrosandboxClient();
+  const stateDir = opts.stateDir ?? join(homedir(), ".pylot-devboxes");
+  const client = opts.client ?? createMicrosandboxClient(undefined, join(stateDir, "m"));
   const exec = opts.exec ?? defaultExec();
   let buildHost: Promise<string> | undefined;
   const builderFor = () => buildHost ??= (async () => {
@@ -277,7 +279,6 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
     await client.checkInstalled?.();
     return builder;
   })();
-  const stateDir = opts.stateDir ?? join(homedir(), ".pylot-devboxes");
   const buildsFile = join(stateDir, "builds.json");
   const devboxesFile = join(stateDir, "devboxes.json");
   const bind = opts.bindAddress ?? "127.0.0.1";

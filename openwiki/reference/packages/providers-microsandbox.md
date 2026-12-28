@@ -25,7 +25,7 @@ Options: `client` (any `LocalSandboxClient`; default is the microsandbox adapter
 
 - **Apple silicon (native arm64 Node) or Linux with KVM.** microsandbox's native addon throws on import elsewhere (e.g. `unsupported platform darwin-x64` under Rosetta). The adapter imports it lazily, so this package still loads; inject another `LocalSandboxClient` to use a different VMM.
 - A working Docker or Podman installation. The provider probes Docker first and falls back to Podman. On Linux the current user needs read/write access to `/dev/kvm`.
-- Install the client with npm `--include=optional` to include the native SDK. `MSB_HOME` selects Microsandbox storage. `PYLOT_DEVBOXES_LOCAL_STATE_DIR` selects the CLI provider’s metadata directory (default `~/.pylot-devboxes`).
+- Install the client with npm `--include=optional` to include the native SDK. `MSB_HOME` overrides Microsandbox storage. Pylot defaults to the `m` subdirectory of its local state directory and keeps existing default Microsandbox catalogs on upgrade. `PYLOT_DEVBOXES_LOCAL_STATE_DIR` selects the CLI provider’s metadata directory (default `~/.pylot-devboxes`).
 
 ## Linux guest smoke
 

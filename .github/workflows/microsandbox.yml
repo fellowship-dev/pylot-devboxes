@@ -81,7 +81,11 @@ jobs:
         run: |
           ulimit -c 0
           sudo -n useradd --create-home --shell /bin/bash --groups docker newcomer
-          sudo -n runuser -u newcomer -- test ! -w /dev/kvm
+          artifact=$(printf '%s' "$PWD"/dist/pylot-cli-*.tgz)
+          sudo -n runuser -u newcomer -- env -i PATH="$PATH" HOME=/home/newcomer \
+            bash -c 'umask 0002; exec bash "$@"' bash scripts/microsandbox-quickstart.sh before-kvm "$artifact"
           sudo -n usermod -aG kvm newcomer
-          printf 'id; umask 0002; exec bash %q %q\n' "$PWD/scripts/microsandbox-quickstart.sh" "$PWD"/dist/pylot-cli-*.tgz |
-            sudo -n runuser -u newcomer -- env -i PATH="$PATH" HOME=/home/newcomer newgrp kvm
+          # Start newgrp with the original group set, as in the existing login shell.
+          printf 'id; umask 0002; exec bash %q after-kvm %q\n' "$PWD/scripts/microsandbox-quickstart.sh" "$artifact" |
+            sudo -n setpriv --reuid newcomer --regid newcomer --groups docker \
+              env -i PATH="$PATH" HOME=/home/newcomer newgrp kvm
