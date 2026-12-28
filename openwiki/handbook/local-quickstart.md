@@ -16,6 +16,10 @@ Start it, push the project, run a command, pull the result, and stop it.
 
 ## Before you start
 
+The quickstart is tested on Ubuntu 24.04 with Docker. Podman, Linux arm64
+and macOS are untested.
+[GitHub's hosted arm64 macOS runners lack nested virtualization](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners).
+
 Use Node.js 22 or newer and Git on your host. Look for
 `Local workspace: ready` or a line explaining what to fix.
 
@@ -45,8 +49,9 @@ pylot="$HOME/.pylot-local/node_modules/.bin/pylot"
 
 ## 2. Start the workspace
 
-The first start builds and caches an image based on `node:22-bookworm-slim`.
-The command saves the devbox ID in `box` and returns once the VM is ready.
+The first start downloads the `node:22-bookworm-slim` base image and Debian
+packages, then caches the built image. The command saves the devbox ID in
+`box` and returns once the VM is ready.
 
 <!-- quickstart: start -->
 ```sh
@@ -91,10 +96,6 @@ and a private address were refused.
 Its files stay on disk until you run `down`. The control port listens only
 on 127.0.0.1 and needs a token. Docker or Podman downloads
 `node:22-bookworm-slim` by tag, not by digest.
-
-The quickstart is tested on Ubuntu 24.04 with Docker. Podman, Linux arm64
-and macOS are untested.
-[GitHub's hosted arm64 macOS runners lack nested virtualization](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners).
 
 The guest includes Node.js, Git, Python 3, and CA certificates. Commands run
 as an unprivileged user in `/workspace`. Relative guest paths
