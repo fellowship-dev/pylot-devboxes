@@ -51,7 +51,9 @@ test -n "$turn"
 printf 'Prompt queued turn %s\n' "$turn"
 pylot devbox wait "$box" "$turn" --timeout 30 | tee "$trial/evidence/wait.log"
 grep -F 'fake harness accepted synthetic credential as guest user' "$trial/evidence/wait.log"
-grep -F 'synthetic local turn complete' "$trial/evidence/wait.log"
+grep -F '› done' "$trial/evidence/wait.log"
+pylot devbox turn "$box" "$turn" --json > "$trial/evidence/turn.json"
+jq -re 'select(.status == "done" and .result == "synthetic local turn complete") | .result' "$trial/evidence/turn.json"
 pylot devbox status "$box" > "$trial/evidence/status.txt"
 pylot devbox ls --json > "$trial/evidence/list.json"
 
@@ -77,6 +79,12 @@ scan absent
 printf '%s' "$secret" > "$trial/evidence/planted-control"
 scan present
 rm -- "$trial/evidence/planted-control"
+mkdir "$trial/archive-control"
+printf '%s' "$secret" | gzip > "$trial/archive-control/layer.gz"
+tar -cf "$trial/archive-control/image.tar" -C "$trial/archive-control" layer.gz
+rm -- "$trial/archive-control/layer.gz"
+printf '%s' "$secret" | python3 scripts/microsandbox-spike-scan.py present "$trial/archive-control"
+rm -- "$trial/archive-control/image.tar"
 
 pylot devbox down "$box"
 box=

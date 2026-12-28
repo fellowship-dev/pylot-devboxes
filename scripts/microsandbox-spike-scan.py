@@ -46,9 +46,11 @@ def inspect(paths, marker):
                 if not stat.S_ISREG(entry.lstat().st_mode):
                     continue
                 if entry.name == "image.tar" and inspect_archive(entry, marker):
+                    print(f"Synthetic marker matched an image layer in {entry.name}")
                     return True
                 with entry.open("rb") as stream:
                     if contains(stream, marker):
+                        print(f"Synthetic marker matched {entry.name}")
                         return True
     return False
 
