@@ -96,11 +96,12 @@ test("only the draft job can write contents, and each job expects its own releas
 const guide = readFileSync(new URL("../openwiki/maintainers/releasing.md", import.meta.url), "utf8");
 const step5 = guide.match(/^5\. Push the approved source[^]*?^   ```bash\n([^]*?)^   ```/m)?.[1];
 
-for (const [description, pushStatus, remoteFix, shouldPublish] of [
-  ["publishes when the remote tag resolves to the fix", 0, "fix-sha", true],
-  ["blocks publication after a failed push", 1, "fix-sha", false],
-  ["blocks publication without a remote tag", 0, "", false],
-  ["blocks publication when the remote tag resolves to another commit", 0, "wrong-sha", false],
+for (const [description, tagStatus, pushStatus, remoteFix, shouldPublish] of [
+  ["publishes when the remote tag resolves to the fix", 0, 0, "fix-sha", true],
+  ["blocks publication after a failed push", 0, 1, "fix-sha", false],
+  ["blocks publication without a remote tag", 0, 0, "", false],
+  ["blocks publication when the remote tag resolves to another commit", 0, 0, "wrong-sha", false],
+  ["reports what this run did when the tag already exists", 1, 0, "fix-sha", false],
 ]) {
   test(`release guide ${description}`, () => {
     assert.ok(step5, "missing step 5 release commands");
@@ -108,7 +109,7 @@ for (const [description, pushStatus, remoteFix, shouldPublish] of [
     const stubs = String.raw`
       git() {
         case "$1" in
-          tag) return 0 ;;
+          tag) return "$TAG_STATUS" ;;
           push) return "$PUSH_STATUS" ;;
           ls-remote)
             test "$#" -eq 4 && test "$2" = --exit-code &&
@@ -125,6 +126,7 @@ for (const [description, pushStatus, remoteFix, shouldPublish] of [
       encoding: "utf8",
       env: {
         PATH: "",
+        TAG_STATUS: String(tagStatus),
         PUSH_STATUS: String(pushStatus),
         REMOTE_FIX: remoteFix,
         tag: "v1.2.3",
@@ -137,6 +139,6 @@ for (const [description, pushStatus, remoteFix, shouldPublish] of [
     assert.equal(result.stdout, shouldPublish ? "release published\n" : "", result.stderr);
     assert.equal(result.status === 0, shouldPublish, result.stderr);
     assert.equal(result.stderr, shouldPublish ? "" :
-      "Draft was not published. Check the push and verify the remote tag exists at the fix commit.\n");
+      "This run did not publish the draft. Check the push and verify the remote tag exists at the fix commit.\n");
   });
 }
