@@ -1166,7 +1166,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
       .argument("<dest>")
       .option("--replace", direction === "push" ? "replace an existing destination of the same type" : "replace an existing file")
       .action(action(async (prefix: string, source: string, dest: string, opts: { replace?: boolean }) => {
-        if (getProvider().name !== "microsandbox") throw new UsageError(`${direction} requires a local workspace`);
+        if ((await getProvider()).name !== "microsandbox") throw new UsageError(`${direction} requires a local workspace`);
         const { id, info } = await resolveDevbox(prefix);
         if (info?.tags[TAGS.localWorkspace] !== "true") throw new UsageError(`${direction} requires a local workspace`);
         const receipt = await localTransfer(direction, { source, dest, replace: Boolean(opts.replace) }, async () => {
