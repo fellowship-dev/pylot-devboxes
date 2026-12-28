@@ -1,6 +1,7 @@
 """Search only the spike's disposable metadata, logs and archived image."""
 import gzip
 import os
+import re
 import stat
 import sys
 import tarfile
@@ -60,8 +61,8 @@ def inspect(paths, marker):
 
 
 marker = sys.stdin.buffer.read()
-if not marker.startswith(b"pylot-spike-") or len(marker) != 44:
-    raise SystemExit("Expected the 44-byte synthetic marker on stdin")
+if not re.fullmatch(rb"sk-ant-oat01-pylot-invalid-[a-f0-9]{32}", marker):
+    raise SystemExit("Expected a synthetic local-agent marker on stdin")
 found = inspect(sys.argv[2:], marker)
 if found != (sys.argv[1] == "present"):
     raise SystemExit("Synthetic marker search gave the wrong result")

@@ -118,6 +118,10 @@ jobs:
   local-agent:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        harness: [real, fake]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -127,6 +131,19 @@ jobs:
           node-version: 22
       - run: npm ci --include=optional
       - run: npm run build --workspace @pylot-devboxes/runtime --workspace @pylot-devboxes/cli
+      - name: Point the test runtime at the fake Claude CLI
+        if: matrix.harness == 'fake'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("packages/runtime/dist/main.js")
+          text = p.read_text()
+          old = 'createHarness(id, u, { codexProxyBackend:'
+          assert text.count(old) == 1
+          p.write_text('import { createNodeSpawner } from "@pylot-devboxes/harness-kit";\n' + text.replace(
+              old, 'createHarness(id, u, { spawnerFactory: (identity) => { const spawn = createNodeSpawner(identity); return (_bin, args, options) => spawn("node", ["/workspace/fake-claude.cjs", ...args], options); }, codexProxyBackend:'
+          ))
+          PY
       - name: Verify the local Claude route
         run: |
           set -eu
@@ -134,4 +151,4 @@ jobs:
           trial=$(mktemp -d /tmp/local-agent.XXXXXX)
           trap 'rm -rf -- "$trial"' EXIT
           sudo -n setpriv --reuid "$(id -u)" --regid kvm --init-groups --no-new-privs \
-            env -i PATH="$PATH" bash scripts/microsandbox-local-agent.sh "$trial"
+            env -i PATH="$PATH" bash scripts/microsandbox-local-agent.sh "$trial" "${{ matrix.harness }}"
