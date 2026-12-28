@@ -76,9 +76,13 @@ host command-line limit.
 <!-- quickstart: copy -->
 ```sh
 printf '%s\n' 'Hello from the host' > "$HOME/.pylot-local/message.txt"
-"$pylot" devbox exec "$box" -- sh -c 'printf "%s" "$1" | base64 -d > message.txt' sh "$(base64 < "$HOME/.pylot-local/message.txt")"
-"$pylot" devbox exec "$box" -- cat message.txt
+"$pylot" devbox push "$box" "$HOME/.pylot-local/message.txt" message.txt
+"$pylot" devbox exec "$box" -- cat /workspace/message.txt
+"$pylot" devbox pull "$box" /workspace/message.txt "$HOME/.pylot-local/returned.txt"
 ```
+
+Relative guest paths start at `/workspace`. Both commands also copy
+directories. Choose a new destination for each copy.
 
 ## 4. Stop the workspace
 
