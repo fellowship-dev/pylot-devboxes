@@ -634,9 +634,10 @@ reach the runtime (`exec`, `prompt`, `submit`, `submit-exec`, `turns`, `wait`,
 and the box: "fetch failed (ECONNRESET). Devbox ID: ...". `turns` and `wait`
 only read, so repeat them. Before repeating another, check the box. A 4xx error
 is final at once except for the capacity conflict described below.
-If `wait` receives HTTP 404 from the event stream, the turn may already
-have run. Use the printed `turns` command to check recorded turns before
-submitting again.
+If `wait` receives HTTP 404 for a turn, the turn may have run, even if
+`turns` does not list it. A stopped box lists only turns that had ended, and
+a running box keeps the last 50 commands. Check the turn's effects before
+submitting it again.
 
 **While a box boots.** Since 2.12.0, `exec` and the other commands that
 need a ready box wait for one that is booting: 180 seconds by default, never

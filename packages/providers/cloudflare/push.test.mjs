@@ -100,7 +100,7 @@ async function listen(server) {
   return "http://127.0.0.1:" + server.address().port;
 }
 const local = await listen(createRuntimeServer({ runtime, apiToken: "fixture" })), real = globalThis.fetch;
-const { missingStream } = JSON.parse(process.env.SCRIPT);
+const { missingStream, missingRecord } = JSON.parse(process.env.SCRIPT);
 // Accepts every request and answers none. \`limits\` shortens a limit of the client.
 const silent = await listen(createServer(() => {}));
 const later = globalThis.setTimeout, limit = AbortSignal.timeout;
@@ -116,6 +116,7 @@ globalThis.fetch = async (url, init) => {
       log("missing stream");
       return new Response(null, { status: 404 });
     }
+    if (missingRecord && pathname.startsWith("/v1/turns/") && !pathname.endsWith("/events")) return Response.json({ error: "turn not found" }, { status: 404 });
     if (hang[kind]-- > 0) {
       if (interrupt === "silence") setTimeout(interruptOnce, 200);
       return real(silent + pathname, init);
@@ -777,10 +778,15 @@ test("push waits for a booting box and fails at once on a stopped one", () => {
 
 test("wait points to the box's turns when the event stream returns 404", () => {
   const turn = "23345678-1234-4321-8123-123456789abc";
+  const advice = ". The turn may have run even if it is not listed: a stopped box lists only turns that had ended, and a running box drops old ones." +
+    " Check the box: pylot-cloudflare devbox status " + id + ". Check recorded turns: pylot-cloudflare devbox turns " + id + "\n";
+  // The stream ended and the record was dropped before the client read it.
+  const dropped = run(["wait", id, turn], { seed: ["true"], seeded: turn, missingRecord: true });
+  assert.equal(dropped.status, 1, dropped.stderr);
+  assert.ok(dropped.stderr.endsWith("/v1/turns/" + turn + ': HTTP 404: {"error":"turn not found"}' + advice), dropped.stderr);
   for (const missingStream of [false, true]) {
     const { stderr, calls } = refused(run(["wait", id, turn], { missingStream }), /HTTP 404/);
-    assert.ok(stderr.includes("The turn may already have run. Check recorded turns: pylot-cloudflare devbox turns " + id),
-      stderr);
+    assert.ok(stderr.endsWith(advice), stderr);
     assert.deepEqual(calls, missingStream ? ["status", "status", "missing stream"] : ["status", "status"]);
     assert.equal(stderr.includes("turn not found"), !missingStream, stderr);
   }
