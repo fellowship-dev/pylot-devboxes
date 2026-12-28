@@ -56,8 +56,9 @@ pylot devbox --provider cloudflare recipes                    # JSON: name -> ki
 pylot devbox --provider cloudflare recipes --names            # one line each: name, profile, lease in minutes, browser (a client at 2.15.0 or newer)
 id=$(pylot devbox --provider cloudflare up web --wait)        # `web` stands for a name from `recipes`. stdout: the id only. stderr: "Starting <id>" first
 pylot devbox --provider cloudflare status "$id" --json        # state, expiresAt, remainingSeconds
-pylot devbox --provider cloudflare push "$id" . /workspace/mine   # copy local files in, uncommitted work included; DEST must not exist
+pylot devbox --provider cloudflare push "$id" . /workspace/mine   # copy local files in, uncommitted work included; DEST must not exist; prints the path to use in `exec` and `pull`
 pylot devbox --provider cloudflare exec "$id" -- git log -1   # a command, no model; waits; fixed limit 60 s
+pylot devbox --provider cloudflare pull "$id" /workspace/mine/report ./report   # copy a file or directory out, binary included; never base64 through `exec`
 pylot devbox --provider cloudflare prompt "$id" '<self-contained task>'   # a model turn; always waits and streams the answer
 request=$(node -p 'crypto.randomUUID()')                      # one lowercase UUID v4 per task, generated once
 turn=$(pylot devbox --provider cloudflare submit-once "$id" "$request" '<self-contained task>')   # returns at once with the turn id
@@ -146,9 +147,10 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   and `down` commands. Go on in that box instead of starting another, then
   `down` it yourself. In every other case the box is stopped.
 - **Your local files in the box: `push ID SOURCE DEST`** (a client at
-  2.12.0 or newer). Save generated input to a local file, then push it. Use the
-  absolute guest path printed after `Sent … to` in your next `exec` or `pull`.
-  Use that path even if your command changes directories. From a git
+  2.12.0 or newer). Do not pack and encode files into `exec` arguments yourself:
+  save generated input to a local file, then push it. In your next `exec` or
+  `pull`, use the absolute guest path printed after `Sent … to` (with `--ref`,
+  the part before ` from commit`). It works from any directory. From a git
   repository, push sends tracked and non-ignored untracked files.
   Outside git, 2.20.0 checks the directory itself and its contents for
   private names, including `.kube` and `.envrc`, for both `push` and `run`.
@@ -167,7 +169,8 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   2.15.0 or newer): a report, a build, a screenshot, one file or a directory,
   checked by SHA-256. Ignored files come too, `.git` does not. DEST must not
   exist; `--replace` updates one file. For binary output from a command, write
-  it to a file inside the box and pull that file. `exec` output carries UTF-8
+  it to a file inside the box and pull that file. Do not redirect
+  `exec ID -- cat FILE` or print a file as base64. `exec` output carries UTF-8
   text only and damages binary data.
 - **The repository with its history**, for a review or a diff against main.
   Commit first: a bundle holds commits only. In a shallow clone, run
