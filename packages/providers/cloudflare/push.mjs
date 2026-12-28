@@ -187,7 +187,7 @@ export function pack({ source, ref, commit, replace }) {
     throw new Error("SOURCE is " + (data.length / MiB).toFixed(1) + " MiB compressed. The limit of one push is " + MAX_PACKED / MiB + " MiB" + sizeAdvice);
   }
   const parts = Math.ceil(data.length / PART_BYTES);
-  return { data, files, kind, replace: replace && (kind === "file" ? sha256(contents[0]) : kind),
+  return { data, files, kind, replace: replace ? (kind === "file" ? sha256(contents[0]) : kind) : undefined,
     bytes: contents.reduce((sum, { length }) => sum + length, 0), parts, from: packed.commit,
     // An allowance, not a measurement: a push that starts later than this is
     // likely to be cut off by the end of the lease.
