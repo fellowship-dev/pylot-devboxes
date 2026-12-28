@@ -521,7 +521,10 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
   need one and for getting the changes back out: the
   [pylot-cli skill](../../skills/pylot-cli/SKILL.md) has the command.
 - **DEST** is the path the copy gets. A relative path starts at the recipe's
-  checkout, `/workspace/<repository>`. An existing path requires `--replace`.
+  checkout, `/workspace/<repository>`. Use the absolute guest path printed
+  after `Sent … to` when opening that copy with `exec` or fetching it with
+  `pull`, even if your command changes directories. An existing path
+  requires `--replace`.
 - **`push ID SOURCE DEST --replace`** updates a regular file. With a client at
   2.23.0 or newer, it also replaces a directory with the complete new tree.
   SOURCE and DEST must be the same type

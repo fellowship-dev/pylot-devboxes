@@ -146,8 +146,10 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
   and `down` commands. Go on in that box instead of starting another, then
   `down` it yourself. In every other case the box is stopped.
 - **Your local files in the box: `push ID SOURCE DEST`** (a client at
-  2.12.0 or newer). Do not pack and encode files into `exec` arguments yourself. From a
-  git repository it sends tracked and non-ignored untracked files.
+  2.12.0 or newer). Save generated input to a local file, then push it. Use the
+  absolute guest path printed after `Sent … to` in your next `exec` or `pull`.
+  Use that path even if your command changes directories. From a git
+  repository, push sends tracked and non-ignored untracked files.
   Outside git, 2.20.0 checks the directory itself and its contents for
   private names, including `.kube` and `.envrc`, for both `push` and `run`.
   A file explicitly named for `push` bypasses that check.
@@ -164,8 +166,9 @@ pylot devbox --provider cloudflare status "$id" --json        # proof: "state": 
 - **Files from the box: `pull ID SOURCE DEST [--replace]`** (a client at
   2.15.0 or newer): a report, a build, a screenshot, one file or a directory,
   checked by SHA-256. Ignored files come too, `.git` does not. DEST must not
-  exist; `--replace` updates one file. Do not redirect `exec ID -- cat FILE`
-  for a binary file: `exec` carries UTF-8 text only and damages it.
+  exist; `--replace` updates one file. For binary output from a command, write
+  it to a file inside the box and pull that file. `exec` output carries UTF-8
+  text only and damages binary data.
 - **The repository with its history**, for a review or a diff against main.
   Commit first: a bundle holds commits only. In a shallow clone, run
   `git fetch --unshallow` first. Change `main` if the default branch has another name.
