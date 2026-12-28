@@ -381,7 +381,8 @@ async function start(connect, signal, argv) {
   const timer = setTimeout(() => own.abort(new DOMException("No answer", "TimeoutError")), ANSWER_MS);
   signal.addEventListener("abort", stop, { once: true });
   try {
-    return (await connect((url, init) => fetch(url, { ...init, signal: own.signal })).exec({ argv })).turnId;
+    const client = await connect((url, init) => fetch(url, { ...init, signal: own.signal }));
+    return (await client.exec({ argv })).turnId;
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", stop);
@@ -399,7 +400,8 @@ export async function runStep(connect, signal, guest, ...args) {
   let exitCode;
   // Event 0 repeats the arguments. Asking for what follows it saves reading
   // every part back.
-  for await (const { kind, event, end } of connect().events(turnId, { signal, lastEventId: 0 })) {
+  const client = await connect();
+  for await (const { kind, event, end } of client.events(turnId, { signal, lastEventId: 0 })) {
     if (event?.type === "tool_result") output[event.name] += event.output;
     if (event?.type === "done") ({ exitCode } = event);
     if (kind !== "end") continue;
@@ -424,16 +426,16 @@ export async function inParallel(count, stop, work) {
 }
 
 // Returns the absolute DEST and any saved directory. Each step may be retried.
-// `connect` makes a runtime client, around another fetch if it is given one.
+// `connect` makes a runtime client (or a promise of one), around another fetch if given.
 // `replace` is "directory" for a tree, or the SHA-256 of a replacement file.
 // `lease` is in seconds, as the Worker counts them: this clock can be wrong.
-export async function push(connect, { data, parts, kind, replace }, { dest, commit, lease }) {
+export async function push(connect, { data, parts, kind, replace }, { dest, commit, lease, peer }) {
   const stop = new AbortController();
   const end = setTimeout(() => stop.abort(new Error("The lease ended")), lease * 1000);
   // A second signal ends the client at once, as usual.
   const interrupt = () => stop.abort(new Error("Interrupted"));
   process.once("SIGINT", interrupt).once("SIGTERM", interrupt);
-  const step = (signal, ...args) => overConnection(() => runStep(connect, signal, GUEST, ...args));
+  const step = (signal, ...args) => overConnection(() => runStep(connect, signal, GUEST, ...args), { peer });
   const name = ".pylot-push-" + randomUUID();
   let staging, saved, closing = false;
   try {

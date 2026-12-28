@@ -22,10 +22,10 @@ step() {
   test -n "$commands"
   if [[ $1 == install ]]; then
     printf -v replacement '%q' "$artifact"
-    commands=${commands/pylot-cli@2.24.0/$replacement}
+    commands=${commands/pylot-cli@latest/$replacement}
   elif [[ $1 == doctor ]]; then
     printf -v replacement '%s=%q pylot' --package "$artifact"
-    commands=${commands/pylot-cli@2.24.0/$replacement}
+    commands=${commands/pylot-cli@latest/$replacement}
   fi
   echo "Quickstart: $1"
   time source <(printf '%s\n' "$commands")

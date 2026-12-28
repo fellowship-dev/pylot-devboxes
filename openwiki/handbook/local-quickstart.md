@@ -3,6 +3,7 @@ type: guide
 title: Run a local devbox
 sources:
   - resource: repo://packages/cli/src/app.ts
+  - resource: repo://packages/cli/src/local-transfer.ts
   - resource: repo://packages/cli/src/ops/up.ts
   - resource: repo://packages/providers/microsandbox/src/host.ts
   - resource: repo://packages/providers/microsandbox/src/provider.ts
@@ -25,7 +26,7 @@ explaining what to fix.
 
 <!-- quickstart: doctor -->
 ```sh
-npx --yes pylot-cli@2.24.0 doctor
+npx --yes pylot-cli@latest doctor
 ```
 
 If `/dev/kvm` belongs to the `kvm` group, add your user to that group.
@@ -43,9 +44,11 @@ and macOS are untested.
 
 ## 1. Install the client
 
+The transfer commands below need a release newer than 2.24.0.
+
 <!-- quickstart: install -->
 ```sh
-npm install --prefix "$HOME/.pylot-local" --cache "$HOME/.pylot-local/npm-cache" --include=optional pylot-cli@2.24.0
+npm install --prefix "$HOME/.pylot-local" --cache "$HOME/.pylot-local/npm-cache" --include=optional pylot-cli@latest
 pylot="$HOME/.pylot-local/node_modules/.bin/pylot"
 ```
 
@@ -61,12 +64,10 @@ box=$("$pylot" devbox up local-workspace --wait)
 printf '%s\n' "$box"
 ```
 
-## 3. Run a command and copy in a small file
+## 3. Run a command and copy a file
 
-The command runs as an unprivileged user in `/workspace`. This client has no
-`push` command for local workspaces. For a small file, pass its base64 data
-to `exec` as one argument and decode it in the guest. Large files exceed the
-host command-line limit.
+Commands run as an unprivileged user in `/workspace`. Use `push` to copy a
+file into the box and `pull` to bring it back.
 
 <!-- quickstart: exec -->
 ```sh
@@ -82,7 +83,8 @@ printf '%s\n' 'Hello from the host' > "$HOME/.pylot-local/message.txt"
 ```
 
 Relative guest paths start at `/workspace`. Both commands also copy
-directories. Choose a new destination for each copy.
+directories. Install Git on the host before pushing a directory. Choose a
+new destination for each copy.
 
 ## 4. Stop the workspace
 

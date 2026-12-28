@@ -156,7 +156,7 @@ export function unpack(data, tree) {
 
 // Returns what arrived. DEST appears in one step, after all of it was checked.
 // `connect` and `lease` are those of push. An abort of `signal` ends the copy too.
-export async function pull(connect, { source, dest: name, replace, lease, signal }) {
+export async function pull(connect, { source, dest: name, replace, lease, signal, peer }) {
   const dest = resolve(name), staging = "/tmp/.pylot-pull-" + randomUUID();
   const stop = new AbortController();
   const end = setTimeout(() => stop.abort(new Error("The lease ended")), lease * 1000);
@@ -164,7 +164,7 @@ export async function pull(connect, { source, dest: name, replace, lease, signal
   signal?.addEventListener("abort", interrupt);
   if (signal?.aborted) interrupt(); // Then the event is over.
   process.once("SIGINT", interrupt).once("SIGTERM", interrupt); // A second signal ends the client at once.
-  const step = (signal, ...args) => overConnection(() => runStep(connect, signal, GUEST, ...args.map(String)));
+  const step = (signal, ...args) => overConnection(() => runStep(connect, signal, GUEST, ...args.map(String)), { peer });
   let work;
   try {
     const { size, hash, left } = JSON.parse(await step(stop.signal, "open", source, staging, MAX_BYTES, MAX_LIST, MAX_PACKED));
