@@ -67,7 +67,9 @@ if [[ "$mode" = real ]]; then
   fi
   sed -E 's/sk-ant-oat01-pylot-invalid-[a-f0-9]{32}/[redacted]/g' "$trial/evidence/wait.log"
   grep -F 'Claude Code login failed. Run claude setup-token' "$trial/evidence/wait.log"
-  pylot devbox turn "$box" "$turn" --json > "$trial/evidence/turn.json"
+  result=0
+  pylot devbox turn "$box" "$turn" --json > "$trial/evidence/turn.json" || result=$?
+  test "$result" -eq 1
   jq -e '.status == "failed" and (.error | contains("Run claude setup-token"))' "$trial/evidence/turn.json"
 else
   mkdir "$trial/project"
