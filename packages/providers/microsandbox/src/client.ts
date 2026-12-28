@@ -1,3 +1,5 @@
+import { microsandboxErrorMessage, prepareStorage } from "./storage.js";
+
 /**
  * The slice of microsandbox the local provider needs, behind an interface so
  * tests (and other local VMMs) can stand in. `createMicrosandboxClient` is the
@@ -38,6 +40,8 @@ export interface LocalSandboxSummary {
 }
 
 export interface LocalSandboxClient {
+  checkInstalled?(): Promise<void>;
+  hasImage?(tag: string): Promise<boolean>;
   /** Import a `docker save` tarball / OCI layout into the image cache under `tag`. */
   loadImage(archivePath: string, tag: string): Promise<void>;
   create(spec: LocalSandboxSpec): Promise<LocalSandboxSummary>;
@@ -64,7 +68,7 @@ function labelsOf(configJson: string | undefined): Record<string, string> | unde
 }
 
 /** Real adapter over the `microsandbox` npm SDK (v0.7.x). Not exercised by the unit suite. */
-export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () => import("microsandbox")): LocalSandboxClient {
+export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () => import("microsandbox"), defaultHome?: string): LocalSandboxClient {
   const summary = (h: { name: string; id: string; status: string; createdAt: Date | null; configJson: string }): LocalSandboxSummary => {
     const s: LocalSandboxSummary = { name: h.name, id: h.id, status: h.status, createdAt: h.createdAt };
     const labels = labelsOf(h.configJson);
@@ -72,14 +76,37 @@ export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () 
     return s;
   };
 
+  let storage: Promise<void> | undefined;
+  async function sdk(): Promise<Microsandbox> {
+    await (storage ??= prepareStorage(defaultHome));
+    try {
+      return await load();
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(`Microsandbox could not load: ${message}. Install pylot-cli with npm --include=optional on a supported host.`, { cause });
+    }
+  }
   return {
+    async checkInstalled() { await sdk(); },
+
+    async hasImage(tag) {
+      const m = await sdk();
+      try {
+        await m.Image.inspect(tag);
+        return true;
+      } catch (error) {
+        if (error instanceof Error && error.name === "ImageNotFoundError") return false;
+        throw error;
+      }
+    },
+
     async loadImage(archivePath, tag) {
-      const m = await load();
+      const m = await sdk();
       await m.Image.load(archivePath, { tag });
     },
 
     async create(spec) {
-      const m = await load();
+      const m = await sdk();
       let command = spec.command;
       if (!command) {
         const detail = await m.Image.inspect(spec.image);
@@ -97,13 +124,22 @@ export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () 
         .labels(spec.labels);
       if (spec.maxLifetimeSeconds !== undefined) builder.maxDuration(spec.maxLifetimeSeconds);
       const sandbox = await builder.create();
-      await sandbox.execDetached(command[0]!, command.slice(1));
-      await sandbox.detach();
+      try {
+        await sandbox.execDetached(command[0]!, command.slice(1));
+        await sandbox.detach();
+      } catch (error) {
+        try {
+          await sandbox.destroy({ force: true });
+        } catch (cleanupError) {
+          throw new Error(`${microsandboxErrorMessage(error)}; could not remove ${spec.name}: ${microsandboxErrorMessage(cleanupError)}`, { cause: error });
+        }
+        throw error;
+      }
       return { name: spec.name, id: sandbox.id, status: "running", labels: spec.labels };
     },
 
     async get(name) {
-      const m = await load();
+      const m = await sdk();
       try {
         return summary(await m.Sandbox.get(name));
       } catch (err) {
@@ -113,7 +149,7 @@ export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () 
     },
 
     async list(labels) {
-      const m = await load();
+      const m = await sdk();
       const out: LocalSandboxSummary[] = [];
       let cursor: string | undefined;
       do {
@@ -128,17 +164,17 @@ export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () 
     },
 
     async pause(name) {
-      const m = await load();
+      const m = await sdk();
       await (await m.Sandbox.get(name)).pause();
     },
 
     async resume(name) {
-      const m = await load();
+      const m = await sdk();
       await (await m.Sandbox.get(name)).resume();
     },
 
     async destroy(name) {
-      const m = await load();
+      const m = await sdk();
       await (await m.Sandbox.get(name)).destroy({ force: true });
     },
   };

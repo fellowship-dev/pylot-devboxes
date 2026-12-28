@@ -1,6 +1,7 @@
 import {
   EXEC_CAPABILITY,
   EXEC_DEFAULT_TIMEOUT_SECONDS,
+  type LocalWorkspaceBoot,
   RUNTIME_CAPABILITIES,
   type AbortReason,
   type AgentHarness,
@@ -17,6 +18,7 @@ import {
   type Recipe,
   type RerunStage,
   type RerunStatus,
+  type RuntimeCapability,
   type RuntimeInfo,
   type RuntimeStatus,
   type TraceEventV2,
@@ -27,7 +29,7 @@ import { DEV_RUNTIME_VERSION } from "./build-info.js";
 import { timingSafeEqual } from "node:crypto";
 import { Baker, type BakeStatus } from "./bake.js";
 import { redact } from "./diagnosis.js";
-import { ExecRegistry, type ExecSpawner } from "./exec.js";
+import { ExecRegistry, sanitizedPath, type ExecSpawner } from "./exec.js";
 import type { CredentialProxyLike } from "./credential-proxy.js";
 import { Persister } from "./persist.js";
 import type { ObjectStore } from "./store.js";
@@ -127,6 +129,7 @@ const realTimers: Timers = {
 
 export class DevboxRuntime {
   payload?: BootPayload;
+  private localWorkspace?: LocalWorkspaceBoot;
   private supervisor?: Supervisor;
   private harness?: AgentHarness;
   private queue?: TurnQueue;
@@ -182,7 +185,7 @@ export class DevboxRuntime {
   }
 
   get ready(): boolean {
-    return this.supervisor?.phase === "ready" && this.queue !== undefined;
+    return !!this.localWorkspace || (this.supervisor?.phase === "ready" && this.queue !== undefined);
   }
 
   /**
@@ -191,7 +194,13 @@ export class DevboxRuntime {
    * a rerun is repairing it.
    */
   get controlAvailable(): boolean {
-    return this.queue !== undefined;
+    return !!this.localWorkspace || this.queue !== undefined;
+  }
+
+  startLocalWorkspace(payload: LocalWorkspaceBoot): void {
+    if (this.payload || this.baker || this.localWorkspace) throw new RuntimeError("runtime already started", 409);
+    if (!this.execAvailable) throw new RuntimeError("local workspace requires a non-root workspace user", 409);
+    this.localWorkspace = payload;
   }
 
   /**
@@ -199,6 +208,7 @@ export class DevboxRuntime {
    * the same devbox id; a different payload after boot started is a conflict.
    */
   start(payload: BootPayload): void {
+    if (this.localWorkspace) throw new RuntimeError("local workspaces cannot receive a broker payload", 409);
     if (this.payload) {
       if (this.payload.devboxId === payload.devboxId) return;
       throw new RuntimeError(`already booted as ${this.payload.devboxId}`, 409);
@@ -213,7 +223,7 @@ export class DevboxRuntime {
    */
   bake(recipe: Recipe | (() => Promise<Recipe>), opts: BakeOptions = {}): void {
     if (this.baker) throw new RuntimeError("bake already started", 409);
-    if (this.payload) throw new RuntimeError("cannot bake after a boot payload", 409);
+    if (this.payload || this.localWorkspace) throw new RuntimeError("cannot bake after a boot payload", 409);
     this.baker = new Baker(recipe, { exec: this.deps.exec, fs: this.deps.fs, logger: this.logger, config: this.config, now: this.deps.now, ...opts });
     this.bakePromise = this.baker.run();
   }
@@ -388,7 +398,9 @@ export class DevboxRuntime {
 
   /** The capability report on /v1/status (KTD4). */
   get runtimeInfo(): RuntimeInfo {
-    return { version: this.deps.version ?? DEV_RUNTIME_VERSION, capabilities: [...RUNTIME_CAPABILITIES, ...(this.execAvailable ? [EXEC_CAPABILITY] : [])] };
+    const capabilities: RuntimeCapability[] = this.localWorkspace ? ["status.runtime", "turn.sse.resume", "stream"] : [...RUNTIME_CAPABILITIES];
+    if (this.execAvailable) capabilities.push(EXEC_CAPABILITY);
+    return { version: this.deps.version ?? DEV_RUNTIME_VERSION, capabilities };
   }
 
   /** `/` and the workspace, one entry per device; nothing when neither could be read. */
@@ -401,6 +413,9 @@ export class DevboxRuntime {
     const p = this.payload;
     const bake = this.baker ? { bake: this.baker.status } : {};
     const runtime = this.runtimeInfo;
+    if (this.localWorkspace) {
+      return { phase: "ready", devboxId: this.localWorkspace.devboxId, busy: false, turns: this.execs.size, phases: [], runtime, ...this.disk };
+    }
     if (!p) {
       const failed = this.baker?.status.state === "failed";
       return { phase: failed ? "failed" : "waiting", busy: false, turns: 0, phases: [], ...bake, ...(failed ? { error: `bake ${this.baker!.status.error}` } : {}), runtime, ...this.disk };
@@ -445,14 +460,16 @@ export class DevboxRuntime {
    * while a checkpoint, auth renewal or lifecycle stop is in progress.
    */
   exec(req: ExecRequest): PromptResponse {
-    const queue = this.requireReady();
+    const queue = this.localWorkspace ? undefined : this.requireReady();
     if (!this.execAvailable) throw new RuntimeError("exec unavailable: this runtime runs as the agent's uid; rebuild the image with a current pylot", 409);
-    if (this.checkpointing || queue.renewing || this.stoppingExecs) throw new RuntimeError("exec refused: a checkpoint, native maintenance or lifecycle transition is in progress; retry after it", 409);
+    if (this.checkpointing || queue?.renewing || this.stoppingExecs) throw new RuntimeError("exec refused: a checkpoint, native maintenance or lifecycle transition is in progress; retry after it", 409);
     const turn = this.execs.start({
       argv: req.argv,
       cwd: this.repoDir(req.cwd),
       timeoutMs: (req.timeoutSeconds ?? EXEC_DEFAULT_TIMEOUT_SECONDS) * 1000,
-      env: this.supervisor!.commandEnv(),
+      env: this.localWorkspace
+        ? { ...this.config.baseEnv, HOME: this.config.home, PATH: sanitizedPath(this.config.baseEnv.PATH) }
+        : this.supervisor!.commandEnv(),
       user: this.config.user!,
     });
     this.onActivity();
@@ -473,6 +490,10 @@ export class DevboxRuntime {
   }
 
   private repoDir(cwd: string | undefined): string {
+    if (this.localWorkspace) {
+      if (cwd !== undefined && cwd !== this.config.workspace) throw new RuntimeError(`local workspace cwd is ${this.config.workspace}`, 400);
+      return this.config.workspace;
+    }
     const repos = this.supervisor!.result!.repos;
     if (cwd === undefined) return repos[0]!.dir;
     const repo = repos.find((r) => r.path === cwd || r.dir === cwd);
@@ -617,6 +638,7 @@ export class DevboxRuntime {
 
   /** Prompt, exec and renewal: the box is ready, or a diagnosable failure (or rerun) left the control runtime up. */
   private requireReady(): TurnQueue {
+    if (this.localWorkspace) throw new RuntimeError("This local workspace has no agent login. Use pylot devbox exec to run commands.", 409);
     if (!this.payload) throw new RuntimeError("devbox has not received its boot payload", 409);
     if (!this.controlAvailable) {
       const st = this.status();
@@ -634,7 +656,7 @@ export class DevboxRuntime {
   private onIdle(): void {
     if (!this.active) this.stream.idle();
     const ms = this.deps.idlePersistMs ?? 5 * 60 * 1000;
-    if (ms <= 0 || !this.dirtySincePersist) return;
+    if (this.localWorkspace || ms <= 0 || !this.dirtySincePersist) return;
     // An exec ending while the idle checkpoint is already armed restarts it rather than arming a second one.
     if (this.idleTimer !== undefined) this.timers.clearTimeout(this.idleTimer);
     this.idleTimer = this.timers.setTimeout(() => {

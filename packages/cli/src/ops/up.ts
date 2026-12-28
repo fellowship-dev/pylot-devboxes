@@ -10,6 +10,9 @@ import {
   workloadDeclaration,
   type BootFailure,
   type BootPayload,
+  LOCAL_WORKSPACE_MODE,
+  LOCAL_WORKSPACE_RECIPE,
+  type LocalWorkspaceBoot,
   CAPTURE_CAPABILITY,
   TRACE_CAPABILITY,
   BOOT_FAILURE_CAPABILITY,
@@ -375,6 +378,7 @@ export function unsupportedHooksWarning(recipe: Recipe, ready: ReadyResult): str
 
 async function upOnce(ctx: OpsContext, recipe: Recipe, opts: UpOptions, onEvent: EventSink): Promise<UpResult> {
   const config = ctx.config;
+  const local = recipe === LOCAL_WORKSPACE_RECIPE && config.provider === "microsandbox" && !config.brokerOperatorUrl && !config.brokerDevboxUrl;
   // Refuse a bad debug request before a broker session is minted.
   const debug = opts.captureDebug === undefined && opts.captureDebugHours === undefined ? undefined : parseDebugRequest({ tools: opts.captureDebug, forHours: opts.captureDebugHours }, ctx.clock.now());
   // Debug capture rides on metadata capture: asking for it with telemetry off must not be dropped silently.
@@ -384,7 +388,7 @@ async function upOnce(ctx: OpsContext, recipe: Recipe, opts: UpOptions, onEvent:
   const provider = await ctx.provider();
   const harness = parseHarness(opts.harness, recipe);
   const build = opts.resolved?.build ?? (await resolveBuild(provider, recipe, opts.build ?? "latest"));
-  refuseMissingHarness(build, harness, recipe);
+  if (!local) refuseMissingHarness(build, harness, recipe);
   const restoreFrom = opts.restoreFrom ? (await resolveDevbox(ctx, opts.restoreFrom, { allowUnknown: true })).id : undefined;
   if (restoreFrom) {
     const previous = await provider.get(restoreFrom);
@@ -392,12 +396,71 @@ async function upOnce(ctx: OpsContext, recipe: Recipe, opts: UpOptions, onEvent:
     if (previous.harness !== harness) throw new UserError("restore harness must match the predecessor subscription route");
     if (previous.state !== "terminated") throw new UserError(`cannot restore ${restoreFrom}: predecessor must be confirmed terminated before native login custody transfers; terminate it first`);
   }
-  if (!config.brokerDevboxUrl) throw new UserError("brokerDevboxUrl is not configured (see: pylot devbox config)");
+  if (!local && !config.brokerDevboxUrl) throw new UserError("brokerDevboxUrl is not configured (see: pylot devbox config)");
   await checkConcurrency(ctx, opts.force, onEvent);
   await quotaPreflight(ctx, provider, build, opts);
 
   const devboxId = ctx.newId();
   const ttlSeconds = lifetime(provider, recipe);
+  const model = local ? undefined : resolveModel(recipe, harness, opts.model);
+  const payload: BootPayload | LocalWorkspaceBoot = local
+    ? { mode: LOCAL_WORKSPACE_MODE, devboxId }
+    : await brokerPayload(ctx, recipe, config.brokerDevboxUrl!, { devboxId, harness, build, ttlSeconds, capture, model, restoreFrom, hostSuffix: provider.hostSuffix?.() }, onEvent);
+  const tags: Record<string, string> = {
+    [TAGS.devboxId]: devboxId,
+    [TAGS.recipe]: recipe.name,
+    [TAGS.harness]: harness,
+    ...(local ? { [TAGS.localWorkspace]: "true" } : { [TAGS.harnessAccess]: "direct" }),
+    [TAGS.managed]: "true",
+    ...(model ? { [TAGS.model]: model } : {}),
+    ...(restoreFrom ? { [TAGS.restoreFrom]: restoreFrom } : {}),
+    ...(opts.client ? { [TAGS.client]: opts.client } : {}),
+    ...(opts.label ? { [TAGS.label]: opts.label } : {}),
+  };
+  const create: CreateDevboxConfig = {
+    devboxId,
+    recipe,
+    imageRef: build.imageRef,
+    harness,
+    ...(local ? {} : { harnessAccess: "direct" as const }),
+    ...(model ? { model } : {}),
+    resources: recipe.resources,
+    maxLifetimeSeconds: ttlSeconds,
+    idleSuspendSeconds: recipe.idleSuspendSeconds,
+    bootPayload: JSON.stringify(payload),
+    ...(restoreFrom ? { restoreFrom } : {}),
+    tags,
+  };
+  const created = await createWithQuotaRetry(ctx, provider, create, onEvent);
+  const result: UpResult = { devboxId, buildId: build.buildId, harness, ...(model ? { model } : {}) };
+  onEvent({ type: "devbox.created", ...result, ...(local ? { localWorkspace: true } : {}) });
+  if (!opts.wait) return result;
+  const ready = await waitReady(ctx, devboxId, onEvent);
+  if (ready.status !== "ready") return { ...result, ready };
+  const skipped = unsupportedHooksWarning(recipe, ready);
+  if (skipped) onEvent({ type: "devbox.notice", message: skipped });
+  if (!local && capture.metadata) await warnWithoutTraces(ctx, devboxId, onEvent, capture.context || capture.debug !== undefined);
+  const host = (await provider.get(devboxId))?.endpointHost ?? created.endpointHost;
+  return { ...result, ready, ...(host ? { endpointHost: host } : {}) };
+}
+
+async function brokerPayload(
+  ctx: OpsContext,
+  recipe: Recipe,
+  brokerUrl: string,
+  input: {
+    devboxId: string;
+    harness: HarnessId;
+    build: BuildRef;
+    ttlSeconds: number;
+    capture: ReturnType<typeof captureSettingsFor>;
+    model?: string;
+    restoreFrom?: string;
+    hostSuffix?: string;
+  },
+  onEvent: EventSink,
+): Promise<BootPayload> {
+  const { devboxId, harness, build, ttlSeconds, capture, model, restoreFrom, hostSuffix } = input;
   const broker = await ctx.broker();
   const probe = await checkBrokerVersion(broker, (message) => new UserError(message));
   // Private capture needs the route on the deployed broker; an older one answers 404 and nothing would be stored.
@@ -420,9 +483,7 @@ async function upOnce(ctx: OpsContext, recipe: Recipe, opts: UpOptions, onEvent:
       // What the operator authorised, signed into the session: the broker stores private bundles only for these.
       capture: { context: capture.context, debug: capture.debug !== undefined, ...(capture.debug ? { debugUntil: Math.floor(Date.parse(capture.debug.until) / 1000), debugTools: capture.debug.tools } : {}) },
     });
-  const model = resolveModel(recipe, harness, opts.model);
-  const hostSuffix = provider.hostSuffix?.();
-  const payload: BootPayload = {
+  return {
     devboxId,
     recipe: recipe.name,
     harness,
@@ -438,7 +499,7 @@ async function upOnce(ctx: OpsContext, recipe: Recipe, opts: UpOptions, onEvent:
     ...(recipe.hooks.readyRun ? { readyRun: recipe.hooks.readyRun } : {}),
     readyTimeoutSeconds: recipe.hooks.readyTimeoutSeconds,
     build: { buildId: build.buildId, ...(build.imageRef ? { imageRef: build.imageRef } : {}) },
-    brokerUrl: config.brokerDevboxUrl,
+    brokerUrl,
     sessionToken: session.sessionToken,
     runtimeControlToken: randomBytes(32).toString("hex"),
     llmToken: session.llmToken,
@@ -455,40 +516,4 @@ async function upOnce(ctx: OpsContext, recipe: Recipe, opts: UpOptions, onEvent:
     capture,
     ...(capture.metadata ? { telemetry: true } : {}),
   };
-  const tags: Record<string, string> = {
-    [TAGS.devboxId]: devboxId,
-    [TAGS.recipe]: recipe.name,
-    [TAGS.harness]: harness,
-    [TAGS.harnessAccess]: "direct",
-    [TAGS.managed]: "true",
-    ...(model ? { [TAGS.model]: model } : {}),
-    ...(restoreFrom ? { [TAGS.restoreFrom]: restoreFrom } : {}),
-    ...(opts.client ? { [TAGS.client]: opts.client } : {}),
-    ...(opts.label ? { [TAGS.label]: opts.label } : {}),
-  };
-  const create: CreateDevboxConfig = {
-    devboxId,
-    recipe,
-    imageRef: build.imageRef,
-    harness,
-    harnessAccess: "direct",
-    ...(model ? { model } : {}),
-    resources: recipe.resources,
-    maxLifetimeSeconds: ttlSeconds,
-    idleSuspendSeconds: recipe.idleSuspendSeconds,
-    bootPayload: JSON.stringify(payload),
-    ...(restoreFrom ? { restoreFrom } : {}),
-    tags,
-  };
-  const created = await createWithQuotaRetry(ctx, provider, create, onEvent);
-  const result: UpResult = { devboxId, buildId: build.buildId, harness, ...(model ? { model } : {}) };
-  onEvent({ type: "devbox.created", ...result });
-  if (!opts.wait) return result;
-  const ready = await waitReady(ctx, devboxId, onEvent);
-  if (ready.status !== "ready") return { ...result, ready };
-  const skipped = unsupportedHooksWarning(recipe, ready);
-  if (skipped) onEvent({ type: "devbox.notice", message: skipped });
-  if (capture.metadata) await warnWithoutTraces(ctx, devboxId, onEvent, capture.context || capture.debug !== undefined);
-  const host = (await provider.get(devboxId))?.endpointHost ?? created.endpointHost;
-  return { ...result, ready, ...(host ? { endpointHost: host } : {}) };
 }

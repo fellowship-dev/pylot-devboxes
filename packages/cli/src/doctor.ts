@@ -3,7 +3,8 @@ import { accessSync, constants, lstatSync, readFileSync, statSync } from "node:f
 import { delimiter, dirname, join } from "node:path";
 import { loadConfig, nodeConfigEnvironment, selectRegion, type ConfigEnvironment } from "./config.js";
 import { EXIT } from "./exit-codes.js";
-import { providerOptions } from "./providers.js";
+import { DevboxProviderError } from "@pylot-devboxes/core";
+import { checkLocalWorkspaceHost, providerOptions } from "./providers.js";
 
 export const CLOUDFLARE_SETUP_URL = "https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/handbook/cloudflare.md#setup";
 
@@ -79,19 +80,28 @@ export function cloudflareProfile({ home, env }: ConfigEnvironment = nodeConfigE
   }
 }
 
+async function localWorkspaceStatus(): Promise<string> {
+  try {
+    await checkLocalWorkspaceHost();
+    return "ready";
+  } catch (error) {
+    return error instanceof DevboxProviderError ? error.message : "Microsandbox host check unavailable.";
+  }
+}
+
 export function registerDoctor(program: Command, output: (text: string, status: number) => void,
-  environment: () => ConfigEnvironment = nodeConfigEnvironment): void {
+  environment: () => ConfigEnvironment = nodeConfigEnvironment, checkLocalWorkspace = localWorkspaceStatus): void {
   program.command("doctor")
-    .description("Check local prerequisites without contacting providers or testing credentials")
+    .description("Check local prerequisites without testing cloud credentials")
     .option("--json", "print local checks as JSON")
-    .action((options: { json?: boolean }) => {
+    .action(async (options: { json?: boolean }) => {
       const local = environment();
       const has = (name: string) => executable(name, local.env.PATH);
       const replay = { ready: Number(process.versions.node.split(".")[0]) >= 22 };
       const npm = { available: has("npm"), globalPrefix: globalPrefix(local.env) };
       const aws = { settings: awsSettings(local, program.opts<{ region?: string }>().region), cli: has("aws") };
       const cloudflare = { profile: cloudflareProfile(local), companion: has("pylot-cloudflare"), wrangler: has("wrangler"), docker: has("docker") };
-      const experimental = { flyctl: has("flyctl"), microsandbox: "host not checked" };
+      const experimental = { flyctl: has("flyctl"), microsandbox: await checkLocalWorkspace() };
       const next = !replay.ready ? "Install Node.js 22 or newer."
         : cloudflare.profile === "present" ? "Check your claude-openseo recipe before authorizing a paid task with pylot try --live --yes."
         : "For a live task, choose a provider. People and agents start at https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/handbook/agent-install.md#ask-the-person-first";
@@ -103,7 +113,8 @@ export function registerDoctor(program: Command, output: (text: string, status: 
         `npm: ${found(npm.available)}. Estimated global prefix: ${npm.globalPrefix}. No global install needed.`,
         `AWS: settings ${aws.settings}, AWS CLI ${found(aws.cli)}.`,
         `Cloudflare: profile ${cloudflare.profile}, installed selector command ${found(cloudflare.companion)}. Deployment tools: Wrangler ${found(cloudflare.wrangler)}, Docker ${found(cloudflare.docker)}.`,
-        `Experimental: Sprites needs flyctl (${found(experimental.flyctl)}). Microsandbox requires a compatible local host.`,
+        `Experimental: Sprites needs flyctl (${found(experimental.flyctl)}).`,
+        `Local workspace: ${experimental.microsandbox}`,
         `Next: ${next}`,
       ];
       output((options.json ? JSON.stringify(result) : lines.join("\n")) + "\n", replay.ready ? EXIT.DONE : EXIT.FAILED);

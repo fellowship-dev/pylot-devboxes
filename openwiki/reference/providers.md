@@ -26,7 +26,7 @@ sources:
 | AWS Lambda MicroVMs | [CLI 2.23.1](https://github.com/fellowship-dev/pylot-devboxes/releases/tag/v2.23.1) with broker API 3 | AWS operator profile. The broker stores the model login and GitHub credentials and delivers the model login into the devbox, where [the guest can use it](credential-support.md#can-the-guest-use-the-model-login) | `pylot devbox`, `pylot mcp` |
 | Cloudflare Containers | CLI 2.23.1 plus [selector setup](../handbook/cloudflare.md#setup) | Worker operator token. Direct Claude recipes deliver the Worker's one setup token into the devbox, where [the guest can use it](credential-support.md#can-the-guest-use-the-model-login) | `pylot devbox --provider cloudflare` and `pylot-cloudflare devbox` |
 | Fly Sprites (experiment) | Source companion, Node 22 and flyctl 0.5.38 | Selected Fly session and explicit organization | Companion only, `pylot devbox --provider sprites` |
-| Local Microsandbox | Pylot source or CLI bundle with Microsandbox installed | See the [local provider reference](packages/providers-microsandbox.md) for host and broker dependencies | Experimental. No supported start path from the released client yet. |
+| Local Microsandbox | [Local workspace quickstart](../handbook/local-quickstart.md) | Docker or Podman, Node.js 22+, Linux with KVM or Apple silicon | Experimental. Local command execution without an account or agent login. Ubuntu with Docker tested. macOS untested. |
 
 ## Offline recipe comparison
 

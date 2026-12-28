@@ -12,7 +12,7 @@ sources:
 
 `DevboxProvider` that runs devboxes as local microVMs through [microsandbox](https://github.com/superradcompany/microsandbox) (npm `microsandbox` 0.7.x).
 
-> Experimental. No supported start path from the released client yet. The CLI can build local images, but starting a devbox still requires a broker session. The initial Linux smoke passed 12 repository tests in one guest and verified destruction. A lifecycle trial confirmed process continuity and a 60-second timer expiring during pause.
+> Experimental. The [local workspace quickstart](../../handbook/local-quickstart.md) uses a baked-in recipe for command execution without a broker session, repository or agent login. Custom recipes still use the broker. The quickstart CI runs on Ubuntu 24.04. macOS is untested.
 
 ```ts
 import { createProvider } from "@pylot-devboxes/provider-microsandbox";
@@ -24,7 +24,8 @@ Options: `client` (any `LocalSandboxClient`; default is the microsandbox adapter
 ## Requirements
 
 - **Apple silicon (native arm64 Node) or Linux with KVM.** microsandbox's native addon throws on import elsewhere (e.g. `unsupported platform darwin-x64` under Rosetta). The adapter imports it lazily, so this package still loads; inject another `LocalSandboxClient` to use a different VMM.
-- An OCI builder with docker-compatible `build` and `save`.
+- A working Docker or Podman installation. The provider probes Docker first and falls back to Podman. On Linux the current user needs read/write access to `/dev/kvm`.
+- Install the client with npm `--include=optional` to include the native SDK. `MSB_HOME` overrides Microsandbox storage. Pylot defaults to the `m` subdirectory of its local state directory and keeps existing default Microsandbox catalogs on upgrade. `PYLOT_DEVBOXES_LOCAL_STATE_DIR` selects the CLI provider’s metadata directory (default `~/.pylot-devboxes`).
 
 ## Linux guest smoke
 
@@ -55,7 +56,7 @@ or macOS support is qualified by it.
 
 | Verb | What happens |
 |---|---|
-| `buildImage` | Renders a Dockerfile (`renderMicrosandboxDockerfile`), unpacks the runtime bundle into `<tmp>/context/runtime/`, runs `<builder> build -t pylot-devboxes/<recipe>:<id12>` then `<builder> save`, and imports the tarball with `Image.load(archive, { tag })`. History lives in `<stateDir>/builds.json`. Failed builds are recorded and returned with `status: "failed"`. |
+| `buildImage` | Renders a Dockerfile (`renderMicrosandboxDockerfile`), unpacks the runtime bundle into `<tmp>/context/runtime/`, runs `<builder> build -t pylot-devboxes/<recipe>:<id12>` then `<builder> save`, and imports the tarball with `Image.load(archive, { tag })`. History lives in `<stateDir>/builds.json`. Failed builds are recorded with `status: "failed"` and `pylot devbox build` exits 1. |
 | `getBuild` / `listBuilds` | Read `builds.json`, newest first; unknown id → `BuildNotFoundError` |
 | `create` | `Sandbox.builder("pylot-devbox-<id>")` with image, cpus, memory, `detached`, `pullPolicy("never")`, `portBind("127.0.0.1", <free port>, 8080)`, env `DEVBOX_ID`, `DEVBOX_BOOT_PAYLOAD`, `RUNTIME_API_TOKEN=<random>`, and `TAGS` labels (incl. model); then `execDetached(<ENTRYPOINT+CMD>)` and `detach()`. The record (incl. `imageRef`) and token go to `devboxes.json` (mode 0600). Idempotent per live devbox id. |
 | `get` / `list` | Local records merged with `Sandbox.listWith(labels)`; a labelled sandbox without a record is rebuilt from labels |
@@ -67,6 +68,8 @@ Statuses: `created`/`starting`→`booting`, `running`→`ready`, `draining`→`t
 ## Image
 
 Same contract as the Lambda provider, rendered by `renderMicrosandboxDockerfile` (a small duplicate; providers do not depend on each other). The recipe's first stage is `image.dockerfile` verbatim or `FROM <image.base ?? public.ecr.aws/amazonlinux/amazonlinux:2023>` + `image.steps`, built for the host arch. The devbox layer follows: git/tar/CA certificates and a `devbox` user when missing (apt-get or dnf/microdnf/yum), `node` + `npm` copied from `node:22-bookworm-slim` (glibc bases only), latest `@anthropic-ai/claude-code` and `@openai/codex`, the runtime at `/opt/devbox/runtime`, `/opt/devbox/recipe.json`, and for `source: bake` the repo sources at `/workspace/<path>`. `CMD ["/opt/devbox/bin/node", "/opt/devbox/runtime/main.js"]`. No Lambda hooks: the runtime boots from `DEVBOX_BOOT_PAYLOAD`. **There is no build snapshot locally, so `bake.script` does not run at build time** and `DEVBOX_BAKE` is not set.
+
+The built-in `local-workspace` image uses Node from its base image and skips the agent CLI install. Its one-hour VM cap applies during pause as well.
 
 ## Verified (installed package's README and `.d.ts`)
 

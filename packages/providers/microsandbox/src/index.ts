@@ -23,3 +23,4 @@ export {
   type LocalSandboxStatus,
   type LocalSandboxSummary,
 } from "./client.js";
+export { checkMicrosandboxHost } from "./host.js";

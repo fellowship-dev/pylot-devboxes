@@ -2,7 +2,7 @@
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { readFile } from "node:fs/promises";
-import { RUNTIME_PORT, parseRecipe } from "@pylot-devboxes/core";
+import { LOCAL_WORKSPACE_MODE, RUNTIME_PORT, parseRecipe } from "@pylot-devboxes/core";
 import type { CodexProxyBackend } from "./harnesses.js";
 import { AGENT_HOME, AGENT_USER, createHarness, harnessCliInstalled, resolveAgentUser } from "./agent.js";
 import { bakeSecretPin, fetchRecipeSecrets, type AwsFetch } from "./aws.js";
@@ -125,9 +125,16 @@ async function main(): Promise<void> {
   server.listen(port, () => consoleLogger.info("runtime listening", { port, agentUser: user ? AGENT_USER : undefined }));
 
   if (env.DEVBOX_BOOT_PAYLOAD) {
-    const payload = validateBootPayload(JSON.parse(env.DEVBOX_BOOT_PAYLOAD));
+    const payload = JSON.parse(env.DEVBOX_BOOT_PAYLOAD);
     delete env.DEVBOX_BOOT_PAYLOAD; // keep the session token out of child process environments
-    runtime.start(payload);
+    if (payload?.mode === LOCAL_WORKSPACE_MODE) {
+      if (!apiToken || typeof payload.devboxId !== "string" || payload.devboxId !== env.DEVBOX_ID) {
+        throw new Error("local workspace requires a runtime bearer and matching devbox ID");
+      }
+      runtime.startLocalWorkspace({ mode: LOCAL_WORKSPACE_MODE, devboxId: payload.devboxId });
+    } else {
+      runtime.start(validateBootPayload(payload));
+    }
   } else if (env.DEVBOX_BAKE === "1") {
     const recipeFile = env.DEVBOX_RECIPE_FILE ?? "/opt/devbox/recipe.json";
     runtime.bake(async () => parseRecipe(JSON.parse(await readFile(recipeFile, "utf8"))), {

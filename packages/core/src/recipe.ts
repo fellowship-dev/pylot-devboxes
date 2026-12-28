@@ -161,7 +161,7 @@ export const ResourcesSchema = z.object({
 });
 export type Resources = z.infer<typeof ResourcesSchema>;
 
-export const RecipeSchema = z
+const RecipeFields = z
   .object({
     name: z.string().regex(NAME, "lowercase letters, digits and dashes"),
     description: z.string().optional(),
@@ -300,20 +300,30 @@ export const RecipeSchema = z
     maxLifetimeSeconds: z.number().int().min(60).max(8 * 3600).default(8 * 3600),
     /** Auto-suspend after this many idle seconds. 0 disables. */
     idleSuspendSeconds: z.number().int().min(0).default(900),
-  })
-  .superRefine((r, ctx) => {
-    for (const k of ["script", "run"] as const) {
-      if (r.bake[k] && r.source !== "bake") {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `bake.${k} requires source: bake`, path: ["bake", k] });
-      }
-    }
-    const paths = r.repos.map((x) => x.path ?? x.repo.split("/")[1]);
-    const dup = paths.find((p, i) => paths.indexOf(p) !== i);
-    if (dup) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `duplicate repo path "${dup}"`, path: ["repos"] });
   });
+
+export const RecipeSchema = RecipeFields.superRefine((r, ctx) => {
+  for (const k of ["script", "run"] as const) {
+    if (r.bake[k] && r.source !== "bake") {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `bake.${k} requires source: bake`, path: ["bake", k] });
+    }
+  }
+  const paths = r.repos.map((x) => x.path ?? x.repo.split("/")[1]);
+  const dup = paths.find((p, i) => paths.indexOf(p) !== i);
+  if (dup) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `duplicate repo path "${dup}"`, path: ["repos"] });
+});
 
 export type Recipe = z.infer<typeof RecipeSchema>;
 export type RecipeInput = z.input<typeof RecipeSchema>;
+
+/** The brokerless microsandbox recipe. Recipe files still require a repository. */
+export const LOCAL_WORKSPACE_RECIPE: Recipe = RecipeFields.extend({ repos: z.tuple([]) }).parse({
+  name: "local-workspace",
+  repos: [],
+  resources: { vcpu: 1, memoryMiB: 1024 },
+  maxLifetimeSeconds: 3600,
+  idleSuspendSeconds: 0,
+});
 
 export class RecipeError extends Error {
   constructor(
