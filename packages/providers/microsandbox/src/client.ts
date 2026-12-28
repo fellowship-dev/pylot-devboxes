@@ -1,4 +1,4 @@
-import { prepareStorage } from "./storage.js";
+import { microsandboxErrorMessage, prepareStorage } from "./storage.js";
 
 /**
  * The slice of microsandbox the local provider needs, behind an interface so

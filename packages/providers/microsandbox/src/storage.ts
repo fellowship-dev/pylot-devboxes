@@ -21,7 +21,9 @@ function storageAdvice(path: string, root: string): string {
 
 /** Prepare these permissions before the native SDK can create any directories. */
 export async function prepareStorage(defaultHome?: string): Promise<void> {
-  process.umask(0o077);
+  // Deny shared writes without stripping read access to files copied into
+  // brokered images, where credential helpers run as the unprivileged user.
+  process.umask(process.umask() | 0o022);
   // Continue using existing catalogs when upgrading a setup without MSB_HOME.
   const oldHome = legacyHome();
   const root = resolve(process.env.MSB_HOME || (existsSync(join(oldHome, "msb.db")) ? oldHome : defaultHome ?? oldHome));
@@ -44,7 +46,9 @@ export async function prepareStorage(defaultHome?: string): Promise<void> {
     const info = await stat(path);
     const writable = (info.mode & 0o022) !== 0;
     const sticky = (info.mode & 0o1000) !== 0;
-    if (!info.isDirectory() || (info.uid !== uid && info.uid !== 0) || (writable && !sticky && (!privateParent || existing === root && path === canonical))) {
+    const isRoot = existing === root && path === canonical;
+    const unsafeWrites = writable && (isRoot || (!sticky && !privateParent));
+    if (!info.isDirectory() || (info.uid !== uid && info.uid !== 0) || unsafeWrites) {
       throw new Error(`catalog ancestor ${path} permits path substitution. ${storageAdvice(path, root)}`);
     }
     privateParent ||= info.uid === uid && (info.mode & 0o077) === 0;
