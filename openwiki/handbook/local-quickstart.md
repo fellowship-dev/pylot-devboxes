@@ -11,12 +11,14 @@ sources:
 ---
 # Run a local devbox
 
-This experimental route runs a Linux microVM on your computer. It needs no
-cloud account, repository, or agent login. Use `exec` to work in the VM.
-The VM stops after one hour. Its files stay on disk until you run `down`.
-The VM can reach the public internet. In Ubuntu CI, the guest reached the
-public npm registry, and connections to listeners on the runner's host
-address and a private address were refused. The control port listens only
+This experimental route uses Docker or Podman to prepare an image, then starts
+a VM with its own Linux kernel, a one-hour lease, and the same `up`, `exec`,
+and `down` commands as a remote Pylot workspace. The VM uses your computer’s
+CPU and memory and needs no cloud account or agent login; in Ubuntu CI the
+guest reached the public npm registry, while connections to the host listener
+and a private address were refused.
+
+Its files stay on disk until you run `down`. The control port listens only
 on 127.0.0.1 and needs a token. Docker or Podman downloads
 `node:22-bookworm-slim` by tag, not by digest.
 
@@ -27,7 +29,7 @@ explaining what to fix.
 
 <!-- quickstart: doctor -->
 ```sh
-npx --yes pylot-cli@latest doctor
+npx --yes pylot-cli@2.24.0 doctor
 ```
 
 If `/dev/kvm` belongs to the `kvm` group, add your user to that group.
@@ -45,11 +47,11 @@ and macOS are untested.
 
 ## 1. Install the client
 
-The transfer commands below need a release newer than 2.24.0.
+The `push` and `pull` commands in step 3 require Pylot 2.25.0.
 
 <!-- quickstart: install -->
 ```sh
-npm install --prefix "$HOME/.pylot-local" --cache "$HOME/.pylot-local/npm-cache" --include=optional pylot-cli@latest
+npm install --prefix "$HOME/.pylot-local" --cache "$HOME/.pylot-local/npm-cache" --include=optional pylot-cli@2.24.0
 pylot="$HOME/.pylot-local/node_modules/.bin/pylot"
 ```
 
@@ -84,8 +86,10 @@ printf '%s\n' 'Hello from the host' > "$HOME/.pylot-local/message.txt"
 ```
 
 Relative guest paths start at `/workspace`. Both commands also copy
-directories. Install Git on the host before pushing a directory. Choose a
-new destination for each copy.
+directories. Each copy can hold up to 100 MiB of files. From a Git repository,
+`push` leaves ignored files out. Outside Git, it refuses directories containing
+names that may be private, such as `.env`. Install Git on the host before
+pushing a directory. Choose a new destination for each copy.
 
 ## 4. Stop the workspace
 

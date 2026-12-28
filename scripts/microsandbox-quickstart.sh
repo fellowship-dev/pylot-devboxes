@@ -22,10 +22,10 @@ step() {
   test -n "$commands"
   if [[ $1 == install ]]; then
     printf -v replacement '%q' "$artifact"
-    commands=${commands/pylot-cli@latest/$replacement}
+    commands=${commands/pylot-cli@2.24.0/$replacement}
   elif [[ $1 == doctor ]]; then
     printf -v replacement '%s=%q pylot' --package "$artifact"
-    commands=${commands/pylot-cli@latest/$replacement}
+    commands=${commands/pylot-cli@2.24.0/$replacement}
   fi
   echo "Quickstart: $1"
   time source <(printf '%s\n' "$commands")
@@ -138,6 +138,12 @@ printf 'binary\000\377\n' > "$HOME/.pylot-local/source/sub/data.bin"
 "$pylot" devbox push "$box" "$HOME/.pylot-local/source" 'copy proof'
 "$pylot" devbox pull "$box" '/workspace/copy proof' "$HOME/.pylot-local/copy"
 cmp "$HOME/.pylot-local/source/sub/data.bin" "$HOME/.pylot-local/copy/sub/data.bin"
+dd if=/dev/urandom of="$HOME/.pylot-local/large.bin" bs=1M count=90 status=none
+TIMEFORMAT='90 MiB push: %3R seconds'
+time "$pylot" devbox push "$box" "$HOME/.pylot-local/large.bin" large.bin
+TIMEFORMAT='90 MiB pull: %3R seconds'
+time "$pylot" devbox pull "$box" /workspace/large.bin "$HOME/.pylot-local/large-returned.bin"
+cmp "$HOME/.pylot-local/large.bin" "$HOME/.pylot-local/large-returned.bin"
 printf 'FIXTURE=example\n' > "$HOME/.pylot-local/source/sub/.env"
 expect_failure 'may be private' "$pylot" devbox push "$box" "$HOME/.pylot-local/source" refused
 "$pylot" devbox exec "$box" -- test ! -e /workspace/refused
