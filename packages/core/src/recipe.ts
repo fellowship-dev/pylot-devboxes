@@ -303,15 +303,15 @@ const RecipeFields = z
   });
 
 export const RecipeSchema = RecipeFields.superRefine((r, ctx) => {
-    for (const k of ["script", "run"] as const) {
-      if (r.bake[k] && r.source !== "bake") {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `bake.${k} requires source: bake`, path: ["bake", k] });
-      }
+  for (const k of ["script", "run"] as const) {
+    if (r.bake[k] && r.source !== "bake") {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `bake.${k} requires source: bake`, path: ["bake", k] });
     }
-    const paths = r.repos.map((x) => x.path ?? x.repo.split("/")[1]);
-    const dup = paths.find((p, i) => paths.indexOf(p) !== i);
-    if (dup) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `duplicate repo path "${dup}"`, path: ["repos"] });
-  });
+  }
+  const paths = r.repos.map((x) => x.path ?? x.repo.split("/")[1]);
+  const dup = paths.find((p, i) => paths.indexOf(p) !== i);
+  if (dup) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `duplicate repo path "${dup}"`, path: ["repos"] });
+});
 
 export type Recipe = z.infer<typeof RecipeSchema>;
 export type RecipeInput = z.input<typeof RecipeSchema>;
@@ -320,7 +320,6 @@ export type RecipeInput = z.input<typeof RecipeSchema>;
 export const LOCAL_WORKSPACE_RECIPE: Recipe = RecipeFields.extend({ repos: z.tuple([]) }).parse({
   name: "local-workspace",
   repos: [],
-  image: { base: "node:22-bookworm-slim" },
   resources: { vcpu: 1, memoryMiB: 1024 },
   maxLifetimeSeconds: 3600,
   idleSuspendSeconds: 0,

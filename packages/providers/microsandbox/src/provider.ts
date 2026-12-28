@@ -124,7 +124,7 @@ export function renderMicrosandboxDockerfile(input: LocalDockerfileInput, baseIm
     first = [input.dockerfile.replace(/\s+$/, "")];
   } else {
     if (recipe.image.steps.some((l) => /^\s*FROM\s/i.test(l))) throw new DevboxProviderError("recipe image.steps may not contain FROM", "permanent");
-    first = [`FROM ${recipe.image.base ?? baseImage}`, ...recipe.image.steps];
+    first = [`FROM ${recipe.image.base ?? (workspace ? nodeImage : baseImage)}`, ...recipe.image.steps];
   }
   const sources = recipe.source === "bake" ? recipe.repos.map((r) => safePath(repoPath(r))).map((p) => `COPY --chown=devbox:devbox sources/${p}/ /workspace/${p}/`) : [];
   return [

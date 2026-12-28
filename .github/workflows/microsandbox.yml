@@ -8,6 +8,7 @@ on:
       - "packages/cli/**"
       - "packages/core/**"
       - "packages/runtime/**"
+      - "package-lock.json"
       - "scripts/pack-check.mjs"
       - "openwiki/handbook/local-quickstart.md"
       - "scripts/microsandbox*"

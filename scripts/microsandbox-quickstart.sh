@@ -49,6 +49,10 @@ set -x
 step install
 node_path=$(command -v node)
 pylot_path=$(command -v pylot)
+pylot() {
+  local TIMEFORMAT="pylot $1 $2 took %3R seconds"
+  time timeout 120 "$pylot_path" "$@"
+}
 node --input-type=commonjs -p 'require(process.env.HOME + "/.pylot-local/node_modules/microsandbox/package.json").version'
 mkdir "$HOME/no-builder"
 ln -s "$node_path" "$HOME/no-builder/node"
@@ -126,10 +130,13 @@ expect_failure 'docker build exited 43: fixture: image build failed' env PATH="$
 
 mkdir "$HOME/unsafe"
 cp -a "$MSB_HOME" "$HOME/unsafe/msb"
+# An owner-only parent would protect the writable child from substitution.
+chmod 0755 "$HOME"
 chmod 0777 "$HOME/unsafe"
 expect_failure 'Set MSB_HOME' env MSB_HOME="$HOME/unsafe/msb" pylot devbox ls --json
 grep -F "$HOME/unsafe/msb" "$HOME/error"
 grep -F "catalog ancestor $HOME/unsafe" "$HOME/error"
+chmod 0700 "$HOME"
 
 step cleanup
 test ! -e "$HOME/.pylot-local"

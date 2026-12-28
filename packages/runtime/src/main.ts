@@ -122,6 +122,7 @@ async function main(): Promise<void> {
   if (process.pid === 1) consoleLogger.error("runtime is PID 1 without an init: orphaned processes will stay as zombies");
 
   const port = Number(env.RUNTIME_PORT ?? RUNTIME_PORT);
+  server.listen(port, () => consoleLogger.info("runtime listening", { port, agentUser: user ? AGENT_USER : undefined }));
 
   if (env.DEVBOX_BOOT_PAYLOAD) {
     const payload = JSON.parse(env.DEVBOX_BOOT_PAYLOAD);
@@ -150,8 +151,6 @@ async function main(): Promise<void> {
       ...(env.DEVBOX_BAKE_BUDGET_SECONDS ? { budgetMs: Number(env.DEVBOX_BAKE_BUDGET_SECONDS) * 1000 } : {}),
     });
   }
-
-  server.listen(port, () => consoleLogger.info("runtime listening", { port, agentUser: user ? AGENT_USER : undefined }));
 
   let stopping = false;
   const stop = (signal: string) => {
