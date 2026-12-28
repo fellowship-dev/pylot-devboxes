@@ -44,6 +44,13 @@ and the digest recorded during acceptance. Tag that head. After publishing,
 compare the GitHub and npm downloads against the same digest before
 publishing a security advisory.
 
+For 2.24.0, upgrade the client. The experimental local workspace runs on
+your own computer without a cloud account. It needs Linux with KVM or an
+Apple-silicon Mac. The [local quickstart](../handbook/local-quickstart.md)
+was tested on Ubuntu 24.04 with Docker. macOS, Podman and arm64 are
+untested. The local route has no agent login wired. Existing Cloudflare
+operators can keep the 2.22.0 Worker and guest runtime.
+
 For 2.23.1, upgrade the client. The live trial points to Cloudflare setup
 when the local profile is missing. If a Cloudflare push cannot confirm the
 final step, the client reports where temporary staging files may remain.
