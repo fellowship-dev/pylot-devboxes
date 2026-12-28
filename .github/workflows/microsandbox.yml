@@ -81,7 +81,18 @@ jobs:
         run: |
           ulimit -c 0
           sudo -n useradd --create-home --shell /bin/bash --groups docker newcomer
-          artifact=$(printf '%s' "$PWD"/dist/pylot-cli-*.tgz)
+          trial=$(mktemp -d /tmp/pylot-walk.XXXXXX)
+          chmod 0755 "$trial"
+          mkdir -p "$trial/scripts" "$trial/openwiki/handbook"
+          cp scripts/microsandbox-quickstart.sh "$trial/scripts/"
+          cp openwiki/handbook/local-quickstart.md "$trial/openwiki/handbook/"
+          cp dist/pylot-cli-*.tgz "$trial/client.tgz"
+          chmod a+r "$trial/client.tgz"
+          chmod a+rx "$trial/scripts" "$trial/openwiki" "$trial/openwiki/handbook"
+          chmod a+r "$trial/scripts/"* "$trial/openwiki/handbook/"*
+          cd "$trial"
+          sudo -n chmod 0755 /home/newcomer
+          artifact="$PWD/client.tgz"
           sudo -n runuser -u newcomer -- env -i PATH="$PATH" HOME=/home/newcomer \
             bash -c 'umask 0002; exec bash "$@"' bash scripts/microsandbox-quickstart.sh before-kvm "$artifact"
           sudo -n usermod -aG kvm newcomer

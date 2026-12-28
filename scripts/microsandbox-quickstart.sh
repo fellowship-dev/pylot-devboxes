@@ -41,7 +41,9 @@ expect_failure() {
 
 set -x
 if [[ $mode == before-kvm ]]; then
-  ! step prerequisites > "$HOME/prerequisites" 2>&1
+  status=0
+  step prerequisites > "$HOME/prerequisites" 2>&1 || status=$?
+  test "$status" -eq 1
   cat "$HOME/prerequisites"
   grep -F 'Your user needs read and write access to /dev/kvm' "$HOME/prerequisites"
   step install
