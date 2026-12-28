@@ -39,23 +39,28 @@ JS
 secret="pylot-spike-$(node -p 'require("node:crypto").randomBytes(16).toString("hex")')"
 digest=$(printf '%s' "$secret" | sha256sum | cut -d ' ' -f 1)
 echo "VM ready before synthetic handoff"
+if pylot devbox prompt "$box" "before handoff" >"$trial/evidence/before-handoff.log" 2>&1; then
+  echo "Prompt was accepted before the synthetic handoff" >&2
+  exit 1
+fi
+grep -F 'HTTP 409' "$trial/evidence/before-handoff.log"
 if printf '%s' "$secret" | PYLOT_DEVBOXES_LOCAL_STATE_DIR="$trial/wrong-state" pylot devbox local-agent-spike "$box" >"$trial/evidence/unauthorized.log" 2>&1; then
   echo "Invalid bearer unexpectedly accepted" >&2
   exit 1
 fi
 grep -F 'HTTP 401' "$trial/evidence/unauthorized.log"
-printf '%s' "$secret" | pylot devbox local-agent-spike "$box" | tee "$trial/evidence/handoff.log"
+printf '%s' "$secret" | pylot devbox local-agent-spike "$box" 2>&1 | tee "$trial/evidence/handoff.log"
 
-turn=$(pylot devbox prompt "$box" "$digest")
+turn=$(pylot devbox prompt "$box" "$digest" 2>"$trial/evidence/prompt-stderr.log")
 test -n "$turn"
-printf 'Prompt queued turn %s\n' "$turn"
-pylot devbox wait "$box" "$turn" --timeout 30 | tee "$trial/evidence/wait.log"
+printf 'Prompt queued turn %s\n' "$turn" | tee "$trial/evidence/prompt.log"
+pylot devbox wait "$box" "$turn" --timeout 30 2>&1 | tee "$trial/evidence/wait.log"
 grep -F 'fake harness accepted synthetic credential as guest user' "$trial/evidence/wait.log"
 grep -F '› done' "$trial/evidence/wait.log"
 pylot devbox turn "$box" "$turn" --json > "$trial/evidence/turn.json"
 jq -re 'select(.status == "done" and .result == "synthetic local turn complete") | .result' "$trial/evidence/turn.json"
-pylot devbox status "$box" > "$trial/evidence/status.txt"
-pylot devbox ls --json > "$trial/evidence/list.json"
+pylot devbox status "$box" > "$trial/evidence/status.txt" 2> "$trial/evidence/status-stderr.log"
+pylot devbox ls --json > "$trial/evidence/list.json" 2> "$trial/evidence/list-stderr.log"
 
 # These SDK reads inspect artifacts of the CLI-started VM. They do not mutate it.
 node --input-type=module - "$box" "$trial/evidence" <<'JS'
@@ -88,14 +93,20 @@ rm -- "$trial/archive-control/layer.gz"
 printf '%s' "$secret" | python3 scripts/microsandbox-spike-scan.py present "$trial/archive-control"
 rm -- "$trial/archive-control/image.tar"
 
+stopped=$box
 pylot devbox down "$box" 2>&1 | tee "$trial/evidence/down.log"
 box=
 test "$(pylot devbox ls --all --json)" = '[]'
-node --input-type=module <<'JS'
+node --input-type=module - "$stopped" <<'JS'
 import assert from "node:assert/strict";
-import { Sandbox } from "microsandbox";
+import { readFileSync } from "node:fs";
+import { Image, Sandbox } from "microsandbox";
 assert.deepEqual((await Sandbox.listWith((builder) => builder)).sandboxes, []);
 console.log("No Microsandbox VM remains after down");
+const history = JSON.parse(readFileSync(process.env.PYLOT_DEVBOXES_LOCAL_STATE_DIR + "/devboxes.json", "utf8"))[process.argv[2]];
+assert.ok(history.terminatedAt);
+assert.ok(await Image.inspect(history.imageRef));
+console.log("Terminated history and the reusable image remain after down");
 JS
 scan absent
 unset secret digest
