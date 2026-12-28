@@ -474,6 +474,15 @@ test("an interrupted directory replacement names its backup and remaining transf
   }
 });
 
+test("a failed cleanup after the copy is installed says DEST has the new copy", () => {
+  const source = write(fresh("source"), { "tool": "new\n" });
+  for (const [from, before, flags] of [[source, {}, []], [join(source, "tool"), {}, []], [join(source, "tool"), { "app": "old\n" }, ["--replace"]]]) {
+    const guest = write(fresh("guest"), before);
+    refused(push(from, "app", { guest, flags, cleanupFails: true }), /Scripted cleanup failure\. DEST has the new copy\. Temporary files may remain in /);
+    assert.equal(readFileSync(join(guest, "app", from === source ? "tool" : ""), "utf8").trim(), "new");
+  }
+});
+
 test("git in the checkout neither commits nor cleans away a directory that push replaced", () => {
   const source = write(fresh("source"), { "tool": "new\n" });
   const guest = write(fresh("guest"), { ".gitignore": "/app/secret\n", "app/tool": "old\n", "app/secret": "private\n" });
