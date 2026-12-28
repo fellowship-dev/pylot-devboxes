@@ -2309,7 +2309,7 @@ export async function run(deps: Deps, args: string[]): Promise<number> {
     // invalid choice) are usage errors; help/version keep 0 and our CommanderErrors (init) keep their code.
     if (err instanceof CommanderError) return err.code.startsWith("commander.") && err.exitCode !== 0 ? EXIT.USAGE : err.exitCode;
     const msg = err instanceof Error ? err.message : String(err);
-    deps.out.error(style(deps.out.color).red(`error: ${msg}`) + "\n");
+    deps.out.error(style(deps.out.color).red(`error: ${redactParserError(msg)}`) + "\n");
     if (err instanceof DevboxUnavailable || err instanceof ResumeFailed || err instanceof RegionUnreadable) return err.exitCode;
     return err instanceof UsageError || err instanceof CapabilityError ? EXIT.USAGE : EXIT.FAILED;
   }

@@ -456,6 +456,19 @@ describe("up local-workspace --claude", () => {
     expect(t.stdout() + t.stderr()).not.toContain(value);
   });
 
+  it.each([
+    ["devbox up", "recipe file not found"],
+    ["--region", "region"],
+    ["skills install --target", "target"],
+    ["mcp doctor", "unknown client"],
+  ])("redacts a token accidentally passed to %s", async (command, diagnostic) => {
+    const t = local();
+    expect(await t.run(...command.split(" "), token)).not.toBe(0);
+    expect(t.stderr()).toContain(diagnostic);
+    expect(t.stderr()).toContain("[redacted]");
+    expect(t.stdout() + t.stderr()).not.toContain(token);
+  });
+
   it("times out when stdin stays open", async () => {
     const t = local();
     let reading!: () => void;
