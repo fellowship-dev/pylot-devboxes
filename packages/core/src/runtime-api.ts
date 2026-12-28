@@ -391,7 +391,6 @@ export function parseDiskUsage(v: unknown): DiskUsage[] | undefined {
  * credentials.
  */
 export const LOCAL_WORKSPACE_MODE = "local-workspace";
-export const LOCAL_WORKSPACE_NO_AGENT = "This local workspace has no agent login. Use pylot devbox exec to run commands.";
 
 export interface LocalWorkspaceBoot {
   mode: typeof LOCAL_WORKSPACE_MODE;

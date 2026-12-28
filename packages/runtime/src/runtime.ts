@@ -1,7 +1,6 @@
 import {
   EXEC_CAPABILITY,
   EXEC_DEFAULT_TIMEOUT_SECONDS,
-  LOCAL_WORKSPACE_NO_AGENT,
   type LocalWorkspaceBoot,
   RUNTIME_CAPABILITIES,
   type AbortReason,
@@ -19,6 +18,7 @@ import {
   type Recipe,
   type RerunStage,
   type RerunStatus,
+  type RuntimeCapability,
   type RuntimeInfo,
   type RuntimeStatus,
   type TraceEventV2,
@@ -398,7 +398,9 @@ export class DevboxRuntime {
 
   /** The capability report on /v1/status (KTD4). */
   get runtimeInfo(): RuntimeInfo {
-    return { version: this.deps.version ?? DEV_RUNTIME_VERSION, capabilities: [...RUNTIME_CAPABILITIES, ...(this.execAvailable ? [EXEC_CAPABILITY] : [])] };
+    const capabilities: RuntimeCapability[] = this.localWorkspace ? ["status.runtime", "turn.sse.resume", "stream"] : [...RUNTIME_CAPABILITIES];
+    if (this.execAvailable) capabilities.push(EXEC_CAPABILITY);
+    return { version: this.deps.version ?? DEV_RUNTIME_VERSION, capabilities };
   }
 
   /** `/` and the workspace, one entry per device; nothing when neither could be read. */
@@ -636,7 +638,7 @@ export class DevboxRuntime {
 
   /** Prompt, exec and renewal: the box is ready, or a diagnosable failure (or rerun) left the control runtime up. */
   private requireReady(): TurnQueue {
-    if (this.localWorkspace) throw new RuntimeError(LOCAL_WORKSPACE_NO_AGENT, 409);
+    if (this.localWorkspace) throw new RuntimeError("This local workspace has no agent login. Use pylot devbox exec to run commands.", 409);
     if (!this.payload) throw new RuntimeError("devbox has not received its boot payload", 409);
     if (!this.controlAvailable) {
       const st = this.status();

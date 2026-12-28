@@ -29,6 +29,6 @@
   },
   "dependencies": {
     "@pylot-devboxes/core": "*",
-    "microsandbox": "0.7.8"
+    "microsandbox": "^0.7.8"
   }
 }

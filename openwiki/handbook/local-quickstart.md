@@ -24,9 +24,22 @@ reading and writing. On a Mac, use Apple silicon and native arm64 Node
 ## 1. Install the client
 
 Use a client that includes `local-workspace`. If your npm release predates
-it, pack a checkout of this source with `npm ci && npm run pack:cli` and set
-`PYLOT_LOCAL_PACKAGE` to the absolute path of the resulting
-`dist/pylot-cli-*.tgz` file before running this block.
+it, first pack the public source with Git and npm.
+
+```sh
+mkdir -p "$HOME/.pylot-local"
+git clone --depth 1 https://github.com/fellowship-dev/pylot-devboxes.git "$HOME/.pylot-local/source"
+(
+  cd "$HOME/.pylot-local/source" &&
+  export npm_config_cache="$HOME/.pylot-local/npm-cache" &&
+  npm ci --include=optional && npm run pack:cli
+)
+for archive in "$HOME"/.pylot-local/source/dist/pylot-cli-*.tgz; do
+  export PYLOT_LOCAL_PACKAGE="$archive"
+done
+```
+
+Install the client in a separate directory for this quickstart.
 
 <!-- quickstart: install -->
 ```sh

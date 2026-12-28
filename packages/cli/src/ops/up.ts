@@ -410,7 +410,7 @@ async function upOnce(ctx: OpsContext, recipe: Recipe, opts: UpOptions, onEvent:
     [TAGS.devboxId]: devboxId,
     [TAGS.recipe]: recipe.name,
     [TAGS.harness]: harness,
-    ...(local ? {} : { [TAGS.harnessAccess]: "direct" }),
+    ...(local ? { [TAGS.localWorkspace]: "true" } : { [TAGS.harnessAccess]: "direct" }),
     [TAGS.managed]: "true",
     ...(model ? { [TAGS.model]: model } : {}),
     ...(restoreFrom ? { [TAGS.restoreFrom]: restoreFrom } : {}),

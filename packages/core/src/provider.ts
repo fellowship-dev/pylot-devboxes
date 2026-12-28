@@ -351,6 +351,7 @@ export const TAGS = {
   recipe: "pylot-devboxes:recipe",
   harness: "pylot-devboxes:harness",
   harnessAccess: "pylot-devboxes:harness-access",
+  localWorkspace: "pylot-devboxes:local-workspace",
   model: "pylot-devboxes:model",
   restoreFrom: "pylot-devboxes:restore-from",
   managed: "pylot-devboxes:managed",

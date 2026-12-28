@@ -81,7 +81,8 @@ export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () 
     try {
       return await load();
     } catch (cause) {
-      throw new Error("Microsandbox could not load. Install pylot-cli with npm --include=optional on a supported host.", { cause });
+      const message = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(`Microsandbox could not load: ${message}. Install pylot-cli with npm --include=optional on a supported host.`, { cause });
     }
   }
   return {
@@ -122,8 +123,17 @@ export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () 
         .labels(spec.labels);
       if (spec.maxLifetimeSeconds !== undefined) builder.maxDuration(spec.maxLifetimeSeconds);
       const sandbox = await builder.create();
-      await sandbox.execDetached(command[0]!, command.slice(1));
-      await sandbox.detach();
+      try {
+        await sandbox.execDetached(command[0]!, command.slice(1));
+        await sandbox.detach();
+      } catch (error) {
+        try {
+          await sandbox.destroy({ force: true });
+        } catch (cleanupError) {
+          throw new Error(`${microsandboxErrorMessage(error)}; could not remove ${spec.name}: ${microsandboxErrorMessage(cleanupError)}`, { cause: error });
+        }
+        throw error;
+      }
       return { name: spec.name, id: sandbox.id, status: "running", labels: spec.labels };
     },
 

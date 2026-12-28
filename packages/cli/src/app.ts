@@ -1423,7 +1423,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
             try { runtime = await (await client(id, { info })).status(); } catch (err) { runtimeError = (err as Error).message; }
             if (runtime) await ops.observeRuntime(info, runtime);
           }
-          out.write(JSON.stringify({ providerName: provider.name, ...(multi ? { region: regionNow() } : {}), provider: info, ...(runtime ? { runtime } : {}), ...(runtimeError ? { runtimeError } : {}) }) + "\n");
+          out.write(JSON.stringify({ providerName: provider.name, ...(multi ? { region: regionNow() } : {}), provider: { ...info, ...(info.tags[TAGS.localWorkspace] === "true" ? { harness: null } : {}) }, ...(runtime ? { runtime } : {}), ...(runtimeError ? { runtimeError } : {}) }) + "\n");
           return;
         }
         const now = clock.now();
@@ -1432,7 +1432,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           ["provider", `${provider.name} (${info.providerId})`],
           ...(multi ? [["region", current().name] as [string, string]] : []),
           ["recipe", info.recipe],
-          ["harness", info.model ? `${info.harness} (${info.model})` : info.harness],
+          ["harness", info.tags[TAGS.localWorkspace] === "true" ? "-" : info.model ? `${info.harness} (${info.model})` : info.harness],
           ["state", info.state],
         ];
         const reason = displayStateReason(info.stateReason);
@@ -1521,14 +1521,14 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         const regional = listIn.length > 1;
         // TIER (U13): from the local recipe of the same name, so it is the recipe's current tier, an estimate.
         const tierOf = priced ? await localTiers() : () => undefined;
-        if (opts.json) writeJson(shown.map(({ d, p }) => ({ ...d, unmanaged: isUnmanaged(d), region: recordRegion(d, p), ...(priced ? { tier: tierOrNull(isUnmanaged(d) ? undefined : tierOf(d.recipe)) } : {}) })));
+        if (opts.json) writeJson(shown.map(({ d, p }) => ({ ...d, ...(d.tags[TAGS.localWorkspace] === "true" ? { harness: null } : {}), unmanaged: isUnmanaged(d), region: recordRegion(d, p), ...(priced ? { tier: tierOrNull(isUnmanaged(d) ? undefined : tierOf(d.recipe)) } : {}) })));
         else out.write(
           table(
             ["ID", "RECIPE", "HARNESS", ...(priced ? ["TIER"] : []), "STATE", "AGE", "EXPIRES", "ENDPOINT", ...(regional ? ["REGION"] : []), ...(owned ? ["OWNER"] : [])],
             shown.map(({ d, p, provider }) => [
               shortId(d.devboxId),
               isUnmanaged(d) ? `${d.recipe ? `${d.recipe} ` : ""}(unmanaged)` : d.recipe,
-              isUnmanaged(d) ? "-" : d.harness,
+              isUnmanaged(d) || d.tags[TAGS.localWorkspace] === "true" ? "-" : d.harness,
               ...(priced ? [(() => { const t = isUnmanaged(d) ? undefined : tierOf(d.recipe); return t ? tierCell(t) : "-"; })()] : []),
               d.state,
               age(d.createdAt, now),
