@@ -1,3 +1,6 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 /**
  * The slice of microsandbox the local provider needs, behind an interface so
  * tests (and other local VMMs) can stand in. `createMicrosandboxClient` is the
@@ -38,6 +41,8 @@ export interface LocalSandboxSummary {
 }
 
 export interface LocalSandboxClient {
+  checkInstalled?(): Promise<void>;
+  hasImage?(tag: string): Promise<boolean>;
   /** Import a `docker save` tarball / OCI layout into the image cache under `tag`. */
   loadImage(archivePath: string, tag: string): Promise<void>;
   create(spec: LocalSandboxSpec): Promise<LocalSandboxSummary>;
@@ -72,14 +77,34 @@ export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () 
     return s;
   };
 
+  async function sdk(): Promise<Microsandbox> {
+    try {
+      return await load();
+    } catch (cause) {
+      throw new Error("Microsandbox could not load. Install pylot-cli with npm --include=optional on a supported host.", { cause });
+    }
+  }
   return {
+    async checkInstalled() { await sdk(); },
+
+    async hasImage(tag) {
+      const m = await sdk();
+      try {
+        await m.Image.inspect(tag);
+        return true;
+      } catch (error) {
+        if (error instanceof Error && error.name === "ImageNotFoundError") return false;
+        throw error;
+      }
+    },
+
     async loadImage(archivePath, tag) {
-      const m = await load();
+      const m = await sdk();
       await m.Image.load(archivePath, { tag });
     },
 
     async create(spec) {
-      const m = await load();
+      const m = await sdk();
       let command = spec.command;
       if (!command) {
         const detail = await m.Image.inspect(spec.image);
@@ -103,7 +128,7 @@ export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () 
     },
 
     async get(name) {
-      const m = await load();
+      const m = await sdk();
       try {
         return summary(await m.Sandbox.get(name));
       } catch (err) {
@@ -113,7 +138,7 @@ export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () 
     },
 
     async list(labels) {
-      const m = await load();
+      const m = await sdk();
       const out: LocalSandboxSummary[] = [];
       let cursor: string | undefined;
       do {
@@ -128,18 +153,25 @@ export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () 
     },
 
     async pause(name) {
-      const m = await load();
+      const m = await sdk();
       await (await m.Sandbox.get(name)).pause();
     },
 
     async resume(name) {
-      const m = await load();
+      const m = await sdk();
       await (await m.Sandbox.get(name)).resume();
     },
 
     async destroy(name) {
-      const m = await load();
+      const m = await sdk();
       await (await m.Sandbox.get(name)).destroy({ force: true });
     },
   };
+}
+
+export function microsandboxErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (!/catalog ancestor .*permits path substitution/i.test(message)) return message;
+  const root = process.env.MSB_HOME || join(homedir(), ".microsandbox");
+  return `${message}. Microsandbox storage is under ${root}. Set MSB_HOME to an absolute directory under a trusted, user-owned path.`;
 }

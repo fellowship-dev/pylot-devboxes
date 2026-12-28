@@ -10,6 +10,7 @@ import {
   EXEC_DEFAULT_TIMEOUT_SECONDS,
   EXEC_MAX_TIMEOUT_SECONDS,
   HarnessIdSchema,
+  LOCAL_WORKSPACE_RECIPE,
   isAccessDenied,
   RecipeError,
   ABORT_REASONS,
@@ -460,7 +461,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
   const render: EventSink = (e) => {
     if (e.type === "devbox.created") {
       out.write(e.devboxId + "\n");
-      out.error(`devbox ${shortId(e.devboxId)} booting from build ${e.buildId} (${e.harness}${e.model ? `, ${e.model}` : ""})\n`);
+      out.error(`devbox ${shortId(e.devboxId)} booting from build ${e.buildId} (${e.localWorkspace ? "local workspace" : e.harness}${e.model ? `, ${e.model}` : ""})\n`);
     } else if (e.type === "devbox.phase") out.error(`devbox ${shortId(e.devboxId)}: ${e.phase}\n`);
     else if (e.type === "devbox.notice") out.error(`${e.message}\n`);
     else out.write(renderEvent(e.event, st));
@@ -806,6 +807,11 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         } catch (err) {
           throw new UserError((err as Error).message);
         }
+        const buildProfiles = targets ?? [current()];
+        // Local build inputs can fetch source archives. Check the host first.
+        await Promise.all(buildProfiles.map(async (p) => {
+          if (profileConfig(loaded, p).provider === "microsandbox") await (await providerFor(p)).checkBuildHost?.();
+        }));
         const bake = recipe.source === "bake";
         if (Object.keys(sourceDirs).length && !bake) throw new UserError(`--source-dir needs a recipe with source: bake ("${recipe.name}" uses ${recipe.source})`);
         const dockerfile = recipe.image.dockerfile ? await recipes.readRelative(name, recipe.image.dockerfile) : undefined;
@@ -852,6 +858,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         if (!targets) {
           const provider = await getProvider();
           const ref = await provider.buildImage(await specFor(current()));
+          if (provider.name === "microsandbox" && ref.status === "failed") throw new UserError(ref.error ?? "local image build failed");
           out.write(ref.buildId + "\n");
           const code = opts.wait ? await waitBuild(provider, ref.buildId) : EXIT.DONE;
           // Without --wait the group may not exist yet; then the next up sets it.
@@ -864,7 +871,9 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           targets.map(async (p) => {
             try {
               const provider = await providerFor(p);
-              return { p, provider, ref: await provider.buildImage(await specFor(p)) };
+              const ref = await provider.buildImage(await specFor(p));
+              if (provider.name === "microsandbox" && ref.status === "failed") throw new UserError(ref.error ?? "local image build failed");
+              return { p, provider, ref };
             } catch (err) {
               out.error(st.red(`error: ${p.name}: ${(err as Error).message}`) + "\n");
               return { p };
@@ -1036,7 +1045,31 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         if (opts.keepFailed && !opts.wait) throw new UsageError("--keep-failed applies to up --wait: without --wait, up never terminates the box");
         if (opts.terminateFailed && !opts.wait) throw new UsageError("--terminate-failed applies to up --wait: without --wait, up never terminates the box");
         if (opts.terminateFailed && opts.keepFailed) throw new UsageError("give --keep-failed or --terminate-failed, not both");
-        return up(await recipes.load(name), opts);
+        const { profile, config } = selected();
+        if (name !== LOCAL_WORKSPACE_RECIPE.name || config.provider !== "microsandbox" || config.brokerOperatorUrl || config.brokerDevboxUrl) {
+          return up(await recipes.load(name), opts);
+        }
+        if (opts.harness || opts.model || opts.codexBackend || opts.restoreFrom || opts.captureDebug || opts.captureDebugHours || opts.direct !== undefined || opts.build !== "latest") {
+          throw new UsageError("local-workspace supports command execution only. Remove the build, agent, restore or capture option.");
+        }
+        const provider = await providerFor(profile);
+        await provider.checkBuildHost?.();
+        const bundler = await getBundler();
+        const recipe = LOCAL_WORKSPACE_RECIPE;
+        const cached = (await provider.listBuilds(recipe.name)).find((b) =>
+          b.status === "succeeded" && b.harnesses?.length === 0 && b.runtimeVersion === bundler.version);
+        let build = cached && (await provider.hasBuildImage?.(cached.imageRef) ?? true) ? cached : undefined;
+        if (!build) {
+          out.error("Building the local workspace image on this computer. The first start downloads its base image.\n");
+          build = await provider.buildImage({
+            recipe,
+            runtimeBundle: await bundler.bundle(),
+            repoShas: {},
+            ...(bundler.version ? { runtimeVersion: bundler.version } : {}),
+          });
+          if (build.status !== "succeeded") throw new UserError(build.error ?? "local workspace image build failed");
+        }
+        return up(recipe, { ...opts, resolved: { build } }, profile);
       }),
     );
 

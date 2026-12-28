@@ -68,7 +68,7 @@ export interface OpsContext extends OpsDeps {
 
 /** Progress an operation reports while it runs, in the order it happens. */
 export type OpsEvent =
-  | { type: "devbox.created"; devboxId: string; buildId: string; harness: HarnessId; model?: string }
+  | { type: "devbox.created"; devboxId: string; buildId: string; harness: HarnessId; model?: string; localWorkspace?: true }
   /** Runtime boot phase, reported once per change; "waiting" is reported as "booting". */
   | { type: "devbox.phase"; devboxId: string; phase: string }
   /** A one-line progress note, e.g. a quota retry's wait. */

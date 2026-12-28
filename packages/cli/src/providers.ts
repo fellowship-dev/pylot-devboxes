@@ -17,7 +17,10 @@ export const PROVIDER_PACKAGES: Record<ProviderName, string> = {
 
 /** Provider options from the CLI config. */
 export function providerOptions(config: CliConfig): Record<string, unknown> {
-  if (config.provider === "microsandbox") return {};
+  if (config.provider === "microsandbox") {
+    const stateDir = process.env.PYLOT_DEVBOXES_LOCAL_STATE_DIR;
+    return stateDir ? { stateDir } : {};
+  }
   const missing = (["region", "bucket", "executionRoleArn"] as const).filter((k) => !config[k]);
   if (missing.length) throw new Error(`provider lambda-microvm needs ${missing.join(", ")} (see: pylot devbox config)`);
   const { region, bucket, executionRoleArn, buildRoleArn, namespace, workloadSecretPrefix } = config;

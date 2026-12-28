@@ -390,6 +390,14 @@ export function parseDiskUsage(v: unknown): DiskUsage[] | undefined {
  * or an env var locally). Carries a broker session token, never provider
  * credentials.
  */
+export const LOCAL_WORKSPACE_MODE = "local-workspace";
+export const LOCAL_WORKSPACE_NO_AGENT = "This local workspace has no agent login. Use pylot devbox exec to run commands.";
+
+export interface LocalWorkspaceBoot {
+  mode: typeof LOCAL_WORKSPACE_MODE;
+  devboxId: string;
+}
+
 export interface BootPayload {
   devboxId: string;
   recipe: string;

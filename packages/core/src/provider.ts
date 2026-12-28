@@ -176,7 +176,11 @@ export interface DevboxProvider {
   readonly name: string;
   readonly capabilities: ProviderCapabilities;
 
+  /** Check host virtualization and the OCI builder before preparing build inputs. */
+  checkBuildHost?(): Promise<void>;
   buildImage(spec: ImageBuildSpec): Promise<BuildRef>;
+  /** Whether an image still exists in a provider cache that can be cleared independently. */
+  hasBuildImage?(imageRef: string): Promise<boolean>;
   getBuild(buildId: string): Promise<BuildRef>;
   listBuilds(recipe?: string): Promise<BuildRef[]>;
 
