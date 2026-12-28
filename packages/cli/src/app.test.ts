@@ -457,13 +457,13 @@ describe("up local-workspace --claude", () => {
   });
 
   it.each([
-    ["devbox up", "recipe file not found"],
-    ["--region", "region"],
-    ["skills install --target", "target"],
-    ["mcp doctor", "unknown client"],
-  ])("redacts a token accidentally passed to %s", async (command, diagnostic) => {
+    [["devbox", "up", token], "recipe file not found"],
+    [["--region", token, "devbox", "ls"], "no region profile"],
+    [["skills", "install", "--target", token], "unknown target"],
+    [["mcp", "doctor", token], "unknown client"],
+  ])("redacts a token accidentally passed in %j", async (args, diagnostic) => {
     const t = local();
-    expect(await t.run(...command.split(" "), token)).not.toBe(0);
+    expect(await t.run(...args)).not.toBe(0);
     expect(t.stderr()).toContain(diagnostic);
     expect(t.stderr()).toContain("[redacted]");
     expect(t.stdout() + t.stderr()).not.toContain(token);
