@@ -61,7 +61,7 @@ def inspect(paths, marker):
 
 
 marker = sys.stdin.buffer.read()
-if not re.fullmatch(rb"sk-ant-oat01-pylot-invalid-[a-f0-9]{32}", marker):
+if not re.fullmatch(rb"(?:sk-ant-oat01-pylot-invalid|pylot-codex-invalid)-[a-f0-9]{32}", marker):
     raise SystemExit("Expected a synthetic local-agent marker on stdin")
 found = inspect(sys.argv[2:], marker)
 if found != (sys.argv[1] == "present"):

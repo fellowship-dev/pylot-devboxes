@@ -1,3 +1,4 @@
+import { localOutputRedactor, redactLocalEvent } from "./diagnosis.js";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
@@ -128,6 +129,7 @@ export const nodeExecSpawner: ExecSpawner = (argv, opts) => {
 
 export interface ExecStart {
   argv: string[];
+  redactions?: readonly string[];
   cwd: string;
   timeoutMs: number;
   env: Record<string, string>;
@@ -164,6 +166,7 @@ interface Running {
   stop?: { status: TurnStatus; error: string; exitCode: number; timedOut?: boolean; abortReason?: AbortReason };
   timers: Array<ReturnType<typeof setTimeout>>;
   ended: Promise<void>;
+  flushOutput: () => void;
 }
 
 export class ExecRegistry {
@@ -212,22 +215,25 @@ export class ExecRegistry {
   }
 
   start(req: ExecStart): Turn {
+    const secrets = req.redactions ?? [];
     const at = this.now();
     const id = this.newId();
-    const turn: Turn = { id, kind: "exec", prompt: `$ ${commandLine(req.argv)}`, status: "running", createdAt: at.toISOString(), startedAt: at.toISOString(), events: [] };
+    const turn: Turn = { id, kind: "exec", prompt: `$ ${commandLine(redactLocalEvent(req.argv, secrets))}`, status: "running", createdAt: at.toISOString(), startedAt: at.toISOString(), events: [] };
     this.records.set(id, turn);
     this.opts.observe?.(turn, { kind: "start" });
-    this.record(turn, { type: "tool_use", id, name: "exec", input: { argv: req.argv, cwd: req.cwd, timeoutSeconds: req.timeoutMs / 1000 } });
+    this.record(turn, { type: "tool_use", id, name: "exec", input: redactLocalEvent({ argv: req.argv, cwd: req.cwd, timeoutSeconds: req.timeoutMs / 1000 }, secrets) });
     const proc = this.spawner(req.argv, { cwd: req.cwd, env: req.env, ...(req.user ? { uid: req.user.uid, gid: req.user.gid } : {}) });
     let resolveEnded!: () => void;
-    const r: Running = { turn, proc, started: at.getTime(), bytes: 0, truncated: false, timers: [], ended: new Promise((res) => (resolveEnded = res)) };
+    const flushers: Array<() => void> = [];
+    const r: Running = { turn, proc, started: at.getTime(), bytes: 0, truncated: false, timers: [], flushOutput: () => { for (const flush of flushers) flush(); }, ended: new Promise((res) => (resolveEnded = res)) };
     this.running.set(id, r);
     this.evict();
     const max = this.opts.outputMaxBytes ?? EXEC_OUTPUT_MAX_BYTES;
     for (const stream of ["stdout", "stderr"] as const) {
-      proc.onOutput(stream, (text) => {
+      const safe = localOutputRedactor(secrets);
+      const output = (text: string, flush = false) => {
         if (r.truncated || this.running.get(id) !== r) return;
-        let chunk = text;
+        let chunk = safe(text, flush);
         const size = Buffer.byteLength(chunk);
         if (r.bytes + size > max) {
           chunk = Buffer.from(chunk).subarray(0, max - r.bytes).toString("utf8").replace(/�$/, "");
@@ -236,12 +242,14 @@ export class ExecRegistry {
         r.bytes += Buffer.byteLength(chunk);
         if (chunk) this.record(turn, { type: "tool_result", id, name: stream, output: chunk });
         if (r.truncated) this.record(turn, { type: "warning", message: `exec output truncated at ${max} bytes; the rest was dropped` });
-      });
+      };
+      proc.onOutput(stream, output);
+      flushers.push(() => output("", true));
     }
     const limit = setTimeout(() => this.stop(r, { status: "failed", error: `exec timed out after ${req.timeoutMs / 1000}s; its process group was killed`, exitCode: EXEC_TIMEOUT_EXIT_CODE, timedOut: true }), req.timeoutMs);
     r.timers.push(limit);
     void proc.exited.then(async ({ code, signal, error }) => {
-      if (error) this.record(turn, { type: "tool_result", id, name: "stderr", output: `${error}\n` });
+      if (error) this.record(turn, { type: "tool_result", id, name: "stderr", output: redactLocalEvent(`${error}\n`, secrets) });
       const exitCode = code ?? 128 + (signal ? (osConstants.signals[signal] ?? 0) : 0);
       if (!error && proc.closed && this.running.get(id) === r) {
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -327,6 +335,7 @@ export class ExecRegistry {
   private finish(r: Running, how: NonNullable<Running["stop"]>): void {
     const { turn } = r;
     if (this.running.get(turn.id) !== r) return;
+    r.flushOutput();
     this.running.delete(turn.id);
     for (const t of r.timers) clearTimeout(t);
     // Every finish, not only a stop: nothing an exec started outlives its record.

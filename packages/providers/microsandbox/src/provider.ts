@@ -8,9 +8,9 @@ import {
   DevboxNotFoundError,
   DevboxProviderError,
   RUNTIME_PORT,
-  DEFAULT_CLAUDE_CODE_VERSION,
+  LOCAL_AGENT_PACKAGES,
   isLocalWorkspaceRecipe,
-  LOCAL_CLAUDE_RECIPE,
+  localWorkspaceAgent,
   TAGS,
   type BuildRef,
   type DevboxEndpoint,
@@ -121,7 +121,7 @@ export interface LocalDockerfileInput {
 export function renderMicrosandboxDockerfile(input: LocalDockerfileInput, baseImage = DEFAULT_BASE_IMAGE, nodeImage = DEFAULT_NODE_IMAGE): string {
   const { recipe } = input;
   const workspace = isLocalWorkspaceRecipe(recipe);
-  const claude = recipe === LOCAL_CLAUDE_RECIPE;
+  const agent = localWorkspaceAgent(recipe);
   let first: string[];
   if (recipe.image.dockerfile) {
     if (input.dockerfile === undefined) throw new DevboxProviderError(`recipe sets image.dockerfile "${recipe.image.dockerfile}" but its contents were not provided`, "permanent");
@@ -156,9 +156,9 @@ export function renderMicrosandboxDockerfile(input: LocalDockerfileInput, baseIm
       "RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /opt/devbox/bin/npm \\",
       " && npm install -g --prefix /opt/devbox @anthropic-ai/claude-code @openai/codex && npm cache clean --force",
     ] : []),
-    ...(claude ? [
+    ...(agent ? [
       "ENV PATH=/opt/devbox/bin:$PATH",
-      `RUN npm install -g --prefix /opt/devbox @anthropic-ai/claude-code@${DEFAULT_CLAUDE_CODE_VERSION} && npm cache clean --force`,
+      `RUN npm install -g --prefix /opt/devbox ${LOCAL_AGENT_PACKAGES[agent]} && npm cache clean --force`,
     ] : []),
     `COPY runtime/ ${RUNTIME_DIR}/`,
     "COPY devbox/recipe.json /opt/devbox/recipe.json",
@@ -379,10 +379,11 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
       const tag = `pylot-devboxes/${recipe}:${buildId.replace(/-/g, "").slice(0, 12)}`;
       // Local images never fetch recipe secrets at build time (no bake snapshot), so none is ever baked in.
       const workspace = isLocalWorkspaceRecipe(spec.recipe);
+      const agent = localWorkspaceAgent(spec.recipe);
       const ref: BuildRef = {
         buildId, recipe, imageRef: tag, status: "building", createdAt: now().toISOString(),
         repoShas: spec.repoShas, secrets: { kind: "none" },
-        ...(workspace ? { harnesses: spec.recipe === LOCAL_CLAUDE_RECIPE ? ["claude"] : [] } : {}),
+        ...(workspace ? { harnesses: agent ? [agent] : [] } : {}),
         ...(spec.runtimeVersion ? { runtimeVersion: spec.runtimeVersion } : {}),
       };
       let work: string | undefined;

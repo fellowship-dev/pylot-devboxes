@@ -317,6 +317,7 @@ export type Recipe = z.infer<typeof RecipeSchema>;
 export type RecipeInput = z.input<typeof RecipeSchema>;
 
 /** The brokerless microsandbox recipe. Recipe files still require a repository. */
+export const DEFAULT_CODEX_VERSION = "0.162.1";
 export const DEFAULT_CLAUDE_CODE_VERSION = "2.1.296";
 
 export const LOCAL_WORKSPACE_RECIPE: Recipe = RecipeFields.extend({ repos: z.tuple([]) }).parse({
@@ -327,14 +328,32 @@ export const LOCAL_WORKSPACE_RECIPE: Recipe = RecipeFields.extend({ repos: z.tup
   idleSuspendSeconds: 0,
 });
 
-export const LOCAL_CLAUDE_RECIPE: Recipe = {
-  ...LOCAL_WORKSPACE_RECIPE,
-  name: "local-workspace-claude",
-  harness: { ...LOCAL_WORKSPACE_RECIPE.harness, default: "claude" },
+export const LOCAL_AGENT_RECIPES = {
+  claude: localAgentRecipe("claude"),
+  codex: localAgentRecipe("codex"),
 };
 
+function localAgentRecipe(agent: keyof typeof LOCAL_AGENT_PACKAGES): Recipe {
+  return {
+    ...LOCAL_WORKSPACE_RECIPE,
+    name: `local-workspace-${agent}`,
+    harness: { ...LOCAL_WORKSPACE_RECIPE.harness, default: agent },
+  };
+}
+
+export const LOCAL_AGENT_PACKAGES = {
+  claude: `@anthropic-ai/claude-code@${DEFAULT_CLAUDE_CODE_VERSION}`,
+  codex: `@openai/codex@${DEFAULT_CODEX_VERSION}`,
+};
+
+export function localWorkspaceAgent(recipe: Recipe): keyof typeof LOCAL_AGENT_RECIPES | undefined {
+  if (recipe === LOCAL_AGENT_RECIPES.claude) return "claude";
+  if (recipe === LOCAL_AGENT_RECIPES.codex) return "codex";
+  return undefined;
+}
+
 export function isLocalWorkspaceRecipe(recipe: Recipe): boolean {
-  return recipe === LOCAL_WORKSPACE_RECIPE || recipe === LOCAL_CLAUDE_RECIPE;
+  return recipe === LOCAL_WORKSPACE_RECIPE || localWorkspaceAgent(recipe) !== undefined;
 }
 
 export class RecipeError extends Error {

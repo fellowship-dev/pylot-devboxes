@@ -216,10 +216,10 @@ export function createRuntimeServer(opts: ServerOptions): Server {
         const status = runtime.status();
         return send(res, 200, { ...status, runtime: { ...status.runtime!, hookAuth: hookCallers.mode } });
       }
-      case RUNTIME_ROUTES.localClaudeToken:
+      case RUNTIME_ROUTES.localAgentCredential:
         want("POST");
-        if (!opts.apiToken) throw new HttpError(404, "local Claude was not enabled");
-        return send(res, 200, await runtime.activateLocalClaude(await readJson(req)));
+        if (!opts.apiToken) throw new HttpError(404, "local agent was not enabled");
+        return send(res, 200, await runtime.activateLocalAgent(await readJson(req)));
       case RUNTIME_ROUTES.prompt:
         want("POST");
         return send(res, 202, runtime.prompt(parsePrompt(await readJson(req))));
