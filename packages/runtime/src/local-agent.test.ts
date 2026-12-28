@@ -124,9 +124,9 @@ it("passes a Codex access token only to the guest login stdin", async () => {
   const t = await start({ agent: "codex" });
   expect((await t.send(JSON.stringify(ACCESS))).status).toBe(200);
   expect(t.login).toHaveBeenCalledExactlyOnceWith("codex", ["login", "--with-access-token"], expect.objectContaining({
-    input: ACCESS + "\n", uid: 1234, gid: 1234, env: expect.objectContaining({ CODEX_HOME: "/home/dev/.codex" }),
+    input: ACCESS + "\n", uid: 1234, gid: 1234, env: expect.objectContaining({ HOME: "/home/dev" }),
   }));
-  expect(JSON.stringify(t.login.mock.calls[0]![2])).not.toContain("CODEX_ACCESS_TOKEN");
+  expect(JSON.stringify(t.login.mock.calls[0]![2])).not.toMatch(/CODEX_ACCESS_TOKEN|CODEX_HOME/);
   expect(t.runtime.status().harness).toBe("codex");
 });
 

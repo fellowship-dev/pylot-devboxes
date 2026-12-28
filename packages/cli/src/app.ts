@@ -11,6 +11,7 @@ import {
   EXEC_DEFAULT_TIMEOUT_SECONDS,
   EXEC_MAX_TIMEOUT_SECONDS,
   HarnessIdSchema,
+  RUNTIME_ROUTES,
   LOCAL_CREDENTIAL_HINT,
   LOCAL_CREDENTIAL_MAX_BYTES,
   LOCAL_AGENT_RECIPES,
@@ -1098,7 +1099,9 @@ export function createProgram(deps: Deps, parserSecrets: readonly string[] = [])
         const bundler = await getBundler();
         const recipe = agent ? LOCAL_AGENT_RECIPES[agent] : LOCAL_WORKSPACE_RECIPE;
         const cached = (await provider.listBuilds(recipe.name)).find((b) =>
-          b.status === "succeeded" && (agent ? b.harnesses?.includes(agent) : b.harnesses?.length === 0)
+          b.status === "succeeded" && (agent
+            ? b.harnesses?.includes(agent) && b.localAgentCredentialRoute === RUNTIME_ROUTES.localAgentCredential
+            : b.harnesses?.length === 0)
           && b.runtimeVersion === bundler.version);
         let build = cached && (await provider.hasBuildImage?.(cached.imageRef) ?? true) ? cached : undefined;
         if (!build) {
@@ -1488,7 +1491,7 @@ export function createProgram(deps: Deps, parserSecrets: readonly string[] = [])
             try { runtime = await (await client(id, { info })).status(); } catch (err) { runtimeError = (err as Error).message; }
             if (runtime) await ops.observeRuntime(info, runtime);
           }
-          writeJson({ providerName: provider.name, ...(multi ? { region: regionNow() } : {}), provider: { ...info, ...(info.tags[TAGS.localWorkspace] === "true" && !info.tags[TAGS.localAgent] ? { harness: null } : {}) }, ...(runtime ? { runtime } : {}), ...(runtimeError ? { runtimeError } : {}) });
+          writeJson({ providerName: provider.name, ...(multi ? { region: regionNow() } : {}), provider: { ...info, ...(isPlainLocalWorkspace(info) ? { harness: null } : {}) }, ...(runtime ? { runtime } : {}), ...(runtimeError ? { runtimeError } : {}) });
           return;
         }
         const now = clock.now();
@@ -1497,7 +1500,7 @@ export function createProgram(deps: Deps, parserSecrets: readonly string[] = [])
           ["provider", `${provider.name} (${info.providerId})`],
           ...(multi ? [["region", current().name] as [string, string]] : []),
           ["recipe", info.recipe],
-          ["harness", info.tags[TAGS.localWorkspace] === "true" && !info.tags[TAGS.localAgent] ? "-" : info.model ? `${info.harness} (${info.model})` : info.harness],
+          ["harness", isPlainLocalWorkspace(info) ? "-" : info.model ? `${info.harness} (${info.model})` : info.harness],
           ["state", info.state],
         ];
         const reason = displayStateReason(info.stateReason);
@@ -1586,14 +1589,14 @@ export function createProgram(deps: Deps, parserSecrets: readonly string[] = [])
         const regional = listIn.length > 1;
         // TIER (U13): from the local recipe of the same name, so it is the recipe's current tier, an estimate.
         const tierOf = priced ? await localTiers() : () => undefined;
-        if (opts.json) writeJson(shown.map(({ d, p }) => ({ ...d, ...(d.tags[TAGS.localWorkspace] === "true" && !d.tags[TAGS.localAgent] ? { harness: null } : {}), unmanaged: isUnmanaged(d), region: recordRegion(d, p), ...(priced ? { tier: tierOrNull(isUnmanaged(d) ? undefined : tierOf(d.recipe)) } : {}) })));
+        if (opts.json) writeJson(shown.map(({ d, p }) => ({ ...d, ...(isPlainLocalWorkspace(d) ? { harness: null } : {}), unmanaged: isUnmanaged(d), region: recordRegion(d, p), ...(priced ? { tier: tierOrNull(isUnmanaged(d) ? undefined : tierOf(d.recipe)) } : {}) })));
         else out.write(
           table(
             ["ID", "RECIPE", "HARNESS", ...(priced ? ["TIER"] : []), "STATE", "AGE", "EXPIRES", "ENDPOINT", ...(regional ? ["REGION"] : []), ...(owned ? ["OWNER"] : [])],
             shown.map(({ d, p, provider }) => [
               shortId(d.devboxId),
               isUnmanaged(d) ? `${d.recipe ? `${d.recipe} ` : ""}(unmanaged)` : d.recipe,
-              isUnmanaged(d) || d.tags[TAGS.localWorkspace] === "true" && !d.tags[TAGS.localAgent] ? "-" : d.harness,
+              isUnmanaged(d) || isPlainLocalWorkspace(d) ? "-" : d.harness,
               ...(priced ? [(() => { const t = isUnmanaged(d) ? undefined : tierOf(d.recipe); return t ? tierCell(t) : "-"; })()] : []),
               d.state,
               age(d.createdAt, now),
@@ -2297,6 +2300,10 @@ export function ownerOf(d: DevboxInfo): string | undefined {
   const label = d.tags[TAGS.label];
   if (label && client) return `${label} (${client})`;
   return label || client || undefined;
+}
+
+function isPlainLocalWorkspace(box: DevboxInfo): boolean {
+  return box.tags[TAGS.localWorkspace] === "true" && !box.tags[TAGS.localAgent] && !box.tags[TAGS.localClaude];
 }
 
 function expiresIn(d: DevboxInfo, provider: DevboxProvider, now: Date): string {

@@ -419,7 +419,8 @@ describe.each([
     const t = setup({ config: { brokerDevboxUrl: undefined } });
     t.provider.builds = [
       { ...succeeded("plain", ago(5)), recipe: `local-workspace-${agent}`, harnesses: [] },
-      { ...succeeded("agent", ago(10)), recipe: `local-workspace-${agent}`, harnesses: [agent] },
+      { ...succeeded("old-agent", ago(7)), recipe: `local-workspace-${agent}`, harnesses: [agent] },
+      { ...succeeded("agent", ago(10)), recipe: `local-workspace-${agent}`, harnesses: [agent], localAgentCredentialRoute: "/v1/local-agent-credential" },
     ];
     return t;
   }

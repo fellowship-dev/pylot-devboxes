@@ -9,6 +9,7 @@ import {
   DevboxProviderError,
   RUNTIME_PORT,
   LOCAL_AGENT_PACKAGES,
+  RUNTIME_ROUTES,
   isLocalWorkspaceRecipe,
   localWorkspaceAgent,
   TAGS,
@@ -384,6 +385,7 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
         buildId, recipe, imageRef: tag, status: "building", createdAt: now().toISOString(),
         repoShas: spec.repoShas, secrets: { kind: "none" },
         ...(workspace ? { harnesses: agent ? [agent] : [] } : {}),
+        ...(agent ? { localAgentCredentialRoute: RUNTIME_ROUTES.localAgentCredential } : {}),
         ...(spec.runtimeVersion ? { runtimeVersion: spec.runtimeVersion } : {}),
       };
       let work: string | undefined;

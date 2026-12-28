@@ -28,8 +28,8 @@ export PYLOT_DEVBOXES_LOCAL_STATE_DIR="$local_codex/state"
 export MSB_HOME="$local_codex/msb"
 ```
 
-Run the matching command below and continue only once it prints a workspace ID
-into the `box` variable. Send the credential through stdin after disabling shell
+Run the matching command below. Continue after it saves the workspace ID
+in the `box` variable. Send the credential through stdin after disabling shell
 tracing. Avoid putting it in a shell command, an environment variable, or a
 new host file.
 

@@ -227,7 +227,7 @@ export class DevboxRuntime {
       const base = { ...this.config.baseEnv, PATH: sanitizedPath(this.config.baseEnv.PATH) };
       const env = credential.kind === "claude"
         ? harness.environment({ mode: "direct", credentials: { claudeOauthToken: value } }, { home, base })
-        : { ...base, HOME: home, CODEX_HOME: join(home, ".codex") };
+        : { ...base, HOME: home };
 
       if (credential.kind === "access-token") {
         const login = await this.deps.exec("codex", ["login", "--with-access-token"], {
