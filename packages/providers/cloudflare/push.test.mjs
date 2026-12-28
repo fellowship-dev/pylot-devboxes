@@ -27,7 +27,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { ExecRegistry } from "${dist("runtime/dist/exec.js")}";
 import { createRuntimeServer } from "${dist("runtime/dist/server.js")}";
-const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, holdClose, twice, cut = {}, hang = {}, limits = {}, appear, retake, vanish, installFails, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, between, gone, unread = 0, blind, bodiless } = JSON.parse(process.env.SCRIPT);
+const { states = [{ state: "ready" }], fail, down, damage, interrupt, lost, holdClose, twice, cut = {}, hang = {}, limits = {}, appear, retake, vanish, installFails, cleanupFails, seed, seeded, moved, full, unstopped, signal, again, after = 3, slow = 0, unpacking, between, gone, unread = 0, blind, bodiless } = JSON.parse(process.env.SCRIPT);
 let { drop = 0, refuse = 0 } = JSON.parse(process.env.SCRIPT), running, unreadable = unread;
 // Sends the scripted signal, and a second one if the script has \`again\`.
 function interruptIn(ms) {
@@ -56,7 +56,10 @@ const runtime = {
     log(step);
     if ((argv[3] === "run" && !drop && !unpacking) || argv[3] === "alone") interruptIn(500);
     if (argv[3] === "run" && gone) states.splice(0, states.length, { state: "terminated", endReason: "container_exited" });
-    if (step === "drop") copied = true;
+    if (step === "drop") {
+      copied = true;
+      if (cleanupFails) throw new Error("Scripted drop failure");
+    }
     // In use, a copy that a signal ended leaves this file, which ends with the box.
     if (step === "open" && unpacking && signal) process.on("exit", () => rmSync(argv[6], { force: true }));
     if (step === "part") parts++;
@@ -74,6 +77,10 @@ const runtime = {
     if (step === "close" && installFails) {
       argv[2] = 'const fs = require("node:fs"), rename = fs.renameSync; fs.renameSync = (from, to) => {' +
         'if (from.endsWith("-work/tree")) throw Error("Scripted install failure"); return rename(from, to); }; ' + argv[2];
+    }
+    if (step === "close" && cleanupFails) {
+      argv[2] = 'const fs = require("node:fs"), rm = fs.rmSync; fs.rmSync = (path, options) => {' +
+        'if (path.endsWith("-work")) throw Error("Scripted cleanup failure"); return rm(path, options); }; ' + argv[2];
     }
     if (step === "close" && vanish) rmSync(argv[5], { recursive: true });
     if (step === "close" && holdClose) {
@@ -100,6 +107,7 @@ async function listen(server) {
   return "http://127.0.0.1:" + server.address().port;
 }
 const local = await listen(createRuntimeServer({ runtime, apiToken: "fixture" })), real = globalThis.fetch;
+const { missingStream, missingRecord } = JSON.parse(process.env.SCRIPT);
 // Accepts every request and answers none. \`limits\` shortens a limit of the client.
 const silent = await listen(createServer(() => {}));
 const later = globalThis.setTimeout, limit = AbortSignal.timeout;
@@ -111,6 +119,11 @@ globalThis.fetch = async (url, init) => {
   if (bodiless && pathname.endsWith("/abort")) init = { ...init, body: undefined };
   if (!pathname.startsWith("/__devbox/")) {
     const kind = init.body ? JSON.parse(init.body).argv?.[4] : "events";
+    if (missingStream && pathname.endsWith("/events")) {
+      log("missing stream");
+      return new Response(null, { status: 404 });
+    }
+    if (missingRecord && pathname.startsWith("/v1/turns/") && !pathname.endsWith("/events")) return Response.json({ error: "turn not found" }, { status: 404 });
     if (hang[kind]-- > 0) {
       if (interrupt === "silence") setTimeout(interruptOnce, 200);
       return real(silent + pathname, init);
@@ -447,6 +460,35 @@ test("push --replace protects directories on failures and when DEST changes", ()
   assert.deepEqual(snapshot(join(guest, "new")), snapshot(source));
 });
 
+test("an interrupted directory replacement names its backup and remaining transfer paths", () => {
+  const source = write(fresh("source"), { "tool": "new\n" });
+  const flags = ["--replace"];
+  for (const script of [{ holdClose: true }, { cleanupFails: true }]) {
+    const guest = write(fresh("guest"), { "app/tool": "old\n" });
+    const { stderr, calls } = refused(push(source, "app", { guest, flags, ...script }),
+      script.cleanupFails ? /Scripted cleanup failure/ : /HTTP 500/);
+    assert.ok(calls.includes("drop"), calls.join());
+    const work = join(guest, readdirSync(guest).find(name => name.endsWith("-work")));
+    const staging = work.slice(0, -"-work".length);
+    const saved = join(staging + "-previous", "tree");
+    assert.ok(stderr.includes("Check DEST before pushing again. If the previous directory was moved, look in " + saved + "."),
+      stderr);
+    const remaining = script.cleanupFails ? [staging, work, staging + "-failed"] : [work, staging + "-failed"];
+    assert.ok(stderr.endsWith(" Temporary files may remain in " + remaining.join(" or ") + " until the devbox stops.\n"), stderr);
+    assert.equal(readFileSync(join(script.cleanupFails ? saved : join(guest, "app"), "tool"), "utf8"), "old\n");
+    if (script.cleanupFails) assert.deepEqual(snapshot(join(guest, "app")), snapshot(source));
+  }
+});
+
+test("a failed cleanup after the copy is installed says DEST has the new copy", () => {
+  const source = write(fresh("source"), { "tool": "new\n" });
+  for (const [from, before, flags] of [[source, {}, []], [join(source, "tool"), {}, []], [join(source, "tool"), { "app": "old\n" }, ["--replace"]]]) {
+    const guest = write(fresh("guest"), before);
+    refused(push(from, "app", { guest, flags, cleanupFails: true }), /Scripted cleanup failure\. DEST has the new copy\. Temporary files may remain in /);
+    assert.equal(readFileSync(join(guest, "app", from === source ? "tool" : ""), "utf8").trim(), "new");
+  }
+});
+
 test("git in the checkout neither commits nor cleans away a directory that push replaced", () => {
   const source = write(fresh("source"), { "tool": "new\n" });
   const guest = write(fresh("guest"), { ".gitignore": "/app/secret\n", "app/tool": "old\n", "app/secret": "private\n" });
@@ -768,6 +810,22 @@ test("push waits for a booting box and fails at once on a stopped one", () => {
   assert.deepEqual(waited.calls, ["status", "status", "status", "open", "part", "close"]);
   const stopped = refused(push(source, "copy", { states: [{ state: "terminated", endReason: "operator_stop" }] }), /is terminated \(operator_stop\)/);
   assert.deepEqual(stopped.calls, ["status", "status"]);
+});
+
+test("wait points to the box's turns when the event stream returns 404", () => {
+  const turn = "23345678-1234-4321-8123-123456789abc";
+  const advice = ". The turn may have run even if it is not listed: a stopped box lists only turns that had ended, and a running box drops old ones." +
+    " Check the box: pylot-cloudflare devbox status " + id + ". Check recorded turns: pylot-cloudflare devbox turns " + id + "\n";
+  // The stream ended and the record was dropped before the client read it.
+  const dropped = run(["wait", id, turn], { seed: ["true"], seeded: turn, missingRecord: true });
+  assert.equal(dropped.status, 1, dropped.stderr);
+  assert.ok(dropped.stderr.endsWith("/v1/turns/" + turn + ': HTTP 404: {"error":"turn not found"}' + advice), dropped.stderr);
+  for (const missingStream of [false, true]) {
+    const { stderr, calls } = refused(run(["wait", id, turn], { missingStream }), /HTTP 404/);
+    assert.ok(stderr.endsWith(advice), stderr);
+    assert.deepEqual(calls, missingStream ? ["status", "status", "missing stream"] : ["status", "status"]);
+    assert.equal(stderr.includes("turn not found"), !missingStream, stderr);
+  }
 });
 
 test("turns prints the start of a long command", () => {

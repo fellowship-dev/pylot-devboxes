@@ -267,13 +267,20 @@ function pylotPush(step, ...args) {
         }
         throw new Error(reason || "The copy was not completed");
       }
+      let installed = false;
       try {
         place(work, staging, dest, parts, size, hash, commit, kind, replace, previous);
+        installed = true;
       } catch (error) {
         fs.writeFileSync(failed, error.message);
         throw error;
       } finally {
-        fs.rmSync(work, { recursive: true, force: true });
+        try {
+          fs.rmSync(work, { recursive: true, force: true });
+        } catch (error) {
+          if (installed) error.message = error.message.replace(/\.?$/, ".") + " DEST has the new copy";
+          throw error;
+        }
       }
     },
     drop(...paths) {
@@ -444,16 +451,17 @@ export async function push(connect, { data, parts, kind, replace }, { dest, comm
   } catch (error) {
     // An unconfirmed close can still own its work or leave a late failure record.
     const unconfirmedClose = closing && !error.answered;
-    const closePaths = unconfirmedClose ? [staging + "-work", staging + "-failed"] : [];
+    const closePaths = closing ? [staging + "-work", staging + "-failed"] : [];
     const remaining = staging
       ? await step(AbortSignal.timeout(20_000), "drop", staging, staging + "-failed", ...(error.answered ? [staging + "-work"] : []))
-        .then(() => closePaths, () => [staging, ...closePaths])
+        .then(() => unconfirmedClose ? closePaths : [], () => [staging, ...closePaths])
       : [];
     const left = remaining.length
       ? " Temporary files may remain in " + remaining.join(" or ") + " until the devbox stops."
       : !staging && !error.answered ? " An empty directory " + name + " may remain near DEST." : "";
     const unchanged = error.answered && error.message.endsWith(". DEST was not changed");
-    const outcome = unchanged ? "" : closing && saved
+    const installed = error.answered && error.message.endsWith(". DEST has the new copy");
+    const outcome = unchanged || (installed && !saved) ? "" : closing && saved
       ? " Check DEST before pushing again. If the previous directory was moved, look in " + saved + "."
       : unconfirmedClose
         ? " The last step was not confirmed: " + (replace && kind === "file" ? "DEST is the old file or the new one. Push it again." : "check whether DEST exists before pushing again.")

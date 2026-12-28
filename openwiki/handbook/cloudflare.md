@@ -549,8 +549,10 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
   to remove temporary transfer files. If it cannot confirm the final step,
   it says to check DEST before retrying. From 2.23.1, it also gives the paths
   where temporary `.pylot-push-<uuid>-work` or `.pylot-push-<uuid>-failed`
-  entries may remain until the devbox stops. For directory replacement it
-  also gives the backup path.
+  entries may remain until the devbox stops. If cleanup fails, the warning
+  also names the staging directory. If the client confirms that the copy was
+  installed before cleanup failed, it says DEST has the new copy. For
+  directory replacement the client also gives the backup path.
   While the connection fails, or a step is not accepted within 60 seconds, its
   request is sent up to three times. That is safe for the last step too: one
   copy does the work and the others wait for it. Ctrl-C stops the push at once
@@ -637,6 +639,10 @@ reach the runtime (`exec`, `prompt`, `submit`, `submit-exec`, `turns`, `wait`,
 and the box: "fetch failed (ECONNRESET). Devbox ID: ...". `turns` and `wait`
 only read, so repeat them. Before repeating another, check the box. A 4xx error
 is final at once except for the capacity conflict described below.
+If `wait` receives HTTP 404 for a turn, the turn may have run, even if
+`turns` does not list it. A stopped box lists only turns that had ended, and
+a running box keeps the last 50 commands. Check the turn's effects before
+submitting it again.
 
 **While a box boots.** Since 2.12.0, `exec` and the other commands that
 need a ready box wait for one that is booting: 180 seconds by default, never
