@@ -5,6 +5,11 @@ on:
     paths:
       - ".github/workflows/microsandbox.yml"
       - "packages/providers/microsandbox/**"
+      - "packages/cli/**"
+      - "packages/core/**"
+      - "packages/runtime/**"
+      - "scripts/pack-check.mjs"
+      - "openwiki/handbook/local-quickstart.md"
       - "scripts/microsandbox*"
 permissions:
   contents: read
@@ -58,3 +63,22 @@ jobs:
           lscpu | grep -E 'Model name|Virtualization type|Hypervisor vendor'
           sudo -n setpriv --reuid "$(id -u)" --regid kvm --clear-groups --no-new-privs env PATH="$PATH" HOME="$HOME" MSB_HOME="$MSB_HOME" \
             GITHUB_SHA="$GITHUB_SHA" RUST_BACKTRACE=1 node scripts/microsandbox-smoke.mjs "$RUNNER_TEMP/image.tar"
+
+  local-quickstart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --include=optional
+      - run: npm run pack:cli
+      - name: Walk the public quickstart from the packed client
+        run: |
+          ulimit -c 0
+          mkdir -m 700 "$RUNNER_TEMP/local-home"
+          sudo -n setpriv --reuid "$(id -u)" --regid kvm --init-groups --no-new-privs \
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP/local-home" bash scripts/microsandbox-quickstart.sh "$PWD"/dist/pylot-cli-*.tgz
