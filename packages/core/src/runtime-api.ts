@@ -12,6 +12,7 @@ export const RUNTIME_PORT = 8080;
 export const RUNTIME_ROUTES = {
   status: "/v1/status",
   prompt: "/v1/prompt",
+  localAgentSpike: "/v1/local-agent-spike",
   renewAuth: "/v1/native-auth/renew",
   turns: "/v1/turns",
   turnSnapshot: "/v1/turn-snapshot",
@@ -385,11 +386,13 @@ export function parseDiskUsage(v: unknown): DiskUsage[] | undefined {
   return out.length ? out : undefined;
 }
 
+export const SYNTHETIC_LOCAL_CREDENTIAL = /^pylot-spike-[a-f0-9]{32}$/;
 export const LOCAL_WORKSPACE_MODE = "local-workspace";
 
 export interface LocalWorkspaceBoot {
   mode: typeof LOCAL_WORKSPACE_MODE;
   devboxId: string;
+  spike?: true;
 }
 
 /**

@@ -1075,6 +1075,28 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     );
 
   dev
+    .command("local-agent-spike", { hidden: true })
+    .argument("<id>", "local devbox ID")
+    .action(action(async (prefix: string) => {
+      if (process.env.PYLOT_LOCAL_AGENT_SPIKE !== "1" || profileConfig(loaded, current()).provider !== "microsandbox") {
+        throw new UserError("local agent spike is disabled");
+      }
+      if (process.stdin.isTTY) throw new UsageError("supply the synthetic spike credential on stdin");
+      let credential = "";
+      for await (const chunk of process.stdin) {
+        credential += String(chunk);
+        if (credential.length > 80) throw new UsageError("expected only a synthetic spike credential");
+      }
+      const { id, info } = await resolveDevbox(prefix);
+      const { rc } = await awake(id, info);
+      if (!rc.activateLocalAgentSpike) throw new UserError("local agent spike is unavailable");
+      const result = await rc.activateLocalAgentSpike(credential.trim());
+      if (!result.accepted) throw new UserError("synthetic credential handoff was not accepted");
+      out.write("authenticated synthetic credential accepted\n");
+      return EXIT.DONE;
+    }));
+
+  dev
     .command("prompt")
     .description("start a turn; prints the turn id")
     .argument("<id>", "devbox id or unique prefix")

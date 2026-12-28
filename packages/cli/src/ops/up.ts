@@ -404,7 +404,7 @@ async function upOnce(ctx: OpsContext, recipe: Recipe, opts: UpOptions, onEvent:
   const ttlSeconds = lifetime(provider, recipe);
   const model = local ? undefined : resolveModel(recipe, harness, opts.model);
   const payload: BootPayload | LocalWorkspaceBoot = local
-    ? { mode: LOCAL_WORKSPACE_MODE, devboxId }
+    ? { mode: LOCAL_WORKSPACE_MODE, devboxId, ...(process.env.PYLOT_LOCAL_AGENT_SPIKE === "1" ? { spike: true } : {}) }
     : await brokerPayload(ctx, recipe, config.brokerDevboxUrl!, { devboxId, harness, build, ttlSeconds, capture, model, restoreFrom, hostSuffix: provider.hostSuffix?.() }, onEvent);
   const tags: Record<string, string> = {
     [TAGS.devboxId]: devboxId,

@@ -216,6 +216,12 @@ export function createRuntimeServer(opts: ServerOptions): Server {
         const status = runtime.status();
         return send(res, 200, { ...status, runtime: { ...status.runtime!, hookAuth: hookCallers.mode } });
       }
+      case RUNTIME_ROUTES.localAgentSpike: {
+        want("POST");
+        if (!opts.apiToken) throw new HttpError(404, "local agent spike is disabled");
+        const input = await readJson(req);
+        return send(res, 200, runtime.activateLocalAgentSpike(input));
+      }
       case RUNTIME_ROUTES.prompt:
         want("POST");
         return send(res, 202, runtime.prompt(parsePrompt(await readJson(req))));

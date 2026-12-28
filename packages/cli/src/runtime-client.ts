@@ -57,6 +57,7 @@ export interface RuntimeClient {
   persist(): Promise<PersistResult>;
   prompt(req: PromptRequest): Promise<PromptResponse>;
   renewAuth(): Promise<PromptResponse>;
+  activateLocalAgentSpike?(credential: string): Promise<{ accepted: true }>;
   /** Start an operator exec (needs the runtime-control header); its turnId is the exec id. */
   exec(req: ExecRequest): Promise<PromptResponse>;
   /** Rerun a setup stage, the start hook or the readiness check in place (needs the runtime-control header). */
@@ -298,6 +299,7 @@ export function httpRuntimeClient(endpoint: DevboxEndpoint, fetchImpl: typeof fe
     status: () => call<RuntimeStatus>("GET", RUNTIME_ROUTES.status),
     persist: () => call<PersistResult>("POST", RUNTIME_ROUTES.persist),
     prompt: (req) => call<PromptResponse>("POST", RUNTIME_ROUTES.prompt, req),
+    activateLocalAgentSpike: (credential) => call<{ accepted: true }>("POST", RUNTIME_ROUTES.localAgentSpike, credential),
     renewAuth: () => call<PromptResponse>("POST", RUNTIME_ROUTES.renewAuth),
     exec: (req) => call<PromptResponse>("POST", RUNTIME_ROUTES.exec, req),
     rerun: (req) => call<RerunStatus>("POST", RUNTIME_ROUTES.rerun, req),

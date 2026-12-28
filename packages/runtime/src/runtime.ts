@@ -1,5 +1,6 @@
 import {
   EXEC_CAPABILITY,
+  SYNTHETIC_LOCAL_CREDENTIAL,
   EXEC_DEFAULT_TIMEOUT_SECONDS,
   type LocalWorkspaceBoot,
   RUNTIME_CAPABILITIES,
@@ -201,6 +202,41 @@ export class DevboxRuntime {
     if (this.payload || this.baker || this.localWorkspace) throw new RuntimeError("runtime already started", 409);
     if (!this.execAvailable) throw new RuntimeError("local workspace requires a non-root workspace user", 409);
     this.localWorkspace = payload;
+  }
+
+  /** Spike only. A synthetic credential enables the fake guest harness once. */
+  activateLocalAgentSpike(credential: unknown): { accepted: true } {
+    if (!this.localWorkspace?.spike || !this.config.user) throw new RuntimeError("local agent spike is disabled", 404);
+    if (this.queue) throw new RuntimeError("local agent spike already active", 409);
+    if (typeof credential !== "string" || !SYNTHETIC_LOCAL_CREDENTIAL.test(credential)) {
+      throw new RuntimeError("expected a synthetic spike credential", 400);
+    }
+
+    const user = this.config.user;
+    const exec = this.deps.exec;
+    const harness: AgentHarness = {
+      id: "claude",
+      environment: () => ({}),
+      files: () => ({}),
+      sessionDirs: () => [],
+      async *runTurn(request, env) {
+        const result = await exec(process.execPath, ["-e", `
+          const valid = ${SYNTHETIC_LOCAL_CREDENTIAL}.test(process.env.PYLOT_SYNTHETIC_CREDENTIAL || "");
+          process.exit(valid && process.getuid() !== 0 ? 0 : 1);
+        `], { ...user, env, cwd: request.cwd, timeoutMs: 5000, signal: request.signal });
+        if (result.code !== 0) throw new Error("synthetic harness rejected the handoff");
+        yield { type: "text", text: "fake harness accepted synthetic credential as guest user" };
+        yield { type: "done", exitCode: 0, result: "synthetic local turn complete" };
+      },
+    };
+    this.queue = new TurnQueue({
+      harness,
+      env: () => ({ PYLOT_SYNTHETIC_CREDENTIAL: credential }),
+      observe: this.stream.observe,
+      onActivity: () => this.onActivity(),
+      onIdle: () => this.onIdle(),
+    });
+    return { accepted: true };
   }
 
   /**
@@ -414,7 +450,7 @@ export class DevboxRuntime {
     const bake = this.baker ? { bake: this.baker.status } : {};
     const runtime = this.runtimeInfo;
     if (this.localWorkspace) {
-      return { phase: "ready", devboxId: this.localWorkspace.devboxId, busy: false, turns: this.execs.size, phases: [], runtime, ...this.disk };
+      return { phase: "ready", devboxId: this.localWorkspace.devboxId, busy: this.queue?.busy ?? false, turns: this.execs.size + (this.queue?.size ?? 0), phases: [], runtime, ...this.disk };
     }
     if (!p) {
       const failed = this.baker?.status.state === "failed";
@@ -638,7 +674,10 @@ export class DevboxRuntime {
 
   /** Prompt, exec and renewal: the box is ready, or a diagnosable failure (or rerun) left the control runtime up. */
   private requireReady(): TurnQueue {
-    if (this.localWorkspace) throw new RuntimeError("This local workspace has no agent login. Use pylot devbox exec to run commands.", 409);
+    if (this.localWorkspace) {
+      if (this.queue) return this.queue;
+      throw new RuntimeError("This local workspace has no agent login. Use pylot devbox exec to run commands.", 409);
+    }
     if (!this.payload) throw new RuntimeError("devbox has not received its boot payload", 409);
     if (!this.controlAvailable) {
       const st = this.status();
