@@ -18,10 +18,18 @@ writeFileSync(file("operator.json"), JSON.stringify({ DEVBOX_ACCESS: "a".repeat(
 // What reaches the guest is kept in the file "sent".
 writeFileSync(file("dist/runtime-client.js"), `import { writeFileSync } from "node:fs";
 const send = value => { writeFileSync(process.env.SENT, JSON.stringify(value)); return { turnId: "one" }; };
+const missing = path => {
+  if (process.env.MISSING_TURN !== path) return;
+  throw Object.assign(new Error("runtime " + path + ": HTTP 404"), { status: 404, path });
+};
 export const httpRuntimeClient = () => ({
   exec: async ({ argv }) => send(argv), prompt: async ({ prompt }) => send(prompt), turns: async () => [{ turnId: "one" }],
-  turn: async () => ({ kind: "exec", exec: { exitCode: 0 } }),
+  turn: async () => {
+    missing("/v1/turns/one");
+    return { kind: "exec", exec: { exitCode: 0 } };
+  },
   async *events() {
+    missing("/v1/turns/one/events");
     for (const event of JSON.parse(process.env.EVENTS ?? "[]")) yield { kind: "event", event };
     yield { kind: "end", end: { status: "done" } }; } });`);
 writeFileSync(file("package.json"), '{"type":"module"}');
@@ -434,6 +442,22 @@ test("turns on a stopped box says so and names the usage export", () => {
   }
   const running = run({ states: [ready] }, ["turns", id]);
   assert.deepEqual([running.status, running.stdout], [0, '[{"turnId":"one"}]\n'], running.stderr);
+});
+
+test("exec, prompt and wait give the same advice when an acknowledged turn returns 404", () => {
+  for (const path of ["/v1/turns/one/events", "/v1/turns/one"]) {
+    const wait = run({ states: [ready] }, ["wait", id, "one"], { MISSING_TURN: path });
+    assert.equal(wait.status, 1, wait.stderr);
+    assert.match(wait.stderr, /The turn may have run even if it is not listed/);
+    assert.ok(wait.stderr.includes("pylot-cloudflare devbox status " + id), wait.stderr);
+    assert.ok(wait.stderr.includes("pylot-cloudflare devbox turns " + id), wait.stderr);
+
+    for (const [args, sent] of [[["exec", id, "--", "true"], ["true"]], [["prompt", id, "go"], "go"]]) {
+      const result = run({ states: [ready] }, args, { MISSING_TURN: path });
+      assert.deepEqual([result.status, result.stdout, result.sent], [1, "", sent], result.stderr);
+      assert.equal(result.stderr, wait.stderr);
+    }
+  }
 });
 
 test("a command's output is passed on unchanged, and its stderr stays apart", () => {

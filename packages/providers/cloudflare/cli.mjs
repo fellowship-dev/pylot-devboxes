@@ -288,7 +288,14 @@ async function runTurn(config, provider, box, command, args) {
     console.error("The turn goes on in the box. Follow it: pylot-cloudflare devbox wait" + rest + "\nEnd it: pylot-cloudflare devbox cancel" + rest);
     process.exit(exitCode);
   });
-  const { exec } = await follow(client, box, turnId, AbortSignal.timeout(Math.max(1, Date.parse(box.expiresAt) - Date.now())));
+  const { exec } = await follow(client, box, turnId, AbortSignal.timeout(Math.max(1, Date.parse(box.expiresAt) - Date.now()))).catch(error => {
+    if (error.status === 404 && error.path?.startsWith("/v1/turns/")) {
+      throw new Error(error.message + ". The turn may have run even if it is not listed: a stopped box lists only turns that had ended, and a running box drops old ones." +
+        " Check the box: pylot-cloudflare devbox status " + box.id +
+        ". Check recorded turns: pylot-cloudflare devbox turns " + box.id);
+    }
+    throw error;
+  });
   // The runtime's own error, printed before this, names the limit.
   if (command === "exec" && exec?.timedOut) {
     console.error("For a longer command: pylot-cloudflare devbox submit-exec " + box.id + " <seconds> -- <argv...>, then wait");
@@ -679,11 +686,6 @@ async function main([group, command, ...args]) {
   if (["prompt", "submit", "submit-once", "submit-exec", "turns", "exec", "wait", "cancel"].includes(command)) {
     // These requests are sent once. fetch keeps the reason of a failure in its cause.
     await runTurn(config, provider, boxes[0], command, args.slice(1)).catch(error => {
-      if (command === "wait" && error.status === 404 && error.path?.startsWith("/v1/turns/")) {
-        throw new Error(error.message + ". The turn may have run even if it is not listed: a stopped box lists only turns that had ended, and a running box drops old ones." +
-          " Check the box: pylot-cloudflare devbox status " + boxes[0].id +
-          ". Check recorded turns: pylot-cloudflare devbox turns " + boxes[0].id);
-      }
       throw error.cause?.code ? new Error(error.message + " (" + error.cause.code + "). Devbox ID: " + boxes[0].id) : error;
     });
     return;
