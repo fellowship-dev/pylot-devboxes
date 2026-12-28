@@ -6,6 +6,7 @@ okf_version: "0.2"
 
 - [Installing pylot-devboxes (for coding agents)](agent-install.md)
 - [Pylot operator map for agents](agent-map.md)
+- [Run a local devbox](local-quickstart.md)
 - [Quickstart: zero to first devbox](aws-quickstart.md)
 - [Pylot Cloudflare provider](cloudflare.md)
 - [pylot-devboxes compared](comparison.md)

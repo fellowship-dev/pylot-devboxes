@@ -79,6 +79,6 @@ jobs:
       - name: Walk the public quickstart from the packed client
         run: |
           ulimit -c 0
-          mkdir -m 700 "$RUNNER_TEMP/local-home"
-          sudo -n setpriv --reuid "$(id -u)" --regid kvm --init-groups --no-new-privs \
-            env -i PATH="$PATH" HOME="$RUNNER_TEMP/local-home" bash scripts/microsandbox-quickstart.sh "$PWD"/dist/pylot-cli-*.tgz
+          trial_home=$(mktemp -d /tmp/pylot.XXXXXX)
+          sudo -n setpriv --reuid "$(id -u)" --regid kvm --init-groups \
+            env -i PATH="$PATH" HOME="$trial_home" bash scripts/microsandbox-quickstart.sh "$PWD"/dist/pylot-cli-*.tgz
