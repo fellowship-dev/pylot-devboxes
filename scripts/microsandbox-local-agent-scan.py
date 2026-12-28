@@ -1,4 +1,4 @@
-"""Search only the spike's disposable metadata, logs and archived image."""
+"""Search only the test's disposable metadata, logs and archived image."""
 import gzip
 import os
 import re

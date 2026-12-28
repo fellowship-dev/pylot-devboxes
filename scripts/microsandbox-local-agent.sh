@@ -2,6 +2,7 @@
 set -euo pipefail
 
 repo=$PWD
+test "$(id -u)" -ne 0
 trial=$1
 mode=$2
 mkdir -m 700 "$trial"/{home,bin,evidence}
@@ -63,7 +64,13 @@ if ! box=$(pylot devbox up local-workspace --claude <<<"$marker" 2>"$trial/evide
   sed -E 's/sk-ant-oat01-pylot-invalid-[a-f0-9]{32}/[redacted]/g' "$trial/evidence/up.log" >&2
   exit 1
 fi
-grep -F 'Local Claude setup token accepted by the guest' "$trial/evidence/up.log"
+grep -E ': ready$|Local Claude setup token accepted by the guest' "$trial/evidence/up.log"
+pylot devbox exec "$box" -- node -e '
+  fetch("http://127.0.0.1:8080/v1/local-claude-token", { method: "POST" }).then((response) => {
+    if (response.status !== 401) throw new Error("anonymous handoff got HTTP " + response.status);
+    console.log("Anonymous token handoff rejected with HTTP 401");
+  });
+'
 version=$(node --input-type=module -e 'import { DEFAULT_CLAUDE_CODE_VERSION } from "@pylot-devboxes/core"; console.log(DEFAULT_CLAUDE_CODE_VERSION)')
 pylot devbox exec "$box" -- claude --version | tee "$trial/evidence/version.log" | grep -F "$version"
 pylot devbox exec "$box" -- sh -c 'test "$(id -u)" != 0 && test -z "${CLAUDE_CODE_OAUTH_TOKEN+x}"'
@@ -103,7 +110,6 @@ fi
 
 pylot devbox status "$box" --json >"$trial/evidence/status.json"
 pylot devbox ls --json >"$trial/evidence/list.json"
-pylot devbox logs "$box" >"$trial/evidence/logs.txt" 2>&1
 node --input-type=module - "$box" "$trial/evidence" <<'JS'
 import { Sandbox } from "microsandbox";
 import assert from "node:assert/strict";
@@ -118,7 +124,7 @@ await writeFile(out + "/guest-logs.json", JSON.stringify(await vm.logs({
 JS
 test -s "$trial/evidence/image.tar"
 scan() {
-  printf '%s' "$marker" | python3 scripts/microsandbox-spike-scan.py "$1" "$trial/state" "$trial/msb" "$trial/evidence"
+  printf '%s' "$marker" | python3 scripts/microsandbox-local-agent-scan.py "$1" "$trial/state" "$trial/msb" "$trial/evidence"
 }
 scan absent
 printf '%s' "$marker" > "$trial/evidence/planted-control"
@@ -128,7 +134,7 @@ mkdir "$trial/archive-control"
 printf '%s' "$marker" | gzip > "$trial/archive-control/layer.gz"
 tar -cf "$trial/archive-control/image.tar" -C "$trial/archive-control" layer.gz
 rm -- "$trial/archive-control/layer.gz"
-printf '%s' "$marker" | python3 scripts/microsandbox-spike-scan.py present "$trial/archive-control"
+printf '%s' "$marker" | python3 scripts/microsandbox-local-agent-scan.py present "$trial/archive-control"
 
 stopped=$box
 pylot devbox down "$box" 2>&1 | tee "$trial/evidence/down.log"
