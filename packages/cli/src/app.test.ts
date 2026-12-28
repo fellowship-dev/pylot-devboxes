@@ -404,6 +404,16 @@ function setup(over: { config?: Partial<LoadedConfig["config"]>; unsynced?: bool
 const succeeded = (id: string, createdAt: string): BuildRef => ({ buildId: id, recipe: "web", imageRef: `img-${id}`, status: "succeeded", createdAt });
 
 describe("up", () => {
+  it("AWS never takes the local workspace path and still needs a broker", async () => {
+    const t = setup({ config: { provider: "lambda-microvm", brokerDevboxUrl: undefined } });
+    t.provider.builds = [succeeded("b1", ago(100))];
+    expect(await t.run("devbox", "up", "local-workspace")).toBe(1);
+    expect(t.stderr()).toContain("recipe file not found: local-workspace");
+    expect(await t.run("devbox", "up", "web")).toBe(1);
+    expect(t.stderr()).toContain("brokerDevboxUrl is not configured");
+    expect([t.provider.specs, t.sessions, t.provider.created]).toEqual([[], [], []]);
+  });
+
   it("refuses a stale same-name recipe before building or booting", async ({ onTestFinished }) => {
     const configured = await mkdtemp(join(tmpdir(), "pylot-configured-"));
     onTestFinished(() => rm(configured, { recursive: true, force: true }));

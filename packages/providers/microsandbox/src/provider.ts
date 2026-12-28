@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -28,7 +27,7 @@ import {
 import { createMicrosandboxClient, type LocalSandboxClient, type LocalSandboxSummary } from "./client.js";
 
 import { microsandboxErrorMessage } from "./storage.js";
-import { checkVirtualization, findBuilder } from "./host.js";
+import { checkMicrosandboxHost, defaultExec, findBuilder } from "./host.js";
 
 export interface ExecResult {
   code: number;
@@ -224,19 +223,6 @@ function wrap(err: unknown, action: string, devboxId?: string): DevboxProviderEr
   return new DevboxProviderError(`local ${action} failed: ${msg}`, classifyMicrosandboxError(err), err);
 }
 
-function defaultExec(): Exec {
-  return (cmd, args, opts) =>
-    new Promise((resolve, reject) => {
-      const child = spawn(cmd, args, { cwd: opts?.cwd, stdio: ["ignore", "pipe", "pipe"], ...(opts?.timeoutMs ? { timeout: opts.timeoutMs } : {}) });
-      let stdout = "";
-      let stderr = "";
-      child.stdout.on("data", (d) => (stdout += d));
-      child.stderr.on("data", (d) => (stderr += d));
-      child.on("error", reject);
-      child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
-    });
-}
-
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const srv = createServer();
@@ -274,8 +260,9 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
   const exec = opts.exec ?? defaultExec();
   let buildHost: Promise<string> | undefined;
   const builderFor = () => buildHost ??= (async () => {
-    if (!opts.client) await checkVirtualization();
-    const builder = opts.exec ? (opts.builder ?? "docker") : await findBuilder(exec, opts.builder);
+    const builder = opts.client
+      ? opts.exec ? (opts.builder ?? "docker") : await findBuilder(exec, opts.builder)
+      : await checkMicrosandboxHost(opts.builder, exec);
     await client.checkInstalled?.();
     return builder;
   })();
@@ -395,7 +382,7 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
       let builtImage = false;
       try {
         await upsertBuild(ref);
-        await mkdir(join(stateDir, "tmp"), { recursive: true });
+        await mkdir(join(stateDir, "tmp"), { recursive: true, mode: 0o700 });
         work = await mkdtemp(join(stateDir, "tmp", "build-"));
         const ctx = join(work, "context");
         const df = renderMicrosandboxDockerfile({ recipe: spec.recipe, ...(spec.dockerfile !== undefined ? { dockerfile: spec.dockerfile } : {}) }, opts.baseImage);

@@ -12,39 +12,20 @@ sources:
 
 This experimental route runs a Linux microVM on your computer. It needs no
 cloud account, repository, or agent login. Use `exec` to work in the VM.
-The workspace ends after one hour, and stopping it deletes its files.
+The VM stops after one hour. Its files stay on disk until you run `down`.
+The VM can reach the public internet. Microsandbox's default policy blocks
+your computer and private networks. This policy is untested in the quickstart. The control port listens only on
+127.0.0.1 and needs a token. Docker or Podman downloads
+`node:22-bookworm-slim` by tag, not by digest.
 
 ## Before you start
 
-Run this check with Node.js 22 or newer installed.
+With Node.js 22 or newer, look for `Local workspace: ready` or a line
+explaining what to fix.
 
-<!-- quickstart: prerequisites -->
+<!-- quickstart: doctor -->
 ```sh
-check_local_host() (
-  status=0
-  if ! docker info >/dev/null 2>&1 && ! podman info >/dev/null 2>&1; then
-    echo 'Install or start Docker or Podman and make sure your user can run its info command.' >&2
-    status=1
-  fi
-  case "$(uname -s):$(node -p process.arch)" in
-    Linux:x64|Linux:arm64)
-      if [ ! -c /dev/kvm ]; then
-        echo 'Enable hardware virtualization and load KVM. In a VM or container, expose /dev/kvm from the host.' >&2
-        status=1
-      elif [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
-        echo 'Your user needs read and write access to /dev/kvm. See the kvm group commands below.' >&2
-        status=1
-      fi
-      ;;
-    Darwin:arm64) ;;
-    *)
-      echo 'Use x64 or arm64 Linux with KVM, or Apple silicon with native arm64 Node.js.' >&2
-      status=1
-      ;;
-  esac
-  exit "$status"
-)
-check_local_host
+npx --yes pylot-cli@2.24.0 doctor
 ```
 
 If `/dev/kvm` belongs to the `kvm` group, add your user to that group.
@@ -116,7 +97,8 @@ the `pylot` assignment in step 1 and the provider export in step 2, then run
 Stop every workspace listed in step 4 first. This removes the installation,
 the npm cache, the guest images, and the sample file. The second directory
 contains local devbox history and cached images, including any from previous
-local workspaces.
+local workspaces. If `~/.microsandbox/msb.db` already existed, images are
+stored in `~/.microsandbox` and remain there.
 
 <!-- quickstart: cleanup -->
 ```sh

@@ -96,7 +96,21 @@ jobs:
           sudo -n runuser -u newcomer -- env -i PATH="$PATH" HOME=/home/newcomer \
             bash -c 'umask 0002; exec bash "$@"' bash scripts/microsandbox-quickstart.sh before-kvm "$artifact"
           sudo -n usermod -aG kvm newcomer
+          host_address=$(ip -4 route get 1.1.1.1 | awk '{ for (i=1; i<=NF; i++) if ($i=="src") print $(i+1) }')
+          private_address=10.254.254.2
+          sudo -n ip address add "$private_address/32" dev lo
+          node -e 'require("node:http").createServer((_, response) => response.end("probe")).listen(0, "0.0.0.0", function () { console.log(this.address().port); })' > "$trial/port" &
+          listener=$!
+          trap 'kill "$listener"; sudo -n ip address del "$private_address/32" dev lo' EXIT
+          for attempt in 1 2 3 4 5; do
+            test -s "$trial/port" && break
+            sleep 1
+          done
+          port=$(cat "$trial/port")
+          test -n "$host_address" && test -n "$port"
+          curl -fsS --noproxy '*' --max-time 3 "http://$host_address:$port" >/dev/null
+          curl -fsS --noproxy '*' --max-time 3 "http://$private_address:$port" >/dev/null
           # Start newgrp with the original group set, as in the existing login shell.
           printf 'id; umask 0002; exec bash %q after-kvm %q\n' "$PWD/scripts/microsandbox-quickstart.sh" "$artifact" |
             sudo -n setpriv --reuid newcomer --regid newcomer --groups docker \
-              env -i PATH="$PATH" HOME=/home/newcomer newgrp kvm
+              env -i PATH="$PATH" HOME=/home/newcomer WALK_HOST="$host_address" WALK_PRIVATE="$private_address" WALK_PORT="$port" newgrp kvm

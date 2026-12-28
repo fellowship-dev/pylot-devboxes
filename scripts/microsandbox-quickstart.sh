@@ -23,6 +23,9 @@ step() {
   if [[ $1 == install ]]; then
     printf -v replacement '%q' "$artifact"
     commands=${commands/pylot-cli@2.24.0/$replacement}
+  elif [[ $1 == doctor ]]; then
+    printf -v replacement '%s=%q pylot' --package "$artifact"
+    commands=${commands/pylot-cli@2.24.0/$replacement}
   fi
   echo "Quickstart: $1"
   time source <(printf '%s\n' "$commands")
@@ -41,17 +44,15 @@ expect_failure() {
 
 set -x
 if [[ $mode == before-kvm ]]; then
-  status=0
-  step prerequisites > "$HOME/prerequisites" 2>&1 || status=$?
-  test "$status" -eq 1
-  cat "$HOME/prerequisites"
-  grep -F 'Your user needs read and write access to /dev/kvm' "$HOME/prerequisites"
+  step doctor | tee "$HOME/doctor-before"
+  grep -F 'Local workspace: Microsandbox cannot open /dev/kvm (EACCES)' "$HOME/doctor-before"
   step install
   expect_failure 'cannot open /dev/kvm (EACCES)' env PYLOT_DEVBOXES_PROVIDER=microsandbox "$pylot" devbox up local-workspace --wait
   exit
 fi
 
-step prerequisites
+step doctor | tee "$HOME/doctor-after"
+grep -Fx "Local workspace: ready" "$HOME/doctor-after"
 pylot="$HOME/.pylot-local/node_modules/.bin/pylot"
 export PYLOT_DEVBOXES_PROVIDER=microsandbox
 box=
@@ -94,6 +95,26 @@ assert_empty() {
 step start
 test "$(stat -c %a "$state")" = 700
 test "$(stat -c %a "$storage")" = 700
+test "$(stat -c %a "$state/tmp")" = 700
+"$pylot" devbox exec "$box" -- node -e '
+const [host, privateAddress, port] = process.argv.slice(1);
+async function probe(label, url) {
+  try {
+    const result = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(5000) });
+    console.log(`guest network ${label}: HTTP ${result.status}`);
+    return result.ok;
+  } catch (error) {
+    console.log(`guest network ${label}: no response (${error.cause?.code ?? error.name})`);
+    return false;
+  }
+}
+Promise.all([
+  probe("runner host", `http://${host}:${port}`),
+  probe("private address", `http://${privateAddress}:${port}`),
+  probe("public internet", "https://registry.npmjs.org/-/ping"),
+]).then(([, , publicReachable]) => { if (!publicReachable) process.exitCode = 1; });
+' "$WALK_HOST" "$WALK_PRIVATE" "$WALK_PORT"
+
 step exec
 test "$("$pylot" devbox exec "$box" -- uname -s)" = Linux
 test "$("$pylot" devbox exec "$box" -- id -un)" = devbox

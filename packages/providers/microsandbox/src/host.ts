@@ -1,8 +1,9 @@
+import { spawn } from "node:child_process";
 import { open } from "node:fs/promises";
 import { DevboxProviderError } from "@pylot-devboxes/core";
 import type { Exec } from "./provider.js";
 
-export async function checkVirtualization(): Promise<void> {
+async function checkVirtualization(): Promise<void> {
   const { platform, arch } = process;
   if (platform === "darwin" && arch === "arm64") return;
   if (platform !== "linux" || (arch !== "x64" && arch !== "arm64")) {
@@ -35,4 +36,22 @@ export async function findBuilder(exec: Exec, preferred?: string): Promise<strin
     throw new DevboxProviderError(`Install ${preferred ?? "Docker or Podman"} and put its command on PATH before building a Microsandbox image.`, "permanent");
   }
   throw new DevboxProviderError(`Start Docker or Podman and ensure your user can run its info command. ${failures.join(" ")}`, "permanent");
+}
+
+export function defaultExec(): Exec {
+  return (cmd, args, opts) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(cmd, args, { cwd: opts?.cwd, stdio: ["ignore", "pipe", "pipe"], ...(opts?.timeoutMs ? { signal: AbortSignal.timeout(opts.timeoutMs) } : {}) });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => (stdout += d));
+      child.stderr.on("data", (d) => (stderr += d));
+      child.on("error", reject);
+      child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+    });
+}
+
+export async function checkMicrosandboxHost(preferred?: string, exec = defaultExec()): Promise<string> {
+  await checkVirtualization();
+  return findBuilder(exec, preferred);
 }

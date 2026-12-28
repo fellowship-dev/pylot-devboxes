@@ -385,11 +385,6 @@ export function parseDiskUsage(v: unknown): DiskUsage[] | undefined {
   return out.length ? out : undefined;
 }
 
-/**
- * What the CLI hands the runtime at boot (MicroVM run hook payload, max 16 KB,
- * or an env var locally). Carries a broker session token, never provider
- * credentials.
- */
 export const LOCAL_WORKSPACE_MODE = "local-workspace";
 
 export interface LocalWorkspaceBoot {
@@ -397,6 +392,11 @@ export interface LocalWorkspaceBoot {
   devboxId: string;
 }
 
+/**
+ * What the CLI hands the runtime at boot (MicroVM run hook payload, max 16 KB,
+ * or an env var locally). Carries a broker session token, never provider
+ * credentials.
+ */
 export interface BootPayload {
   devboxId: string;
   recipe: string;

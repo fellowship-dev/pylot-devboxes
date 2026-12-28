@@ -197,16 +197,16 @@ export class DevboxRuntime {
     return !!this.localWorkspace || this.queue !== undefined;
   }
 
-  /**
-   * Accept a boot payload and start booting in the background. Idempotent for
-   * the same devbox id; a different payload after boot started is a conflict.
-   */
   startLocalWorkspace(payload: LocalWorkspaceBoot): void {
     if (this.payload || this.baker || this.localWorkspace) throw new RuntimeError("runtime already started", 409);
     if (!this.execAvailable) throw new RuntimeError("local workspace requires a non-root workspace user", 409);
     this.localWorkspace = payload;
   }
 
+  /**
+   * Accept a boot payload and start booting in the background. Idempotent for
+   * the same devbox id; a different payload after boot started is a conflict.
+   */
   start(payload: BootPayload): void {
     if (this.localWorkspace) throw new RuntimeError("local workspaces cannot receive a broker payload", 409);
     if (this.payload) {
