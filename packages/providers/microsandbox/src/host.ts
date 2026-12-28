@@ -22,20 +22,20 @@ async function checkVirtualization(): Promise<void> {
 }
 
 export async function findBuilder(exec: Exec, preferred?: string): Promise<string> {
-  const failures: string[] = [];
+  let found = false;
   for (const cmd of preferred ? [preferred] : ["docker", "podman"]) {
     try {
       const result = await exec(cmd, ["info"], { timeoutMs: 10_000 });
       if (result.code === 0) return cmd;
-      failures.push(`${cmd}: ${(result.stderr || result.stdout).trim().slice(-600) || `exit ${result.code}`}`);
+      found = true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") failures.push(`${cmd}: ${(error as Error).message}`);
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") found = true;
     }
   }
-  if (!failures.length) {
+  if (!found) {
     throw new DevboxProviderError(`Install ${preferred ?? "Docker or Podman"} and put its command on PATH before building a Microsandbox image.`, "permanent");
   }
-  throw new DevboxProviderError(`Start Docker or Podman and ensure your user can run its info command. ${failures.join(" ")}`, "permanent");
+  throw new DevboxProviderError("Start Docker or Podman and ensure your user can run its info command.", "permanent");
 }
 
 export function defaultExec(): Exec {

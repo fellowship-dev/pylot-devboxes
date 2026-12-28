@@ -15,6 +15,12 @@ export const PROVIDER_PACKAGES: Record<ProviderName, string> = {
   microsandbox: "@pylot-devboxes/provider-microsandbox",
 };
 
+/** Check only the local host, without loading the optional native SDK. */
+export async function checkLocalWorkspaceHost(): Promise<void> {
+  const provider = await import(PROVIDER_PACKAGES.microsandbox) as { checkMicrosandboxHost(): Promise<string> };
+  await provider.checkMicrosandboxHost();
+}
+
 /** Provider options from the CLI config. */
 export function providerOptions(config: CliConfig): Record<string, unknown> {
   if (config.provider === "microsandbox") {

@@ -14,9 +14,10 @@ sources:
 This experimental route runs a Linux microVM on your computer. It needs no
 cloud account, repository, or agent login. Use `exec` to work in the VM.
 The VM stops after one hour. Its files stay on disk until you run `down`.
-The VM can reach the public internet. Microsandbox's default policy blocks
-your computer and private networks. This policy is untested in the quickstart. The control port listens only on
-127.0.0.1 and needs a token. Docker or Podman downloads
+The VM can reach the public internet. In Ubuntu CI, the guest reached the
+public npm registry, and connections to listeners on the runner's host
+address and a private address were refused. The control port listens only
+on 127.0.0.1 and needs a token. Docker or Podman downloads
 `node:22-bookworm-slim` by tag, not by digest.
 
 ## Before you start
@@ -101,7 +102,7 @@ the `pylot` assignment in step 1 and the provider export in step 2, then run
 ## 5. Remove the local installation and cached guest images
 
 Stop every workspace listed in step 4 first. This removes the installation,
-the npm cache, the guest images, and the sample file. The second directory
+the install’s npm cache, the guest images, and the sample file. The second directory
 contains local devbox history and cached images, including any from previous
 local workspaces. If `~/.microsandbox/msb.db` already existed, images are
 stored in `~/.microsandbox` and remain there.
