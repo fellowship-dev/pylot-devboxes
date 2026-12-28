@@ -87,8 +87,8 @@ the `pylot` assignment in step 1 and the provider export in step 2, then run
 ## Try a repository you do not trust yet
 
 Plain Docker is enough if you just need a container to run a familiar build.
-A local Pylot workspace gives you a VM with its own Linux kernel; in Ubuntu
-CI, the guest could reach the public npm registry but connections to the
+A local Pylot workspace gives you a VM with its own Linux kernel, and in
+Ubuntu CI that VM reached the public npm registry while connections to the
 runner’s host listener and a private address were refused.
 
 Start a fresh workspace as in step 2. Set `repo_url` to the URL of a Node
@@ -146,7 +146,7 @@ rm -rf "$HOME/.pylot-local" "$HOME/.pylot-devboxes"
 ```
 
 To prune unused builder cache with Docker, run `docker builder prune`.
-For unused Podman images, run `podman image prune`. Both can affect images
+For dangling Podman images, run `podman image prune`. Both can affect images
 or cache from other projects.
 
 If you added yourself to the `kvm` group for this guide and no longer need
