@@ -140,9 +140,9 @@ jobs:
           text = p.read_text()
           old = 'createHarness(id, u, { codexProxyBackend:'
           assert text.count(old) == 1
-          p.write_text('import { createNodeSpawner } from "@pylot-devboxes/harness-kit";\n' + text.replace(
+          p.write_text(text.replace(
               old, 'createHarness(id, u, { spawnerFactory: (identity) => { const spawn = createNodeSpawner(identity); return (_bin, args, options) => spawn("node", ["/workspace/fake-claude.cjs", ...args], options); }, codexProxyBackend:'
-          ))
+          ) + '\nimport { createNodeSpawner } from "@pylot-devboxes/harness-kit";\n')
           PY
       - name: Verify the local Claude route
         run: |

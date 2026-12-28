@@ -21,10 +21,16 @@ fi
 SH
 chmod +x "$trial/bin/docker"
 export PATH="$trial/bin:$PATH"
-pylot() { node "$repo/packages/cli/dist/bin.js" "$@"; }
+pylot() { timeout 150 node "$repo/packages/cli/dist/bin.js" "$@"; }
 
 box=
-trap 'if [[ -n "$box" ]]; then pylot devbox down "$box"; fi' EXIT
+cleanup() {
+  # If up errors before printing its ID, the disposable catalog can still name the VM.
+  pylot devbox ls --json | jq -r '.[] | .devboxId' | while IFS= read -r id; do
+    pylot devbox down "$id"
+  done
+}
+trap cleanup EXIT
 
 if [[ "$mode" = real ]]; then
   box=$(pylot devbox up local-workspace --wait)
@@ -53,7 +59,10 @@ fi
 mv "$trial/rejected-argv.log" "$trial/evidence/argv.log"
 test "$(pylot devbox ls --json)" = '[]'
 
-box=$(pylot devbox up local-workspace --claude <<<"$marker" 2>"$trial/evidence/up.log")
+if ! box=$(pylot devbox up local-workspace --claude <<<"$marker" 2>"$trial/evidence/up.log"); then
+  sed -E 's/sk-ant-oat01-pylot-invalid-[a-f0-9]{32}/[redacted]/g' "$trial/evidence/up.log" >&2
+  exit 1
+fi
 grep -F 'Local Claude setup token accepted by the guest' "$trial/evidence/up.log"
 version=$(node --input-type=module -e 'import { DEFAULT_CLAUDE_CODE_VERSION } from "@pylot-devboxes/core"; console.log(DEFAULT_CLAUDE_CODE_VERSION)')
 pylot devbox exec "$box" -- claude --version | tee "$trial/evidence/version.log" | grep -F "$version"
