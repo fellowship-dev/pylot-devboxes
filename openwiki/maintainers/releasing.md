@@ -171,7 +171,7 @@ access. Keep the fix, release notes and validation output private until step 5.
      gh release edit "$tag" -R "$repo" --verify-tag --draft=false ||
        { echo 'Release edit failed. Check whether the draft was published.' >&2; false; }
    else
-     echo 'Draft was not published. Check the push and verify the remote tag exists at the fix commit.' >&2
+     echo 'This run did not publish the draft. Check the push and verify the remote tag exists at the fix commit.' >&2
      false
    fi
    ```
