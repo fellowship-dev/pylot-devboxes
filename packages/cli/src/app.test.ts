@@ -403,6 +403,19 @@ function setup(over: { config?: Partial<LoadedConfig["config"]>; unsynced?: bool
 
 const succeeded = (id: string, createdAt: string): BuildRef => ({ buildId: id, recipe: "web", imageRef: `img-${id}`, status: "succeeded", createdAt });
 
+describe("push and pull", () => {
+  it.each(["push", "pull"])("%s refuses anything but a local workspace before reaching a runtime", async (verb) => {
+    const t = setup();
+    const id = "12345678-1234-4321-8123-123456789abc";
+    t.provider.boxes = [box(id)];
+    expect(await t.run("devbox", verb, id, "package.json", "copy")).toBe(2);
+    Object.assign(t.provider, { name: "microsandbox" });
+    expect(await t.run("devbox", verb, id, "package.json", "copy")).toBe(2);
+    expect(t.stderr().match(new RegExp(`${verb} requires a local workspace`, "g"))).toHaveLength(2);
+    expect(t.runtime.hits).toEqual([]);
+  });
+});
+
 describe("up", () => {
   it("AWS never takes the local workspace path and still needs a broker", async () => {
     const t = setup({ config: { provider: "lambda-microvm", brokerDevboxUrl: undefined } });

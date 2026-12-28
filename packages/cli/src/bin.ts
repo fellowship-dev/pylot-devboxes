@@ -142,7 +142,7 @@ async function main(): Promise<number> {
     analytics: { store: fileAnalyticsStore(join(stateDir, "analytics-consent.json")) },
     resolveSha: gitLsRemoteResolver(),
     sourceFetcher: defaultSourceFetcherFactory(),
-    runtimeClient: (endpoint) => httpRuntimeClient(endpoint),
+    runtimeClient: httpRuntimeClient,
     recipes: fsRecipeStore(config.recipesDir),
     // A Node timer longer than 2^31-1 ms fires after 1 ms; clamp so a long delay never becomes an instant one.
     clock: { now: () => new Date(), sleep: (ms, signal) => sleep(timerMs(ms), undefined, signal ? { signal } : undefined) },

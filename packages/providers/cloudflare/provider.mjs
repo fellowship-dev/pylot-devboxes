@@ -49,7 +49,7 @@ const LIMIT = "The configured concurrent devbox limit has been reached";
 // connection fails, and for a read also while the answer is a 5xx. The last 5xx
 // is returned as it is. Any other answer or error ends it. The error names only
 // the code: a cause can hold addresses.
-export async function overConnection(send, { tries = 3, read = false, pause = sleep } = {}) {
+export async function overConnection(send, { tries = 3, read = false, pause = sleep, peer = "the Worker" } = {}) {
   for (;;) {
     try {
       const answer = await send();
@@ -59,7 +59,7 @@ export async function overConnection(send, { tries = 3, read = false, pause = sl
       const code = error?.name === "TimeoutError" ? "TIMEOUT" : /^[A-Z][A-Z0-9_]{2,63}$/.exec(error?.cause?.code)?.[0];
       if (!code) throw error;
       if (--tries > 0) await pause(POLL_MS);
-      else throw Object.assign(new Error("The connection to the Worker failed (" + code + "). This is not an answer from the Worker."), { connection: true });
+      else throw Object.assign(new Error("The connection to " + peer + " failed (" + code + "). This is not an answer from " + peer + "."), { connection: true });
     }
   }
 }

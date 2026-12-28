@@ -132,7 +132,21 @@ assert.equal(response.status, 401);
 console.log("Verified the one-hour expiry and refusal without the runtime bearer");
 JS
 step copy
-test "$("$pylot" devbox exec "$box" -- cat message.txt)" = 'Hello from the host'
+cmp "$HOME/.pylot-local/message.txt" "$HOME/.pylot-local/returned.txt"
+mkdir -p "$HOME/.pylot-local/source/sub"
+printf 'binary\000\377\n' > "$HOME/.pylot-local/source/sub/data.bin"
+"$pylot" devbox push "$box" "$HOME/.pylot-local/source" 'copy proof'
+"$pylot" devbox pull "$box" '/workspace/copy proof' "$HOME/.pylot-local/copy"
+cmp "$HOME/.pylot-local/source/sub/data.bin" "$HOME/.pylot-local/copy/sub/data.bin"
+dd if=/dev/urandom of="$HOME/.pylot-local/large.bin" bs=1M count=90 status=none
+TIMEFORMAT='90 MiB push: %3R seconds'
+time "$pylot" devbox push "$box" "$HOME/.pylot-local/large.bin" large.bin
+TIMEFORMAT='90 MiB pull: %3R seconds'
+time "$pylot" devbox pull "$box" /workspace/large.bin "$HOME/.pylot-local/large-returned.bin"
+cmp "$HOME/.pylot-local/large.bin" "$HOME/.pylot-local/large-returned.bin"
+printf 'FIXTURE=example\n' > "$HOME/.pylot-local/source/sub/.env"
+expect_failure 'may be private' "$pylot" devbox push "$box" "$HOME/.pylot-local/source" refused
+"$pylot" devbox exec "$box" -- test ! -e /workspace/refused
 expect_failure 'local workspace has no agent login' "$pylot" devbox prompt "$box" hello
 step stop
 assert_empty

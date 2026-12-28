@@ -45,6 +45,8 @@ export interface OpsDeps {
 
 /** How the shared runtime client source hands out a client. */
 export interface ClientOptions {
+  /** Request transport for operations with their own cancellation deadline. */
+  fetchImpl?: typeof fetch;
   /** Mint new endpoint credentials instead of using the cached ones. */
   fresh?: boolean;
   /**

@@ -75,7 +75,7 @@ export interface RuntimeClient {
   stream(opts?: TurnStreamOptions): AsyncIterable<DevboxStreamItem>;
 }
 
-export type RuntimeClientFactory = (endpoint: DevboxEndpoint) => RuntimeClient;
+export type RuntimeClientFactory = (endpoint: DevboxEndpoint, fetchImpl?: typeof fetch) => RuntimeClient;
 
 export class RuntimeHttpError extends Error {
   constructor(

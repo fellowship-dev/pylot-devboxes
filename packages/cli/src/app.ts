@@ -50,6 +50,7 @@ import { renderDoctor, runDoctor } from "./mcp/doctor.js";
 import { installClient } from "./mcp/install.js";
 import { installSkills, listSkills, renderInstall, SKILL_TARGETS, targetArg, type SkillTarget } from "./skills/install.js";
 import { EXIT } from "./exit-codes.js";
+import { localTransfer } from "./local-transfer.js";
 import { prepareBuild, SecretSetUnsettled, syncRecipes } from "./ops/secrets.js";
 import { parseSecretSelector, renderSecretList, renderSecretSet, retryCommand, secretListRecord, secretSetRecord, setExit, setSecretFromFile, syncRecord, syncTargets, UNCONFIRMED_NEXT, unsettledAdvice } from "./secrets.js";
 import { applyPrune, createOps, DevboxUnavailable, readPrunePlan, displayStateReason, DOWN_DEFAULT_TIMEOUT_MS, hookAuthOf, idleProbeMs, WATCH_SCHEMA, WATCH_SCHEMA_VERSION, lifetime, MAX_TIMER_MS, newest, NoHeadroom, ResolutionReadExhausted, ResumeFailed, UsageError, UserError, type Clock, type EventSink, type Ops, type ReadyResult, type UpOptions } from "./ops/index.js";
@@ -1156,6 +1157,28 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         return r.exit;
       }),
     );
+
+  for (const direction of ["push", "pull"] as const) {
+    dev.command(direction)
+      .description(direction === "push" ? "copy a file or directory into a local workspace" : "copy a file or directory out of a local workspace")
+      .argument("<id>", "local workspace id or unique prefix")
+      .argument("<source>")
+      .argument("<dest>")
+      .option("--replace", direction === "push" ? "replace an existing destination of the same type" : "replace an existing file")
+      .action(action(async (prefix: string, source: string, dest: string, opts: { replace?: boolean }) => {
+        if ((await getProvider()).name !== "microsandbox") throw new UsageError(`${direction} requires a local workspace`);
+        const { id, info } = await resolveDevbox(prefix);
+        if (info?.tags[TAGS.localWorkspace] !== "true") throw new UsageError(`${direction} requires a local workspace`);
+        const receipt = await localTransfer(direction, { source, dest, replace: Boolean(opts.replace) }, async () => {
+          const awakeInfo = await ops.ensureAwake(id, { info });
+          const lease = Math.floor((Date.parse(awakeInfo.expiresAt ?? "") - clock.now().getTime()) / 1000);
+          if (!(lease > 0)) throw new UserError("The workspace has no time left for a transfer");
+          return { lease, connect: (fetchImpl) => ops.client(id, { info: awakeInfo, ...(fetchImpl ? { fetchImpl } : {}) }) };
+        });
+        out.write(receipt.summary + "\n");
+        if (receipt.note) out.error(receipt.note + "\n");
+      }));
+  }
 
   dev
     .command("rerun")

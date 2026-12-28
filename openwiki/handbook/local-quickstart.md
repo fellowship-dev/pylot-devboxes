@@ -3,6 +3,7 @@ type: guide
 title: Run a local devbox
 sources:
   - resource: repo://packages/cli/src/app.ts
+  - resource: repo://packages/cli/src/local-transfer.ts
   - resource: repo://packages/cli/src/ops/up.ts
   - resource: repo://packages/providers/microsandbox/src/host.ts
   - resource: repo://packages/providers/microsandbox/src/provider.ts
@@ -10,12 +11,14 @@ sources:
 ---
 # Run a local devbox
 
-This experimental route runs a Linux microVM on your computer. It needs no
-cloud account, repository, or agent login. Use `exec` to work in the VM.
-The VM stops after one hour. Its files stay on disk until you run `down`.
-The VM can reach the public internet. In Ubuntu CI, the guest reached the
-public npm registry, and connections to listeners on the runner's host
-address and a private address were refused. The control port listens only
+This experimental route uses Docker or Podman to prepare an image, then starts
+a VM with its own Linux kernel, a one-hour lease, and the same `up`, `exec`,
+and `down` commands as a remote Pylot workspace. The VM uses your computer’s
+CPU and memory and needs no cloud account or agent login; in Ubuntu CI the
+guest reached the public npm registry, while connections to the host listener
+and a private address were refused.
+
+Its files stay on disk until you run `down`. The control port listens only
 on 127.0.0.1 and needs a token. Docker or Podman downloads
 `node:22-bookworm-slim` by tag, not by digest.
 
@@ -44,6 +47,8 @@ and macOS are untested.
 
 ## 1. Install the client
 
+The `push` and `pull` commands in step 3 require Pylot 2.25.0.
+
 <!-- quickstart: install -->
 ```sh
 npm install --prefix "$HOME/.pylot-local" --cache "$HOME/.pylot-local/npm-cache" --include=optional pylot-cli@2.24.0
@@ -62,12 +67,10 @@ box=$("$pylot" devbox up local-workspace --wait)
 printf '%s\n' "$box"
 ```
 
-## 3. Run a command and copy in a small file
+## 3. Run a command and copy a file
 
-The command runs as an unprivileged user in `/workspace`. This client has no
-`push` command for local workspaces. For a small file, pass its base64 data
-to `exec` as one argument and decode it in the guest. Large files exceed the
-host command-line limit.
+Commands run as an unprivileged user in `/workspace`. Use `push` to copy a
+file into the box and `pull` to bring it back.
 
 <!-- quickstart: exec -->
 ```sh
@@ -77,9 +80,16 @@ host command-line limit.
 <!-- quickstart: copy -->
 ```sh
 printf '%s\n' 'Hello from the host' > "$HOME/.pylot-local/message.txt"
-"$pylot" devbox exec "$box" -- sh -c 'printf "%s" "$1" | base64 -d > message.txt' sh "$(base64 < "$HOME/.pylot-local/message.txt")"
-"$pylot" devbox exec "$box" -- cat message.txt
+"$pylot" devbox push "$box" "$HOME/.pylot-local/message.txt" message.txt
+"$pylot" devbox exec "$box" -- cat /workspace/message.txt
+"$pylot" devbox pull "$box" /workspace/message.txt "$HOME/.pylot-local/returned.txt"
 ```
+
+Relative guest paths start at `/workspace`. Both commands also copy
+directories. Each copy can hold up to 100 MiB of files. From a Git repository,
+`push` leaves ignored files out. Outside Git, it refuses directories containing
+names that may be private, such as `.env`. Install Git on the host before
+pushing a directory. Choose a new destination for each copy.
 
 ## 4. Stop the workspace
 

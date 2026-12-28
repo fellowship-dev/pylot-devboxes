@@ -105,6 +105,6 @@ export function runtimeClients(deps: Pick<OpsDeps, "provider" | "runtimeClient" 
       endpoint = endpointCache(async () => provider.endpoint(devboxId), () => deps.clock.now());
       endpoints.set(devboxId, endpoint);
     }
-    return deps.runtimeClient(await endpoint(opts.fresh));
+    return deps.runtimeClient(await endpoint(opts.fresh), opts.fetchImpl);
   };
 }
