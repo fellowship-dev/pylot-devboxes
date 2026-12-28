@@ -15,7 +15,7 @@ export async function checkVirtualization(): Promise<void> {
     const code = (error as NodeJS.ErrnoException).code;
     const fix = code === "ENOENT"
       ? "Enable hardware virtualization and load the KVM kernel module (expose /dev/kvm if inside a container)."
-      : "Give your user read/write access, usually by joining the kvm group and signing in again.";
+      : "Give your user read/write access. If /dev/kvm belongs to group kvm, join that group and run newgrp kvm in this terminal.";
     throw new DevboxProviderError(`Microsandbox cannot open /dev/kvm (${code ?? "unknown error"}). ${fix}`, "permanent");
   }
 }
