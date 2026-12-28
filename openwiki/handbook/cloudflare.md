@@ -546,8 +546,10 @@ pylot devbox --provider cloudflare exec "$id" -- sh -c 'cd /workspace/mine && np
   to remove temporary transfer files. If it cannot confirm the final step,
   it says to check DEST before retrying. From 2.23.1, it also gives the paths
   where temporary `.pylot-push-<uuid>-work` or `.pylot-push-<uuid>-failed`
-  entries may remain until the devbox stops. For directory replacement it
-  also gives the backup path.
+  entries may remain until the devbox stops. If cleanup fails, the warning
+  also names the staging directory. If the client confirms that the copy was
+  installed before cleanup failed, it says DEST has the new copy. For
+  directory replacement the client also gives the backup path.
   While the connection fails, or a step is not accepted within 60 seconds, its
   request is sent up to three times. That is safe for the last step too: one
   copy does the work and the others wait for it. Ctrl-C stops the push at once
