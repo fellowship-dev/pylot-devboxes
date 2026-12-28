@@ -3,6 +3,7 @@ import { registerTrial } from "./trial.js";
 import { fitCommand } from "./fit.js";
 import { Argument, Command, CommanderError, Option } from "commander";
 import { join } from "node:path";
+import { addAbortSignal } from "node:stream";
 import {
   CapabilityError,
   DevboxNotFoundError,
@@ -621,7 +622,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     .description("Self-hosted devboxes for coding agents")
     .version(deps.version ?? "0.0.0-dev", "-v, --version")
     .exitOverride()
-    .configureOutput({ writeOut: (s) => out.write(s), writeErr: (s) => out.error(s) })
+    .configureOutput({ writeOut: (s) => out.write(s), writeErr: (s) => out.error(redactParserError(s)) })
     .showHelpAfterError(false)
     // Subcommand help lists the global --region too.
     .configureHelp({ showGlobalOptions: true })
@@ -1079,7 +1080,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         if (opts.harness || opts.model || opts.codexBackend || opts.restoreFrom || opts.captureDebug || opts.captureDebugHours || opts.direct !== undefined || opts.build !== "latest") {
           throw new UsageError("local-workspace has its own build and agent options. Remove the build, harness, model, restore or capture option.");
         }
-        const claudeToken = opts.claude ? await readClaudeSetupToken() : undefined;
+        const claudeToken = opts.claude ? await readClaudeSetupToken(out.error) : undefined;
         const provider = await providerFor(profile);
         await provider.checkBuildHost?.();
         const bundler = await getBundler();
@@ -2314,13 +2315,32 @@ export async function run(deps: Deps, args: string[]): Promise<number> {
   }
 }
 
-async function readClaudeSetupToken(): Promise<string> {
+function redactParserError(message: string): string {
+  return message
+    .replace(/(unknown option '--?[^=]+)=[\s\S]*$/, "$1=[redacted]'\n")
+    .replace(/sk-ant-[A-Za-z0-9._-]+/g, "[redacted]");
+}
+
+const CLAUDE_STDIN_TIMEOUT_MS = 30_000;
+
+async function readClaudeSetupToken(notice: (message: string) => void): Promise<string> {
   const hint = "Pass a Claude setup token from claude setup-token on stdin.";
-  if (process.stdin.isTTY) throw new UsageError(hint);
+  const input = process.stdin;
+  if (input.isTTY) throw new UsageError(hint);
+  notice("Reading a Claude setup token from stdin. Close stdin after the token (30-second limit).\n");
+
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), CLAUDE_STDIN_TIMEOUT_MS);
   let token = "";
-  for await (const chunk of process.stdin) {
-    token += String(chunk);
-    if (token.length > 1024) throw new UsageError(hint);
+  try {
+    for await (const chunk of addAbortSignal(abort.signal, input)) {
+      token += String(chunk);
+      if (token.length > 1024) throw new UsageError(hint);
+    }
+  } catch {
+    throw new UsageError(abort.signal.aborted ? `Timed out waiting for stdin. ${hint}` : hint);
+  } finally {
+    clearTimeout(timer);
   }
   token = token.trim();
   if (!CLAUDE_SETUP_TOKEN.test(token)) throw new UsageError(hint);

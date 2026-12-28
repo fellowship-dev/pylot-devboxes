@@ -19,8 +19,9 @@ real login has yet to be verified.
 
 Use the [local quickstart](local-quickstart.md#before-you-start) for host
 requirements and client installation. Run `claude setup-token` on your
-host and copy the token from Claude Code. Then run the following in Bash.
-Paste at the hidden prompt and press Enter. The first start builds a separate
+host and copy the token from Claude Code. The token is valid for one year, so
+revoke it in step 3 when you finish. Run the following in Bash or zsh. Paste at
+the hidden prompt and press Enter. The first start builds a separate
 image with the pinned Claude Code CLI.
 
 ```bash
@@ -31,7 +32,8 @@ export MSB_HOME="$local_claude/msb"
 
 box=$(
   set +x
-  IFS= read -rsp 'Claude setup token: ' token </dev/tty || exit 1
+  printf 'Claude setup token: ' >&2
+  IFS= read -rs token </dev/tty || exit 1
   printf '\n' >&2
   printf '%s\n' "$token" | "$pylot" devbox up local-workspace --claude
 )
@@ -63,8 +65,13 @@ If `wait` reports a Claude login failure, get a fresh token with
 
 ## 3. Stop, revoke access, and remove local data
 
-`"$pylot" devbox down "$box"` destroys the guest. If the token was copied, that
-copy can still work. In Claude's **Settings → Account → Where you're logged
+`"$pylot" devbox down "$box"` destroys the guest and its disk. The VM stops
+after one hour, but its disk, including Claude's transcripts, stays until you
+run `down`. If you closed the terminal, set `PYLOT_DEVBOXES_LOCAL_STATE_DIR` to
+the `state` subdirectory and `MSB_HOME` to the `msb` subdirectory of the same
+`~/.pylot-claude.*` directory from step 1.
+
+If the token was copied, that copy can still work. In Claude's **Settings → Account → Where you're logged
 in**, log out the token, or remove it under **Settings → Claude Code**. If
 you cannot identify it, **Log out of all devices** revokes all setup tokens
 and signs out your other Claude sessions. [Claude account help](https://support.claude.com/en/articles/10310342-how-do-i-log-out-of-all-active-sessions)
