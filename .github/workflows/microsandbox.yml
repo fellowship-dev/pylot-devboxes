@@ -114,3 +114,25 @@ jobs:
           printf 'id; umask 0002; exec bash %q after-kvm %q\n' "$PWD/scripts/microsandbox-quickstart.sh" "$artifact" |
             sudo -n setpriv --reuid newcomer --regid newcomer --groups docker \
               env -i PATH="$PATH" HOME=/home/newcomer WALK_HOST="$host_address" WALK_PRIVATE="$private_address" WALK_PORT="$port" newgrp kvm
+
+  local-agent-spike:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/spike/local-agent'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --include=optional
+      - run: npm run build --workspace @pylot-devboxes/cli
+      - name: Run one synthetic prompt and scan its disposable state
+        run: |
+          set -eu
+          ulimit -c 0
+          trial=$(mktemp -d /tmp/spike.XXXXXX)
+          trap 'rm -rf -- "$trial"' EXIT
+          sudo -n setpriv --reuid "$(id -u)" --regid kvm --init-groups --no-new-privs \
+            env -i PATH="$PATH" bash scripts/microsandbox-agent-spike.sh "$trial"

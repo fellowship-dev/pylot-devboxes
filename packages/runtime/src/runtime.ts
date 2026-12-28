@@ -221,9 +221,10 @@ export class DevboxRuntime {
       sessionDirs: () => [],
       async *runTurn(request, env) {
         const result = await exec(process.execPath, ["-e", `
-          const valid = ${SYNTHETIC_LOCAL_CREDENTIAL}.test(process.env.PYLOT_SYNTHETIC_CREDENTIAL || "");
-          process.exit(valid && process.getuid() !== 0 ? 0 : 1);
-        `], { ...user, env, cwd: request.cwd, timeoutMs: 5000, signal: request.signal });
+          const { createHash } = require("node:crypto");
+          const digest = createHash("sha256").update(process.env.PYLOT_SYNTHETIC_CREDENTIAL || "").digest("hex");
+          process.exit(digest === process.argv[1] && process.getuid() !== 0 ? 0 : 1);
+        `, request.prompt], { ...user, env, cwd: request.cwd, timeoutMs: 5000, signal: request.signal });
         if (result.code !== 0) throw new Error("synthetic harness rejected the handoff");
         yield { type: "text", text: "fake harness accepted synthetic credential as guest user" };
         yield { type: "done", exitCode: 0, result: "synthetic local turn complete" };
