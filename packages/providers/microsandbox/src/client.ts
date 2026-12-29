@@ -1,3 +1,5 @@
+import { realpath, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { microsandboxErrorMessage, prepareStorage } from "./storage.js";
 
 /**
@@ -41,6 +43,7 @@ export interface LocalSandboxSummary {
 
 export interface LocalSandboxClient {
   checkInstalled?(): Promise<void>;
+  storageIdentity?(): Promise<string | undefined>;
   hasImage?(tag: string): Promise<boolean>;
   /** Import a `docker save` tarball / OCI layout into the image cache under `tag`. */
   loadImage(archivePath: string, tag: string): Promise<void>;
@@ -88,6 +91,17 @@ export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () 
   }
   return {
     async checkInstalled() { await sdk(); },
+    async storageIdentity() {
+      await sdk();
+      const home = await realpath(process.env.MSB_HOME!);
+      try {
+        const db = await stat(join(home, "db", "msb.db"), { bigint: true });
+        return JSON.stringify([home, String(db.dev), String(db.ino)]);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        return undefined;
+      }
+    },
 
     async hasImage(tag) {
       const m = await sdk();

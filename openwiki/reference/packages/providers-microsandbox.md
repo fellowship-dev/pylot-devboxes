@@ -98,9 +98,18 @@ Use `pylot devbox ls --json` and `pylot devbox status ID --json` for inspection.
 Do not print or attach the raw `devboxes.json` catalog. It can contain runtime
 bearers for live guests and guests whose teardown has not been confirmed.
 `pylot devbox down ID` removes the bearer from retained history after the
-SDK confirms destruction or reports the sandbox absent. The next catalog
-access by an updated client also scrubs older entries marked terminated.
-A guest that has stopped without confirmed removal still needs `down`.
+SDK confirms destruction. An absent result counts for a retry only when the
+client can verify it is using the same SDK catalog recorded at creation.
+Listing or inspecting a missing guest never removes recovery credentials.
+Restore the original `MSB_HOME` before retrying `down`. Older records with
+no catalog identity require a successful destroy call before scrubbing.
+The next catalog access also scrubs older entries already marked terminated.
+
+Catalog updates share an exclusive `devboxes.json.lock` directory. Retry
+after other Pylot commands finish if the lock is busy. After an interrupted
+writer, stop all processes that can access that Pylot state directory and
+verify they have exited before using `rmdir` on the empty lock directory
+inside it. If exclusive access is uncertain, leave the lock in place.
 
 Microsandbox stores guest configuration in its own SQLite catalog under
 `MSB_HOME`. Older clients included the bearer in that configuration, so the write-ahead
@@ -114,5 +123,6 @@ For a disposable trial, set `MSB_HOME` and
 scratch directory before startup. Exclude the scratch directory from backups.
 After successful `down`, confirm the guest is gone using the CLI, then remove
 the dedicated scratch directory. Keep it and retry `down` if teardown fails.
-Leave shared SDK storage alone. Directory removal does not erase existing
+No supported SDK operation cleans historical WAL bytes while preserving
+the catalog and caches. Leave shared SDK storage alone. Directory removal does not erase existing
 backups or guarantee physical erasure on disk.

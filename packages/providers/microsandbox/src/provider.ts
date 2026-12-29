@@ -1,5 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -72,6 +73,7 @@ export interface LocalDevboxRecord {
   harnessAccess?: "direct" | "proxy";
   hostPort: number;
   token?: string;
+  storageIdentity?: string;
   createdAt: string;
   expiresAt?: string;
   restoreFrom?: string;
@@ -289,7 +291,7 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
   const now = opts.now ?? (() => new Date());
   const warn = opts.onWarning ?? ((m: string) => console.warn(`[provider-microsandbox] ${m}`));
 
-  // Serialise read-modify-write of the state files within this process.
+  // Build history retains its existing process-local write queue.
   let lock: Promise<unknown> = Promise.resolve();
   function locked<T>(fn: () => Promise<T>): Promise<T> {
     const run = lock.then(fn, fn);
@@ -299,6 +301,29 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
   const ensureDir = () => mkdir(stateDir, { recursive: true, mode: 0o700 });
   const readBuilds = () => readJson<BuildRef[]>(buildsFile, []);
   const readDevboxesFile = () => readJson<Record<string, LocalDevboxRecord>>(devboxesFile, {});
+
+  async function lockedCatalog<T>(fn: () => Promise<T>): Promise<T> {
+    await ensureDir();
+    const directory = join(stateDir, "devboxes.json.lock");
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      try {
+        await mkdir(directory, { mode: 0o700 });
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if (Date.now() >= deadline) {
+          throw new Error("Local devbox catalog is locked. Retry after other Pylot commands finish. See Inspect local state safely for recovery.");
+        }
+        await delay(25);
+      }
+    }
+    try {
+      return await fn();
+    } finally {
+      await rmdir(directory);
+    }
+  }
 
   function scrubTerminated(records: Record<string, LocalDevboxRecord>): boolean {
     let changed = false;
@@ -314,7 +339,7 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
   async function readDevboxes(): Promise<Record<string, LocalDevboxRecord>> {
     const records = await readDevboxesFile();
     if (!Object.values(records).some((rec) => rec.terminatedAt && Object.hasOwn(rec, "token"))) return records;
-    return locked(async () => {
+    return lockedCatalog(async () => {
       const current = await readDevboxesFile();
       if (scrubTerminated(current)) await writeJson(devboxesFile, current);
       return current;
@@ -331,8 +356,7 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
   }
 
   function mutateDevboxes(fn: (all: Record<string, LocalDevboxRecord>) => void): Promise<void> {
-    return locked(async () => {
-      await ensureDir();
+    return lockedCatalog(async () => {
       const all = await readDevboxesFile();
       fn(all);
       scrubTerminated(all);
@@ -488,6 +512,7 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
         if (existing && !existing.terminatedAt) {
           const s = await client.get(existing.sandboxName);
           if (s) return infoFromRecord(existing, s);
+          throw new Error("This workspace still has a recovery record. Restore its original MSB_HOME and run down before reusing its ID.");
         }
         const sandboxName = `${SANDBOX_PREFIX}${config.devboxId}`;
         const tags: Record<string, string> = {
@@ -537,6 +562,9 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
           ...(opts.command ? { command: opts.command } : {}),
         });
         try {
+          const identity = await client.storageIdentity?.();
+          if (client.storageIdentity && identity === undefined) throw new Error("Could not identify the Microsandbox catalog for this workspace.");
+          if (identity !== undefined) rec.storageIdentity = identity;
           await mutateDevboxes((all) => {
             all[config.devboxId] = rec;
           });
@@ -559,7 +587,9 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
         const rec = await record(devboxId);
         if (rec) {
           const s = await client.get(rec.sandboxName);
-          if (!s) await retainTermination(rec);
+          if (!s && !rec.terminatedAt) {
+            return { ...infoFromRecord(rec, s), state: "failed", stateReason: "Guest absent from this Microsandbox catalog. Check MSB_HOME before running down." };
+          }
           return infoFromRecord(rec, s);
         }
         const s = (await client.list({ [TAGS.managed]: "true", [TAGS.devboxId]: devboxId }))[0];
@@ -578,11 +608,7 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
         for (const rec of Object.values(records)) {
           const s = byName.get(rec.sandboxName);
           seen.add(rec.sandboxName);
-          if (!s) {
-            // A listing can miss a guest. Confirm absence by exact name.
-            if (!rec.terminatedAt && !(await client.get(rec.sandboxName))) await retainTermination(rec);
-            continue;
-          }
+          if (!s) continue;
           out.push(infoFromRecord(rec, s));
         }
         for (const s of sandboxes) {
@@ -638,11 +664,19 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
     async terminate(devboxId) {
       try {
         const rec = await record(devboxId);
+        if (rec?.terminatedAt) return;
         const name = rec?.sandboxName ?? `${SANDBOX_PREFIX}${devboxId}`;
+        const identity = rec?.storageIdentity === undefined ? undefined : await client.storageIdentity?.();
+        if (rec?.storageIdentity !== undefined && identity !== rec.storageIdentity) {
+          throw new Error("Microsandbox catalog does not match this workspace. Restore its original MSB_HOME before running down.");
+        }
         try {
           await client.destroy(name);
         } catch (err) {
           if (!NOT_FOUND_NAMES.has(errName(err))) throw err;
+          if (rec && identity === undefined) {
+            throw new Error("Teardown is unconfirmed for this older workspace. Restore its original MSB_HOME and retry down.");
+          }
         }
         if (rec) await retainTermination(rec);
       } catch (err) {

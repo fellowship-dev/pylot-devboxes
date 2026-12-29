@@ -81,6 +81,13 @@ if [[ "$mode" = auth-file ]]; then
   ' "$box")
   disk=$(find "$MSB_HOME" -type f -name upper.ext4 -print -quit)
   test -n "$disk"
+  mkdir -m 700 "$trial/other-msb"
+  if MSB_HOME="$trial/other-msb" pylot devbox down "$box" >"$trial/evidence/wrong-catalog.log" 2>&1; then
+    echo "down accepted the wrong Microsandbox catalog" >&2
+    exit 1
+  fi
+  grep -qF 'original MSB_HOME' "$trial/evidence/wrong-catalog.log"
+  pylot devbox exec "$box" -- true
   pylot devbox down "$box"
   box=
   test ! -e "$disk"

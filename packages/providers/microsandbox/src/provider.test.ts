@@ -1,4 +1,7 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BuildNotFoundError, createZip, DevboxNotFoundError, parseRecipe, TAGS, type CreateDevboxConfig } from "@pylot-devboxes/core";
@@ -7,6 +10,8 @@ import type { LocalSandboxClient, LocalSandboxSpec, LocalSandboxSummary } from "
 import { classifyMicrosandboxError, createMicrosandboxProvider, createProvider, renderMicrosandboxDockerfile, type Exec, type MicrosandboxProviderOptions } from "./provider.js";
 
 class FakeSandboxes implements LocalSandboxClient {
+  catalog = "original-catalog";
+  async storageIdentity() { return this.catalog; }
   boxes = new Map<string, LocalSandboxSummary & { spec: LocalSandboxSpec }>();
   images: { path: string; tag: string }[] = [];
   calls: string[] = [];
@@ -238,7 +243,7 @@ describe("devboxes", () => {
     expect(await p.get("orphan")).toMatchObject({ devboxId: "orphan", recipe: "api" });
     client.boxes.delete(`pylot-devbox-${DEVBOX}`);
     expect((await p.list()).map((d) => d.devboxId)).toEqual(["orphan"]);
-    expect((await p.get(DEVBOX))!.state).toBe("terminated");
+    expect((await p.get(DEVBOX))!.state).toBe("failed");
   });
 
   it("keeps stopped handles visible to down and rejects endpoint access until cleanup", async () => {
@@ -321,14 +326,51 @@ describe("devboxes", () => {
     expect((await readdir(dir)).sort()).toEqual(["devboxes.json"]);
   });
 
-  it.each(["get", "list"] as const)("scrubs an independently destroyed guest on %s", async (method) => {
+  it("preserves recovery when another catalog cannot see the live guest", async () => {
     const { p, client } = setup();
     await p.create(config());
-    client.boxes.clear();
-    if (method === "get") await p.get(DEVBOX);
-    else await p.list();
-    const file = join(dir, "devboxes.json");
-    expect((await readFile(file, "utf8")).includes("fake-token")).toBe(false);
+    const live = client.boxes;
+    client.boxes = new Map();
+    client.catalog = "different-catalog";
+    await p.get(DEVBOX);
+    await p.list();
+    await expect(p.terminate(DEVBOX)).rejects.toThrow("original MSB_HOME");
+    const state = join(dir, "devboxes.json");
+    expect((await readFile(state, "utf8")).includes("fake-token")).toBe(true);
+
+    client.boxes = live;
+    client.catalog = "original-catalog";
+    expect((await p.endpoint(DEVBOX)).headers.Authorization === "Bearer fake-token").toBe(true);
+    await p.terminate(DEVBOX);
+    expect((await readFile(state, "utf8")).includes("fake-token")).toBe(false);
+  });
+
+  it("serializes migration with an independent catalog writer", async () => {
+    const state = join(dir, "devboxes.json");
+    const lock = join(dir, "devboxes.json.lock");
+    await mkdir(lock);
+    const legacy = { devboxId: "legacy", sandboxName: "legacy", terminatedAt: NOW.toISOString(), token: "fake-retired-marker" };
+    await writeFile(state, JSON.stringify({ legacy }));
+    const mod = new URL("../dist/provider.js", import.meta.url).href;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", `
+      import { createMicrosandboxProvider } from ${JSON.stringify(mod)};
+      process.send("ready");
+      await createMicrosandboxProvider({ stateDir: process.argv[1], client: { list: async () => [] } }).list();
+      process.disconnect();
+    `, dir], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    const exited = once(child, "exit");
+    try {
+      await Promise.race([once(child, "message"), exited.then(() => { throw new Error("migration process exited before startup"); })]);
+      await delay(150);
+      expect((await readFile(state, "utf8")).includes("fake-retired-marker")).toBe(true);
+      await writeFile(state, JSON.stringify({ legacy, active: { token: "fake-active-marker" } }));
+    } finally {
+      await rmdir(lock);
+      await exited;
+    }
+    const after = JSON.parse(await readFile(state, "utf8"));
+    expect(Object.hasOwn(after.legacy, "token")).toBe(false);
+    expect(after.active.token === "fake-active-marker").toBe(true);
   });
 
   it("has no host suffix", () => {
