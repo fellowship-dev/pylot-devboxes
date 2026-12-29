@@ -255,6 +255,13 @@ function tail(s: string, n = 2000): string {
   return s.length > n ? "…" + s.slice(-n) : s;
 }
 
+function intelLifetime() {
+  const seconds = Number(process.env.PYLOT_INTEL_LIFETIME_SECONDS ?? 3600);
+  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 3600)
+    throw new DevboxProviderError("PYLOT_INTEL_LIFETIME_SECONDS must be between 1 and 3600", "permanent");
+  return seconds;
+}
+
 export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {}): DevboxProvider {
   const root = opts.stateDir ?? join(homedir(), ".pylot-devboxes");
   const intel = intelMac && !opts.client;
@@ -361,7 +368,10 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
 
   const provider: DevboxProvider = {
     name: "microsandbox",
-    capabilities: client.stageRuntime ? { ...CAPABILITIES, suspendResume: false } : CAPABILITIES,
+    capabilities: client.stageRuntime ? {
+      ...CAPABILITIES, suspendResume: false,
+      maxLifetimeSeconds: intel ? intelLifetime() : 3600,
+    } : CAPABILITIES,
 
     /** Loopback endpoints have no shared public host suffix. */
     hostSuffix: () => undefined,

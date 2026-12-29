@@ -27,7 +27,8 @@ artifact from the **Intel Mac local workspace** workflow and unzip it.
 From the directory containing the tarball, run
 
 ```sh
-brew install qemu
+# Use an existing QEMU on PATH, or install it with Nix as in Intel CI.
+command -v qemu-system-x86_64 || nix-env -f https://github.com/NixOS/nixpkgs/archive/b6018f87da91d19d0ab4cf979885689b469cdd41.tar.gz -iA qemu
 npm install --prefix "$HOME/.pylot-local" --include=optional ./pylot-cli-*.tgz @earendil-works/gondolin@0.15.0
 pylot="$HOME/.pylot-local/node_modules/.bin/pylot"
 "$pylot" doctor
@@ -38,6 +39,9 @@ Look for `Local workspace: ready`, then **skip to step 2**. Keep the
 accelerator at startup. It tests Apple's Hypervisor framework first and
 uses slower software emulation (TCG) if necessary. No cloud fallback.
 On Apple silicon use native arm64 Node.js outside Rosetta.
+
+To shorten the one-hour limit, set `PYLOT_INTEL_LIFETIME_SECONDS` to an
+integer from 1 through 3600 before starting. The timer includes guest setup.
 
 The first boot downloads Gondolin’s Alpine image. Each boot needs network
 access to install guest packages. The VM has no host home mount. Pylot
@@ -54,6 +58,16 @@ private absolute directory in `PYLOT_DEVBOXES_LOCAL_STATE_DIR` if the socket
 path is too long. Keep that setting across shells. Use `devbox ls` and
 `devbox down` before removing local state. Gondolin keeps its image cache
 under `~/.cache/gondolin` separately from the installation in step 5.
+
+If shutdown fails, retry `devbox down` with the same ID. After interrupted
+startup, `devbox ls --all` can also show a failed workspace. Keep its
+`intel/*.sock.owner` file until the worker, daemon and QEMU have exited.
+It records the workspace name and process group leader. Inspect the group
+with `ps -axo pgid,pid,command` and match the group number to the recorded
+PID. A lost supervisor can leave its group alive. Let the lease expire if
+the supervisor is still running. Otherwise quit only the verified guest
+processes in Activity Monitor. Retry `down` to confirm cleanup. A saved PID
+alone cannot identify a process after reuse.
 
 ## Before you start on Linux or Apple silicon
 

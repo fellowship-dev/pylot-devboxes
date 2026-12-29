@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { boundedClose } from "./intel-lifecycle.js";
+import { writeFile, readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { LocalSandboxSpec } from "./client.js";
@@ -33,23 +34,34 @@ process.once("message", async ({ spec, path, image, accel }: Boot) => {
 
   function close() {
     return closing ??= (async () => {
-      await vm?.close();
+      if (vm) await boundedClose(() => vm!.close());
       server.close();
-    })();
+    })().catch(error => { closing = undefined; throw error; });
   }
+  let stopping = false;
   async function stop(reason: string) {
-    if (closing) return;
-    try { await close(); } finally {
-      if (process.connected) process.send!({ error: reason }, () => process.exit(1));
-      else process.exit(1);
+    if (stopping) return;
+    stopping = true;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await close();
+        if (process.connected) process.send!({ error: reason }, () => process.exit(1));
+        else process.exit(1);
+        return;
+      } catch { await sleep(250); }
     }
+    // This worker is the leader of its own detached group. Only target that
+    // live group, never a PID read from disk. Leave the receipt for reconciliation.
+    process.kill(-process.pid, "SIGKILL");
   }
   process.once("disconnect", () => { if (!ready) void stop("CLI disconnected"); });
-  process.once("SIGTERM", () => void stop("Terminated"));
-  process.once("SIGINT", () => void stop("Interrupted"));
+  process.on("SIGTERM", () => void stop("Terminated"));
+  process.on("SIGINT", () => void stop("Interrupted"));
   setTimeout(() => void stop("Workspace expired"), spec.maxLifetimeSeconds! * 1000);
   const startup = setTimeout(() => void stop("Gondolin startup exceeded ten minutes"), 600_000);
   try {
+    await writeFile(path + ".owner", JSON.stringify({ pid: process.pid, name: spec.name, labels: spec.labels }),
+      { mode: 0o600, flag: "wx" });
     const { VM, createHttpHooks } = await import(sdkName);
     const guest = await VM.create({
       sandbox: { vmm: "qemu", accel, ...(accel === "tcg" ? { cpu: "max" } : {}) },
@@ -74,8 +86,8 @@ process.once("message", async ({ spec, path, image, accel }: Boot) => {
       env: { ...spec.env, DEVBOX_WORKSPACE: "/workspace" }, cwd: "/workspace",
     });
     void Promise.resolve(runtime).then(
-      result => stop("Workspace runtime exited with status " + result.exitCode),
-      () => stop("Workspace runtime disconnected"),
+      result => { if (!closing) void stop("Workspace runtime exited with status " + result.exitCode); },
+      () => { if (!closing) void stop("Workspace runtime disconnected"); },
     );
     for (;;) {
       const response = await fetch(`http://127.0.0.1:${spec.port.host}/v1/status`, {

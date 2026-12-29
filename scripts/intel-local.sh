@@ -13,14 +13,26 @@ box=
 trap 'if [[ -n "$box" ]]; then "$pylot" devbox down "$box"; fi' EXIT
 "$pylot" doctor | tee "$HOME/doctor"
 grep -Fx "Local workspace: ready" "$HOME/doctor"
+record_processes() {
+  pgrep -f '[q]emu-system-x86_64' > "$HOME/pids"
+  pgrep -f '[i]ntel-worker.js' >> "$HOME/pids"
+  pgrep -f '[g]ondolin-native-darwin-x64/bin/gondolin|[g]ondolind' >> "$HOME/pids"
+}
+assert_gone() {
+  test "$("$pylot" devbox ls --all --json)" = '[]'
+  test -z "$(find "$state" -name '*.sock' -o -name '*.owner')"
+  while read -r pid; do
+    if kill -0 "$pid" 2>/dev/null; then echo "Still running: $pid"; exit 1; fi
+  done < "$HOME/pids"
+  node -e 'require("assert").equal(require(process.argv[1])[process.argv[2]].token, "")' "$state/devboxes.json" "$box"
+}
 box=$("$pylot" devbox up local-workspace --wait)
 test -n "$box"
 "$pylot" devbox ls --json | node -e '
   const boxes = JSON.parse(require("fs").readFileSync(0));
   require("assert").ok(boxes.some(b => b.devboxId === process.argv[1] && b.state === "ready"));
 ' "$box"
-pgrep -f '[q]emu-system-x86_64' > "$HOME/pids"
-pgrep -f '[i]ntel-worker.js' >> "$HOME/pids"
+record_processes
 node --input-type=module - "$state" "$box" <<'JS'
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -31,6 +43,11 @@ assert.equal((await fetch("http://127.0.0.1:" + record.hostPort + "/v1/status"))
 JS
 mkdir "$HOME/project"
 printf 'console.log("Hello from the workspace")\n' > "$HOME/project/main.js"
+cp "$HOME/project/main.js" "$HOME/original"
+printf 'Hello from the workspace\n' > "$HOME/expected"
+status=0
+"$pylot" devbox exec "$box" -- sh -c 'exit 37' || status=$?
+test "$status" = 37
 "$pylot" devbox push "$box" "$HOME/project" project
 "$pylot" devbox exec "$box" -- sh -ec '
   uname -sm
@@ -41,17 +58,26 @@ printf 'console.log("Hello from the workspace")\n' > "$HOME/project/main.js"
   test ! -e "$1/host-only"
   cd /workspace/project
   node main.js > result.txt
+  printf "guest only" > main.js
 ' sh "$HOME"
 "$pylot" devbox pull "$box" /workspace/project/result.txt "$HOME/result.txt"
-grep -Fx 'Hello from the workspace' "$HOME/result.txt"
+cmp "$HOME/expected" "$HOME/result.txt"
+cmp "$HOME/original" "$HOME/project/main.js"
+test ! -e "$HOME/project/result.txt"
 "$pylot" devbox down "$box"
 "$pylot" devbox down "$box"
 if "$pylot" devbox exec "$box" -- true; then exit 1; fi
-test "$("$pylot" devbox ls --all --json)" = '[]'
-test -z "$(find "$state" -name '*.sock')"
-node -e 'require("assert").equal(require(process.argv[1])[process.argv[2]].token, "")' "$state/devboxes.json" "$box"
-while read -r pid; do
-  if kill -0 "$pid" 2>/dev/null; then echo "Still running: $pid"; exit 1; fi
-done < "$HOME/pids"
+assert_gone
 box=
-echo 'Verified Intel guest, non-root command, transfer and teardown'
+box=$(PYLOT_INTEL_LIFETIME_SECONDS=240 "$pylot" devbox up local-workspace --wait)
+record_processes
+"$pylot" devbox exec "$box" -- true
+deadline=$(node -e 'console.log(Date.parse(require(process.argv[1])[process.argv[2]].expiresAt) / 1000 | 0)' "$state/devboxes.json" "$box")
+remaining=$((deadline - $(date +%s)))
+test "$remaining" -gt 0 && test "$remaining" -le 240 || exit 1
+sleep "$((remaining + 10))"
+assert_gone
+if "$pylot" devbox exec "$box" -- true; then exit 1; fi
+"$pylot" devbox down "$box"
+box=
+echo 'Verified Intel guest, non-root command, command failure, transfer, teardown and expiry'

@@ -49,10 +49,14 @@ jobs:
         with:
           name: intel-client
           path: dist
+      # Homebrew no longer ships an Intel Sequoia QEMU bottle.
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Install QEMU
         run: |
           test "$(uname -m)" = x86_64
-          command -v qemu-system-x86_64 || brew install qemu
+          qemu=$(nix-build --no-out-link https://github.com/NixOS/nixpkgs/archive/b6018f87da91d19d0ab4cf979885689b469cdd41.tar.gz -A qemu)
+          echo "$qemu/bin" >> "$GITHUB_PATH"
+          export PATH="$qemu/bin:$PATH"
           qemu-system-x86_64 --version
           qemu-system-x86_64 -accel help
       - name: Exercise the packed client in a Linux VM
