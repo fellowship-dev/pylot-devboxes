@@ -373,6 +373,19 @@ describe("devboxes", () => {
     expect(after.active.token === "fake-active-marker").toBe(true);
   });
 
+  it("preserves recovery when down fails to resolve an image", async () => {
+    const { p, client } = setup();
+    await p.create(config());
+    const destroy = client.destroy.bind(client);
+    client.destroy = async () => { throw Object.assign(new Error("fixture image lookup failed"), { name: "ImageNotFoundError" }); };
+    await expect(p.terminate(DEVBOX)).rejects.toThrow("fixture image lookup failed");
+    expect((await p.endpoint(DEVBOX)).headers.Authorization === "Bearer fake-token").toBe(true);
+    client.destroy = destroy;
+    await p.terminate(DEVBOX);
+    const state = await readFile(join(dir, "devboxes.json"), "utf8");
+    expect(state.includes("fake-token")).toBe(false);
+  });
+
   it("has no host suffix", () => {
     expect(setup().p.hostSuffix!()).toBeUndefined();
   });

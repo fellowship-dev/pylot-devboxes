@@ -211,7 +211,6 @@ export const SANDBOX_STATUS_MAP: Readonly<Record<string, DevboxState>> = {
   crashed: "failed",
 };
 
-const NOT_FOUND_NAMES = new Set(["SandboxNotFoundError", "ImageNotFoundError"]);
 const TRANSIENT_NAMES = new Set(["DatabaseError", "IoError", "HttpError", "SandboxStopTimedOutError", "StopTimeoutError", "ProtocolError", "SandboxStillRunningError"]);
 
 function errName(err: unknown): string {
@@ -673,7 +672,7 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
         try {
           await client.destroy(name);
         } catch (err) {
-          if (!NOT_FOUND_NAMES.has(errName(err))) throw err;
+          if (errName(err) !== "SandboxNotFoundError") throw err;
           if (rec && identity === undefined) {
             throw new Error("Teardown is unconfirmed for this older workspace. Restore its original MSB_HOME and retry down.");
           }
