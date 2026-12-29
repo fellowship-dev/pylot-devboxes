@@ -40,6 +40,8 @@ export interface LocalSandboxSummary {
 }
 
 export interface LocalSandboxClient {
+  stageRuntime?(tag: string, bundle: Uint8Array): Promise<void>;
+  bearer?(name: string): Promise<string>;
   checkInstalled?(): Promise<void>;
   hasImage?(tag: string): Promise<boolean>;
   /** Import a `docker save` tarball / OCI layout into the image cache under `tag`. */

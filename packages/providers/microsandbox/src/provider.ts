@@ -1,3 +1,4 @@
+import { intelMac, intelClient } from "./intel.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -255,8 +256,10 @@ function tail(s: string, n = 2000): string {
 }
 
 export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {}): DevboxProvider {
-  const stateDir = opts.stateDir ?? join(homedir(), ".pylot-devboxes");
-  const client = opts.client ?? createMicrosandboxClient(undefined, join(stateDir, "m"));
+  const root = opts.stateDir ?? join(homedir(), ".pylot-devboxes");
+  const intel = intelMac && !opts.client;
+  const stateDir = intel ? join(root, "intel") : root;
+  const client = opts.client ?? (intel ? intelClient(stateDir) : createMicrosandboxClient(undefined, join(stateDir, "m")));
   const exec = opts.exec ?? defaultExec();
   let buildHost: Promise<string> | undefined;
   const builderFor = () => buildHost ??= (async () => {
@@ -358,7 +361,7 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
 
   const provider: DevboxProvider = {
     name: "microsandbox",
-    capabilities: CAPABILITIES,
+    capabilities: client.stageRuntime ? { ...CAPABILITIES, suspendResume: false } : CAPABILITIES,
 
     /** Loopback endpoints have no shared public host suffix. */
     hostSuffix: () => undefined,
@@ -381,6 +384,13 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
       let work: string | undefined;
       let builtImage = false;
       try {
+        if (client.stageRuntime) {
+          if (!workspace) throw new Error("Intel Macs support only local-workspace.");
+          await client.stageRuntime(tag, spec.runtimeBundle);
+          const done: BuildRef = { ...ref, status: "succeeded" };
+          await upsertBuild(done);
+          return done;
+        }
         await upsertBuild(ref);
         await mkdir(join(stateDir, "tmp"), { recursive: true, mode: 0o700 });
         work = await mkdtemp(join(stateDir, "tmp", "build-"));
@@ -436,6 +446,8 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
 
     async create(config) {
       try {
+        if (client.stageRuntime && (config.recipe !== LOCAL_WORKSPACE_RECIPE || config.tags?.[TAGS.localWorkspace] !== "true"))
+          throw new Error("Intel Macs support only local-workspace.");
         const existing = await record(config.devboxId);
         if (existing && !existing.terminatedAt) {
           const s = await client.get(existing.sandboxName);
@@ -489,7 +501,7 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
         });
         try {
           await mutateDevboxes((all) => {
-            all[config.devboxId] = rec;
+            all[config.devboxId] = client.bearer ? { ...rec, token: "" } : rec;
           });
         } catch (error) {
           try {
@@ -552,7 +564,7 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
         if (state === "suspended" && autoResume) await client.resume(rec.sandboxName);
         const ep: DevboxEndpoint = {
           baseUrl: `http://${bind.includes(":") ? `[${bind}]` : bind}:${rec.hostPort}`,
-          headers: { Authorization: `Bearer ${rec.token}` },
+          headers: { Authorization: `Bearer ${client.bearer ? await client.bearer(rec.sandboxName) : rec.token}` },
         };
         return ep;
       } catch (err) {

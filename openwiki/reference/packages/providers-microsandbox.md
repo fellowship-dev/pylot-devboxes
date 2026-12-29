@@ -3,6 +3,7 @@ type: reference
 title: "@pylot-devboxes/provider-microsandbox"
 sources:
   - resource: repo://packages/providers/microsandbox/src/client.ts
+  - resource: repo://packages/providers/microsandbox/src/intel.ts
   - resource: repo://packages/providers/microsandbox/src/provider.ts
   - resource: repo://scripts/microsandbox-smoke.mjs
   - resource: repo://scripts/microsandbox-guest.mjs
@@ -12,7 +13,7 @@ sources:
 
 `DevboxProvider` that runs devboxes as local microVMs through [microsandbox](https://github.com/superradcompany/microsandbox) (npm `microsandbox` 0.7.x).
 
-> Experimental. The [local workspace quickstart](../../handbook/local-quickstart.md) uses a baked-in recipe for command execution without a broker session, repository or agent login. Custom recipes still use the broker. The quickstart CI runs on Ubuntu 24.04. macOS is untested.
+> Experimental. The [local workspace quickstart](../../handbook/local-quickstart.md) uses a baked-in recipe for command execution without a broker session, repository or agent login. Custom recipes still use the broker. The Linux quickstart CI runs on Ubuntu 24.04. On native Intel Macs the same selector uses [Gondolin and QEMU](../../handbook/local-quickstart.md#intel-macs) for the built-in workspace only. The Microsandbox requirements and pause behavior below apply to Linux and Apple silicon.
 
 ```ts
 import { createProvider } from "@pylot-devboxes/provider-microsandbox";

@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BuildNotFoundError, createZip, DevboxNotFoundError, parseRecipe, TAGS, type CreateDevboxConfig } from "@pylot-devboxes/core";
+import { LOCAL_WORKSPACE_RECIPE, BuildNotFoundError, createZip, DevboxNotFoundError, parseRecipe, TAGS, type CreateDevboxConfig } from "@pylot-devboxes/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { LocalSandboxClient, LocalSandboxSpec, LocalSandboxSummary } from "./client.js";
 import { classifyMicrosandboxError, createMicrosandboxProvider, createProvider, renderMicrosandboxDockerfile, type Exec, type MicrosandboxProviderOptions } from "./provider.js";
@@ -346,5 +346,29 @@ describe("errors and zip safety", () => {
 
   it("exports createProvider", () => {
     expect(createProvider).toBe(createMicrosandboxProvider);
+  });
+});
+
+describe("supervised local workspaces", () => {
+  it("stages only the built-in runtime and reconnects without persisting a bearer", async () => {
+    const client = Object.assign(new FakeSandboxes(), {
+      stageRuntime: async () => {},
+      bearer: async () => "live-only",
+    });
+    const { p, execCalls } = setup({ client });
+    expect(p.capabilities.suspendResume).toBe(false);
+    const spec = { recipe: LOCAL_WORKSPACE_RECIPE, runtimeBundle: createZip([]), repoShas: {} };
+    expect((await p.buildImage({ ...spec, recipe })).status).toBe("failed");
+    await expect(p.create(config())).rejects.toThrow("only local-workspace");
+    const build = await p.buildImage(spec);
+    expect(build.status).toBe("succeeded");
+    expect(execCalls).toHaveLength(0);
+    await p.create(config({ recipe: spec.recipe, imageRef: build.imageRef, tags: { [TAGS.localWorkspace]: "true" } }));
+    const next = setup({ client }).p;
+    expect((await next.endpoint(DEVBOX)).headers).toEqual({ Authorization: "Bearer live-only" });
+    expect(await readFile(join(dir, "devboxes.json"), "utf8")).not.toMatch(/fake-token|live-only/);
+    await next.terminate(DEVBOX);
+    await next.terminate(DEVBOX);
+    await expect(next.endpoint(DEVBOX)).rejects.toThrow(DevboxNotFoundError);
   });
 });
