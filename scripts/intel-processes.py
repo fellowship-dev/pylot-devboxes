@@ -42,7 +42,13 @@ def record(box=None, parent=None):
     if not owners and parent:
         return None
     assert len(owners) == 1, "expected exactly one fixture workspace"
-    owner = json.loads(owners[0].read_text())
+    try:
+        owner = json.loads(owners[0].read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        if parent is not None:
+            # Startup polling can observe the owner file before its write completes.
+            return None
+        raise
     if box:
         assert owner["name"] == "pylot-devbox-" + box
     pids = identify(owner, processes(), parent)
