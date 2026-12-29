@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BuildNotFoundError, createZip, DevboxNotFoundError, parseRecipe, TAGS, type CreateDevboxConfig } from "@pylot-devboxes/core";
@@ -264,11 +264,71 @@ describe("devboxes", () => {
     expect(await p.list()).toEqual([]);
     const rec = JSON.parse(await readFile(join(dir, "devboxes.json"), "utf8"))[DEVBOX];
     expect(rec).toMatchObject({ imageRef: "pylot-devboxes/web:abc", terminatedAt: expect.any(String) });
+    expect(Object.hasOwn(rec, "token")).toBe(false);
     await expect(p.endpoint(DEVBOX)).rejects.toBeInstanceOf(DevboxNotFoundError);
     await expect(p.suspend!(DEVBOX)).rejects.toBeInstanceOf(DevboxNotFoundError);
     // The id can be reused after termination.
     await p.create(config());
     expect((await p.get(DEVBOX))!.state).toBe("ready");
+  });
+
+  it("migrates legacy terminated entries while preserving stopped guest recovery", async () => {
+    const { p, client } = setup();
+    await p.create(config());
+    const file = join(dir, "devboxes.json");
+    const records = JSON.parse(await readFile(file, "utf8"));
+    records.legacy = { ...records[DEVBOX], devboxId: "legacy", sandboxName: "legacy",
+      token: "synthetic-legacy-marker", terminatedAt: NOW.toISOString() };
+    await writeFile(file, JSON.stringify(records));
+    client.boxes.values().next().value!.status = "stopped";
+
+    await p.list();
+    const after = JSON.parse(await readFile(file, "utf8"));
+    expect(Object.hasOwn(after.legacy, "token")).toBe(false);
+    expect(after.legacy.terminatedAt === NOW.toISOString()).toBe(true);
+    expect(after[DEVBOX].token === "fake-token").toBe(true);
+  });
+
+  it("keeps recovery after failed destroy and scrubs on retry after guest is gone", async () => {
+    const { p, client } = setup();
+    await p.create(config());
+    const file = join(dir, "devboxes.json");
+    const destroy = client.destroy.bind(client);
+    client.destroy = async () => { throw new Error("fixture destroy failed"); };
+    await expect(p.terminate(DEVBOX)).rejects.toThrow("fixture destroy failed");
+    expect((await p.endpoint(DEVBOX)).headers.Authorization === "Bearer fake-token").toBe(true);
+    expect((await readFile(file, "utf8")).includes("fake-token")).toBe(true);
+
+    // The substrate may have completed teardown after the failed response.
+    client.boxes.clear();
+    client.destroy = destroy;
+    await p.terminate(DEVBOX);
+    await p.terminate(DEVBOX);
+    expect((await readFile(file, "utf8")).includes("fake-token")).toBe(false);
+    expect((await p.get(DEVBOX))?.state).toBe("terminated");
+  });
+
+  it("removes a temporary bearer file when catalog installation fails", async () => {
+    const { p, client } = setup();
+    const create = client.create.bind(client);
+    client.create = async (spec) => {
+      const result = await create(spec);
+      await mkdir(join(dir, "devboxes.json"));
+      return result;
+    };
+    await expect(p.create(config())).rejects.toThrow();
+    expect(client.boxes.size).toBe(0);
+    expect((await readdir(dir)).sort()).toEqual(["devboxes.json"]);
+  });
+
+  it.each(["get", "list"] as const)("scrubs an independently destroyed guest on %s", async (method) => {
+    const { p, client } = setup();
+    await p.create(config());
+    client.boxes.clear();
+    if (method === "get") await p.get(DEVBOX);
+    else await p.list();
+    const file = join(dir, "devboxes.json");
+    expect((await readFile(file, "utf8")).includes("fake-token")).toBe(false);
   });
 
   it("has no host suffix", () => {

@@ -183,6 +183,8 @@ const records = JSON.parse(readFileSync(process.env.PYLOT_DEVBOXES_LOCAL_STATE_D
 const history = Object.values(records).filter((entry) => entry.recipe !== "local-workspace");
 assert.equal(history.length, 1);
 assert.ok(history[0].terminatedAt);
+assert.ok(Object.values(records).every((entry) => !entry.terminatedAt || !Object.hasOwn(entry, "token")),
+  "retained Pylot history must have no runtime bearer");
 assert.ok(await Image.inspect(history[0].imageRef));
 console.log("No VM remained. Terminated history and the reusable image remain after down.");
 JS

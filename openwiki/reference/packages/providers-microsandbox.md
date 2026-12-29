@@ -91,3 +91,27 @@ The built-in `local-workspace` image uses Node from its base image and skips the
 - Runtime port on loopback only; the bearer token sits in a 0600 file. Recipe `ports` are not forwarded.
 - Images are host-arch: on x86_64 Linux they will not match Lambda's arm64.
 - No SSH. Docker-in-VM and UDP/DNS depend on microsandbox networking; run recipe services as plain processes.
+
+## Inspect local state safely
+
+Use `pylot devbox ls --json` and `pylot devbox status ID --json` for inspection.
+Do not print or attach the raw `devboxes.json` catalog. It can contain runtime
+bearers for live guests and guests whose teardown has not been confirmed.
+`pylot devbox down ID` removes the bearer from retained history after the
+SDK confirms destruction or reports the sandbox absent. The next catalog
+access by an updated client also scrubs older entries marked terminated.
+A guest that has stopped without confirmed removal still needs `down`.
+
+Microsandbox stores guest configuration in its own SQLite catalog under
+`MSB_HOME`. Its write-ahead log can retain an old runtime bearer even after
+the guest and its writable disk are gone. Pylot does not rewrite the SDK
+database. The deleted guest no longer has a runtime endpoint for that
+bearer.
+
+For a disposable trial, set `MSB_HOME` and
+`PYLOT_DEVBOXES_LOCAL_STATE_DIR` to dedicated subdirectories of a private
+scratch directory before startup. Exclude the scratch directory from backups.
+After successful `down`, confirm the guest is gone using the CLI, then remove
+the dedicated scratch directory. Keep it and retry `down` if teardown fails.
+Leave shared SDK storage alone. Directory removal does not erase existing
+backups or guarantee physical erasure on disk.

@@ -134,3 +134,9 @@ Docker or Podman may retain builder layers. Remove unused layers with your
 builder's cache tools if you need to reclaim space.
 
 If you started Docker Desktop for this trial, stop it with `docker desktop stop`.
+
+
+Microsandbox's SQLite write-ahead log can retain an old runtime bearer after
+the guest is gone. Removing this trial's dedicated scratch directory removes
+that catalog from the local filesystem. For shared storage and backups, see
+[Inspect local state safely](../reference/packages/providers-microsandbox.md#inspect-local-state-safely).
