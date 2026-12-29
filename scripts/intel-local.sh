@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 test "$#" = 1
+test -f "$1" || { echo "Expected a local CLI archive: $1" >&2; exit 1; }
+archive=$(node -p 'require("node:path").resolve(process.argv[1])' -- "$1")
 test "$(node -p 'process.platform + "-" + process.arch')" = darwin-x64
 export HOME="$(mktemp -d /tmp/pylot-intel.XXXXXXXX)"
 export PYLOT_DEVBOXES_PROVIDER=microsandbox
 export PYLOT_HOST_ONLY=fixture
 touch "$HOME/host-only"
-npm install --prefix "$HOME/.pylot-local" --include=optional "$1" @earendil-works/gondolin@0.15.0
+npm install --prefix "$HOME/.pylot-local" --include=optional "file:$archive" @earendil-works/gondolin@0.15.0
 pylot="$HOME/.pylot-local/node_modules/.bin/pylot"
 state="$HOME/.pylot-devboxes/intel"
 box=
