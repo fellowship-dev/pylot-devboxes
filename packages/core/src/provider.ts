@@ -67,6 +67,8 @@ export interface BuildRef {
   runtimeVersion?: string;
   /** Harness CLIs the image installs (KTD12). Absent on builds that predate the marker: they hold both. */
   harnesses?: HarnessId[];
+  /** Endpoint supported by an opt-in local agent image. */
+  localAgentCredentialRoute?: string;
   /** Absent: not recorded (see BuildSecrets). */
   secrets?: BuildSecrets;
   error?: string;
@@ -352,6 +354,7 @@ export const TAGS = {
   harness: "pylot-devboxes:harness",
   harnessAccess: "pylot-devboxes:harness-access",
   localWorkspace: "pylot-devboxes:local-workspace",
+  localAgent: "pylot-devboxes:local-agent",
   localClaude: "pylot-devboxes:local-claude",
   model: "pylot-devboxes:model",
   restoreFrom: "pylot-devboxes:restore-from",

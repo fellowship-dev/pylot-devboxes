@@ -404,16 +404,23 @@ function setup(over: { config?: Partial<LoadedConfig["config"]>; unsynced?: bool
 
 const succeeded = (id: string, createdAt: string): BuildRef => ({ buildId: id, recipe: "web", imageRef: `img-${id}`, status: "succeeded", createdAt });
 
-describe("up local-workspace --claude", () => {
-  const token = "sk-ant-oat01-synthetic-0123456789abcdef";
+describe.each([
+  ["claude", "sk-ant-oat01-synthetic-0123456789abcdef"],
+  ["codex", "pylot-synthetic-invalid-0123456789abcdef"],
+  ["codex", JSON.stringify({ auth_mode: "chatgpt", tokens: {
+    access_token: "synthetic-access", refresh_token: "synthetic-refresh", id_token: "synthetic-id", account_id: "synthetic-account",
+  } }, null, 2)],
+] as const)("up local-workspace --%s with a synthetic credential", (agent, token) => {
+  const flag = `--${agent}`;
   const stdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
   afterEach(() => Object.defineProperty(process, "stdin", stdin));
   const feed = (text: string, isTTY = false) => Object.defineProperty(process, "stdin", { configurable: true, value: Object.assign(Readable.from([text]), { isTTY }) });
   function local() {
     const t = setup({ config: { brokerDevboxUrl: undefined } });
     t.provider.builds = [
-      { ...succeeded("plain", ago(5)), recipe: "local-workspace-claude", harnesses: [] },
-      { ...succeeded("agent", ago(10)), recipe: "local-workspace-claude", harnesses: ["claude"] },
+      { ...succeeded("plain", ago(5)), recipe: `local-workspace-${agent}`, harnesses: [] },
+      { ...succeeded("old-agent", ago(7)), recipe: `local-workspace-${agent}`, harnesses: [agent] },
+      { ...succeeded("agent", ago(10)), recipe: `local-workspace-${agent}`, harnesses: [agent], localAgentCredentialRoute: "/v1/local-agent-credential" },
     ];
     return t;
   }
@@ -421,9 +428,9 @@ describe("up local-workspace --claude", () => {
   it("hands the token over once and keeps it out of the boot config and output", async () => {
     const t = local();
     const got: string[] = [];
-    Object.assign(t.runtime, { activateLocalClaude: async (value: string) => { got.push(value); return { accepted: true }; } });
+    Object.assign(t.runtime, { activateLocalAgent: async (value: string) => { got.push(value); return { accepted: true }; } });
     feed(token + "\n");
-    expect(await t.run("devbox", "up", "local-workspace", "--claude")).toBe(0);
+    expect(await t.run("devbox", "up", "local-workspace", flag)).toBe(0);
     expect(got).toEqual([token]);
     expect(t.provider.created[0]!.imageRef).toBe("img-agent");
     expect(JSON.stringify(t.provider.created) + t.stdout() + t.stderr()).not.toContain(token);
@@ -432,17 +439,17 @@ describe("up local-workspace --claude", () => {
 
   it("stops the guest when the handoff fails, without repeating the token", async () => {
     const t = local();
-    Object.assign(t.runtime, { activateLocalClaude: async (value: string) => { throw new Error("refused " + value); } });
+    Object.assign(t.runtime, { activateLocalAgent: async (value: string) => { throw new Error("refused " + value); } });
     feed(token);
-    expect(await t.run("devbox", "up", "local-workspace", "--claude")).toBe(1);
+    expect(await t.run("devbox", "up", "local-workspace", flag)).toBe(1);
     expect(t.provider.calls).toContain(`terminate:${NEW_ID}`);
-    expect(t.stderr()).toContain("token handoff failed");
+    expect(t.stderr()).toContain(agent === "claude" ? "token handoff failed" : "credential handoff failed");
     expect(t.stdout() + t.stderr()).not.toContain(token);
   });
 
   it("does not repeat a token given as an option value", async () => {
     const t = local();
-    expect(await t.run("devbox", "up", "local-workspace", `--claude=${token}`)).toBe(2);
+    expect(await t.run("devbox", "up", "local-workspace", `${flag}=${token}`)).toBe(2);
     expect(t.stderr()).toContain("unknown option");
     expect(t.stdout() + t.stderr()).not.toContain(token);
   });
@@ -463,10 +470,34 @@ describe("up local-workspace --claude", () => {
     [["mcp", "doctor", token], "unknown client"],
   ])("redacts a token accidentally passed in %j", async (args, diagnostic) => {
     const t = local();
+    if (agent === "codex" && !token.startsWith("{")) {
+      // An opaque token is indistinguishable from a recipe name without the
+      // agent flag. Verify the supported opt-in command and document stdin.
+      expect(await t.run("devbox", "up", "local-workspace", flag, `--${token}`)).toBe(2);
+      expect(t.stdout() + t.stderr()).not.toContain(token);
+      return;
+    }
     expect(await t.run(...args)).not.toBe(0);
     expect(t.stderr()).toContain(diagnostic);
     expect(t.stderr()).toContain("[redacted]");
     expect(t.stdout() + t.stderr()).not.toContain(token);
+  });
+
+  it("refuses the other vendor before creating a guest", async () => {
+    const t = local();
+    const other = agent === "codex" ? "sk-ant-oat01-synthetic-0123456789abcdef" : "sk-proj-synthetic-0123456789abcdef";
+    feed(other);
+    expect(await t.run("devbox", "up", "local-workspace", flag)).toBe(2);
+    expect(t.stderr()).toContain("different vendor");
+    expect(t.stderr()).not.toContain(other);
+    expect(t.provider.created).toEqual([]);
+  });
+
+  it("refuses both flags before reading stdin", async () => {
+    const t = local();
+    expect(await t.run("devbox", "up", "local-workspace", "--claude", "--codex")).toBe(2);
+    expect(t.stderr()).toContain("Choose one local agent");
+    expect(t.provider.created).toEqual([]);
   });
 
   it("times out when stdin stays open", async () => {
@@ -477,7 +508,7 @@ describe("up local-workspace --claude", () => {
     Object.defineProperty(process, "stdin", { configurable: true, value: input });
     vi.useFakeTimers();
     try {
-      const result = t.run("devbox", "up", "local-workspace", "--claude");
+      const result = t.run("devbox", "up", "local-workspace", flag);
       await started;
       expect(t.stderr()).toContain("30-second limit");
       await vi.advanceTimersByTimeAsync(30_000);
@@ -489,19 +520,19 @@ describe("up local-workspace --claude", () => {
     }
   });
 
-  it.each([["a terminal", token, true], ["an empty stdin", "", false], ["another kind of key", "sk-ant-api03-0123456789abcdef0123", false], ["too much input", token + " ".repeat(2000), false]])("refuses %s before creating anything", async (_name, text, tty) => {
+  it.each([["a terminal", token, true], ["an empty stdin", "", false], ["another kind of key", agent === "claude" ? "sk-ant-api03-0123456789abcdef0123" : "{invalid JSON", false], ["too much input", token.padEnd(agent === "claude" ? 1025 : 65537, " "), false]])("refuses %s before creating anything", async (_name, text, tty) => {
     const t = local();
     feed(text, tty);
-    expect(await t.run("devbox", "up", "local-workspace", "--claude")).toBe(2);
+    expect(await t.run("devbox", "up", "local-workspace", flag)).toBe(2);
     expect(t.stderr()).toContain("on stdin");
     expect(t.provider.created).toEqual([]);
   });
 
-  it.each([{ provider: "lambda-microvm" as const, brokerDevboxUrl: undefined }, {}])("refuses --claude outside the brokerless local route", async (config) => {
+  it.each([{ provider: "lambda-microvm" as const, brokerDevboxUrl: undefined }, {}])("refuses the agent flag outside the brokerless local route", async (config) => {
     const t = setup({ config });
     feed(token);
-    expect(await t.run("devbox", "up", "local-workspace", "--claude")).toBe(2);
-    expect(t.stderr()).toContain("--claude requires the brokerless");
+    expect(await t.run("devbox", "up", "local-workspace", flag)).toBe(2);
+    expect(t.stderr()).toContain(`${flag} requires the brokerless`);
     expect(t.provider.created).toEqual([]);
   });
 });

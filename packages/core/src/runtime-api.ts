@@ -11,7 +11,7 @@ export const RUNTIME_PORT = 8080;
 
 export const RUNTIME_ROUTES = {
   status: "/v1/status",
-  localClaudeToken: "/v1/local-claude-token",
+  localAgentCredential: "/v1/local-agent-credential",
   prompt: "/v1/prompt",
   renewAuth: "/v1/native-auth/renew",
   turns: "/v1/turns",
@@ -388,12 +388,46 @@ export function parseDiskUsage(v: unknown): DiskUsage[] | undefined {
 
 export const CLAUDE_SETUP_TOKEN = /^sk-ant-oat01-[A-Za-z0-9._-]{16,500}$/;
 
+export type LocalWorkspaceAgent = "claude" | "codex";
+
+export const LOCAL_CREDENTIAL_MAX_BYTES = { claude: 1024, codex: 64 * 1024 };
+
+export const LOCAL_CREDENTIAL_HINT = {
+  claude: "Pass a Claude setup token from claude setup-token on stdin.",
+  codex: "Pass a fresh Codex access token or ChatGPT auth.json content on stdin.",
+};
+
+export function foreignLocalCredential(agent: LocalWorkspaceAgent, value: string): boolean {
+  return agent === "codex" ? value.startsWith("sk-ant-") : /^(?:eyJ|sk-(?!ant-))/.test(value);
+}
+
+export type LocalCredential = { kind: "claude" | "access-token" | "auth-json"; secrets: string[] };
+
+/** Recognize a single opaque access token or a complete ChatGPT sign-in file. */
+export function localCredential(agent: LocalWorkspaceAgent, value: unknown): LocalCredential | undefined {
+  if (typeof value !== "string" || Buffer.byteLength(value) > LOCAL_CREDENTIAL_MAX_BYTES[agent]) return;
+  if (foreignLocalCredential(agent, value)) return;
+  if (agent === "claude") return CLAUDE_SETUP_TOKEN.test(value) ? { kind: "claude", secrets: [value] } : undefined;
+  if (/^[a-zA-Z0-9_][a-zA-Z0-9._~+/=-]{15,16383}$/.test(value)) return { kind: "access-token", secrets: [value] };
+  try {
+    const auth = JSON.parse(value);
+    if (auth.auth_mode !== "chatgpt" || auth.OPENAI_API_KEY || !auth.tokens) return;
+    const secrets = ["access_token", "id_token", "refresh_token", "account_id"].map((key) => auth.tokens[key]);
+    if (secrets.every((secret) => typeof secret === "string" && secret.trim().length >= 6)) {
+      return { kind: "auth-json", secrets: [value, ...secrets] };
+    }
+  } catch {
+    // JSON parser diagnostics can quote the input.
+  }
+  return undefined;
+}
+
 export const LOCAL_WORKSPACE_MODE = "local-workspace";
 
 export interface LocalWorkspaceBoot {
   mode: typeof LOCAL_WORKSPACE_MODE;
   devboxId: string;
-  claude?: true;
+  agent?: LocalWorkspaceAgent;
 }
 
 /**
@@ -464,4 +498,25 @@ export interface BootPayload {
   capture?: CaptureSettings;
   /** Deliver skill observations to the provider before publishing the terminal turn result. */
   skillTelemetry?: true;
+}
+
+/** Keep a possible partial match across pipe chunks. Complete matches are
+ * removed before recording or truncating command output. */
+export function localOutputRedactor(secrets: () => readonly string[]): (chunk: string, flush?: boolean) => string {
+  let pending = "";
+  return (chunk, flush = false) => {
+    const literals = secrets().flatMap((secret) => [secret, JSON.stringify(secret).slice(1, -1)]);
+    const text = literals.reduce((output, secret) => output.replaceAll(secret, "[redacted]"), pending + chunk);
+    let end = text.length;
+    if (!flush) {
+      for (const secret of literals) {
+        const first = Math.max(0, text.length - secret.length + 1);
+        for (let i = text.indexOf(secret[0]!, first); i !== -1 && i < end; i = text.indexOf(secret[0]!, i + 1)) {
+          if (secret.startsWith(text.slice(i))) end = i;
+        }
+      }
+    }
+    pending = text.slice(end);
+    return text.slice(0, end);
+  };
 }

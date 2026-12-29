@@ -27,6 +27,13 @@ const TOKEN_PATTERNS: [RegExp, string][] = [
   [/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]+:[^\s@/]+@/gi, `$1${REDACTED}@`],
 ];
 
+/** Redact structured text before it reaches the turn record or live stream. */
+export function redactLocalEvent<T>(value: T, secrets: readonly string[]): T {
+  if (!secrets.length) return value;
+  const escaped = secrets.map((secret) => JSON.stringify(secret).slice(1, -1));
+  return JSON.parse(escaped.reduce((text, secret) => text.replaceAll(secret, REDACTED), JSON.stringify(value)));
+}
+
 /** Replace known secret values (6+ characters) and token-shaped strings. */
 export function redact(text: string, secrets: Iterable<string> = []): string {
   let out = text;

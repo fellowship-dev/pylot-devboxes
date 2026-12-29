@@ -1,5 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,9 +9,10 @@ import {
   DevboxNotFoundError,
   DevboxProviderError,
   RUNTIME_PORT,
-  DEFAULT_CLAUDE_CODE_VERSION,
+  LOCAL_AGENT_PACKAGES,
+  RUNTIME_ROUTES,
   isLocalWorkspaceRecipe,
-  LOCAL_CLAUDE_RECIPE,
+  localWorkspaceAgent,
   TAGS,
   type BuildRef,
   type DevboxEndpoint,
@@ -62,7 +64,7 @@ export interface MicrosandboxProviderOptions {
   onWarning?: (message: string) => void;
 }
 
-/** Local state for one devbox. The API token is only kept here, file mode 0600. */
+/** Local operator state. Retained history has no runtime bearer. */
 export interface LocalDevboxRecord {
   devboxId: string;
   sandboxName: string;
@@ -70,7 +72,8 @@ export interface LocalDevboxRecord {
   harness: HarnessId;
   harnessAccess?: "direct" | "proxy";
   hostPort: number;
-  token: string;
+  token?: string;
+  storageIdentity?: string;
   createdAt: string;
   expiresAt?: string;
   restoreFrom?: string;
@@ -121,7 +124,7 @@ export interface LocalDockerfileInput {
 export function renderMicrosandboxDockerfile(input: LocalDockerfileInput, baseImage = DEFAULT_BASE_IMAGE, nodeImage = DEFAULT_NODE_IMAGE): string {
   const { recipe } = input;
   const workspace = isLocalWorkspaceRecipe(recipe);
-  const claude = recipe === LOCAL_CLAUDE_RECIPE;
+  const agent = localWorkspaceAgent(recipe);
   let first: string[];
   if (recipe.image.dockerfile) {
     if (input.dockerfile === undefined) throw new DevboxProviderError(`recipe sets image.dockerfile "${recipe.image.dockerfile}" but its contents were not provided`, "permanent");
@@ -156,9 +159,9 @@ export function renderMicrosandboxDockerfile(input: LocalDockerfileInput, baseIm
       "RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /opt/devbox/bin/npm \\",
       " && npm install -g --prefix /opt/devbox @anthropic-ai/claude-code @openai/codex && npm cache clean --force",
     ] : []),
-    ...(claude ? [
+    ...(agent ? [
       "ENV PATH=/opt/devbox/bin:$PATH",
-      `RUN npm install -g --prefix /opt/devbox @anthropic-ai/claude-code@${DEFAULT_CLAUDE_CODE_VERSION} && npm cache clean --force`,
+      `RUN npm install -g --prefix /opt/devbox ${LOCAL_AGENT_PACKAGES[agent]} && npm cache clean --force`,
     ] : []),
     `COPY runtime/ ${RUNTIME_DIR}/`,
     "COPY devbox/recipe.json /opt/devbox/recipe.json",
@@ -208,7 +211,6 @@ export const SANDBOX_STATUS_MAP: Readonly<Record<string, DevboxState>> = {
   crashed: "failed",
 };
 
-const NOT_FOUND_NAMES = new Set(["SandboxNotFoundError", "ImageNotFoundError"]);
 const TRANSIENT_NAMES = new Set(["DatabaseError", "IoError", "HttpError", "SandboxStopTimedOutError", "StopTimeoutError", "ProtocolError", "SandboxStillRunningError"]);
 
 function errName(err: unknown): string {
@@ -253,8 +255,13 @@ async function readJson<T>(path: string, fallback: T): Promise<T> {
 
 async function writeJson(path: string, value: unknown): Promise<void> {
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  await writeFile(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
-  await rename(tmp, path);
+  try {
+    await writeFile(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
+    await rename(tmp, path);
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 function tail(s: string, n = 2000): string {
@@ -283,7 +290,7 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
   const now = opts.now ?? (() => new Date());
   const warn = opts.onWarning ?? ((m: string) => console.warn(`[provider-microsandbox] ${m}`));
 
-  // Serialise read-modify-write of the state files within this process.
+  // Build history retains its existing process-local write queue.
   let lock: Promise<unknown> = Promise.resolve();
   function locked<T>(fn: () => Promise<T>): Promise<T> {
     const run = lock.then(fn, fn);
@@ -292,7 +299,51 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
   }
   const ensureDir = () => mkdir(stateDir, { recursive: true, mode: 0o700 });
   const readBuilds = () => readJson<BuildRef[]>(buildsFile, []);
-  const readDevboxes = () => readJson<Record<string, LocalDevboxRecord>>(devboxesFile, {});
+  const readDevboxesFile = () => readJson<Record<string, LocalDevboxRecord>>(devboxesFile, {});
+
+  async function lockedCatalog<T>(fn: () => Promise<T>): Promise<T> {
+    await ensureDir();
+    const directory = join(stateDir, "devboxes.json.lock");
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      try {
+        await mkdir(directory, { mode: 0o700 });
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if (Date.now() >= deadline) {
+          throw new Error("Local devbox catalog is locked. Retry after other Pylot commands finish. See Inspect local state safely for recovery.");
+        }
+        await delay(25);
+      }
+    }
+    try {
+      return await fn();
+    } finally {
+      await rmdir(directory);
+    }
+  }
+
+  function scrubTerminated(records: Record<string, LocalDevboxRecord>): boolean {
+    let changed = false;
+    for (const rec of Object.values(records)) {
+      if (rec.terminatedAt && Object.hasOwn(rec, "token")) {
+        delete rec.token;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  async function readDevboxes(): Promise<Record<string, LocalDevboxRecord>> {
+    const records = await readDevboxesFile();
+    if (!Object.values(records).some((rec) => rec.terminatedAt && Object.hasOwn(rec, "token"))) return records;
+    return lockedCatalog(async () => {
+      const current = await readDevboxesFile();
+      if (scrubTerminated(current)) await writeJson(devboxesFile, current);
+      return current;
+    });
+  }
 
   function upsertBuild(ref: BuildRef): Promise<void> {
     return locked(async () => {
@@ -304,10 +355,10 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
   }
 
   function mutateDevboxes(fn: (all: Record<string, LocalDevboxRecord>) => void): Promise<void> {
-    return locked(async () => {
-      await ensureDir();
-      const all = await readDevboxes();
+    return lockedCatalog(async () => {
+      const all = await readDevboxesFile();
       fn(all);
+      scrubTerminated(all);
       await writeJson(devboxesFile, all);
     });
   }
@@ -363,6 +414,17 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
     return (await readDevboxes())[devboxId];
   }
 
+  async function retainTermination(rec: LocalDevboxRecord): Promise<void> {
+    if (rec.terminatedAt) return;
+    const at = now().toISOString();
+    await mutateDevboxes((all) => {
+      const current = all[rec.devboxId];
+      if (current && current.token === rec.token && current.createdAt === rec.createdAt) {
+        current.terminatedAt ??= at;
+      }
+    });
+  }
+
   const provider: DevboxProvider = {
     name: "microsandbox",
     capabilities: CAPABILITIES,
@@ -379,10 +441,12 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
       const tag = `pylot-devboxes/${recipe}:${buildId.replace(/-/g, "").slice(0, 12)}`;
       // Local images never fetch recipe secrets at build time (no bake snapshot), so none is ever baked in.
       const workspace = isLocalWorkspaceRecipe(spec.recipe);
+      const agent = localWorkspaceAgent(spec.recipe);
       const ref: BuildRef = {
         buildId, recipe, imageRef: tag, status: "building", createdAt: now().toISOString(),
         repoShas: spec.repoShas, secrets: { kind: "none" },
-        ...(workspace ? { harnesses: spec.recipe === LOCAL_CLAUDE_RECIPE ? ["claude"] : [] } : {}),
+        ...(workspace ? { harnesses: agent ? [agent] : [] } : {}),
+        ...(agent ? { localAgentCredentialRoute: RUNTIME_ROUTES.localAgentCredential } : {}),
         ...(spec.runtimeVersion ? { runtimeVersion: spec.runtimeVersion } : {}),
       };
       let work: string | undefined;
@@ -447,6 +511,7 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
         if (existing && !existing.terminatedAt) {
           const s = await client.get(existing.sandboxName);
           if (s) return infoFromRecord(existing, s);
+          throw new Error("This workspace still has a recovery record. Restore its original MSB_HOME and run down before reusing its ID.");
         }
         const sandboxName = `${SANDBOX_PREFIX}${config.devboxId}`;
         const tags: Record<string, string> = {
@@ -468,6 +533,7 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
           warn("Microsandbox cannot auto-suspend on idle. Suspend manually. The lifetime timer continues while paused.");
         }
         const created = now();
+        const token = randomToken();
         const rec: LocalDevboxRecord = {
           devboxId: config.devboxId,
           sandboxName,
@@ -475,7 +541,7 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
           harness: config.harness,
           ...(config.harnessAccess ? { harnessAccess: config.harnessAccess } : {}),
           hostPort: await allocatePort(),
-          token: randomToken(),
+          token,
           createdAt: created.toISOString(),
           expiresAt: new Date(created.getTime() + ttl * 1000).toISOString(),
           imageRef: config.imageRef,
@@ -489,12 +555,15 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
           cpus: config.resources.vcpu,
           memoryMiB: config.resources.memoryMiB,
           maxLifetimeSeconds: ttl,
-          env: { DEVBOX_ID: config.devboxId, DEVBOX_BOOT_PAYLOAD: config.bootPayload, RUNTIME_API_TOKEN: rec.token },
+          env: { DEVBOX_ID: config.devboxId, DEVBOX_BOOT_PAYLOAD: config.bootPayload, RUNTIME_API_TOKEN: token },
           labels: tags,
           port: { bind, host: rec.hostPort, guest: RUNTIME_PORT },
           ...(opts.command ? { command: opts.command } : {}),
         });
         try {
+          const identity = await client.storageIdentity?.();
+          if (client.storageIdentity && identity === undefined) throw new Error("Could not identify the Microsandbox catalog for this workspace.");
+          if (identity !== undefined) rec.storageIdentity = identity;
           await mutateDevboxes((all) => {
             all[config.devboxId] = rec;
           });
@@ -517,6 +586,9 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
         const rec = await record(devboxId);
         if (rec) {
           const s = await client.get(rec.sandboxName);
+          if (!s && !rec.terminatedAt) {
+            return { ...infoFromRecord(rec, s), state: "failed", stateReason: "Guest absent from this Microsandbox catalog. Check MSB_HOME before running down." };
+          }
           return infoFromRecord(rec, s);
         }
         const s = (await client.list({ [TAGS.managed]: "true", [TAGS.devboxId]: devboxId }))[0];
@@ -535,7 +607,7 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
         for (const rec of Object.values(records)) {
           const s = byName.get(rec.sandboxName);
           seen.add(rec.sandboxName);
-          if (!s) continue; // gone from the substrate
+          if (!s) continue;
           out.push(infoFromRecord(rec, s));
         }
         for (const s of sandboxes) {
@@ -557,6 +629,7 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
         const state = mapStatus(s, devboxId);
         if (state === "terminated" || state === "terminating") throw new DevboxNotFoundError(devboxId);
         if (state === "suspended" && autoResume) await client.resume(rec.sandboxName);
+        if (!rec.token) throw new DevboxNotFoundError(devboxId);
         const ep: DevboxEndpoint = {
           baseUrl: `http://${bind.includes(":") ? `[${bind}]` : bind}:${rec.hostPort}`,
           headers: { Authorization: `Bearer ${rec.token}` },
@@ -590,19 +663,21 @@ export function createMicrosandboxProvider(opts: MicrosandboxProviderOptions = {
     async terminate(devboxId) {
       try {
         const rec = await record(devboxId);
+        if (rec?.terminatedAt) return;
         const name = rec?.sandboxName ?? `${SANDBOX_PREFIX}${devboxId}`;
+        const identity = rec?.storageIdentity === undefined ? undefined : await client.storageIdentity?.();
+        if (rec?.storageIdentity !== undefined && identity !== rec.storageIdentity) {
+          throw new Error("Microsandbox catalog does not match this workspace. Restore its original MSB_HOME before running down.");
+        }
         try {
           await client.destroy(name);
         } catch (err) {
-          if (!NOT_FOUND_NAMES.has(errName(err))) throw err;
+          if (errName(err) !== "SandboxNotFoundError") throw err;
+          if (rec && identity === undefined) {
+            throw new Error("Teardown is unconfirmed for this older workspace. Restore its original MSB_HOME and retry down.");
+          }
         }
-        if (rec && !rec.terminatedAt) {
-          const at = now().toISOString();
-          await mutateDevboxes((all) => {
-            const r = all[devboxId];
-            if (r) all[devboxId] = { ...r, terminatedAt: at };
-          });
-        }
+        if (rec) await retainTermination(rec);
       } catch (err) {
         throw wrap(err, "terminate", devboxId);
       }

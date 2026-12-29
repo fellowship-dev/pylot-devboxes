@@ -123,6 +123,8 @@ export interface HarnessContext {
 }
 
 export interface TurnRequest {
+  /** Filter private subprocess stderr before the shared harness takes its tail. */
+  filterStderr?: (chunk: string, flush?: boolean) => Promise<string>;
   prompt: string;
   cwd: string;
   model?: string;

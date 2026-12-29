@@ -65,7 +65,7 @@ export function createClaudeHarness(opts: ClaudeHarnessOptions = {}): AgentHarne
     // Spawns on first iteration, not when runTurn is called.
     async *runTurn(request: TurnRequest, env: Record<string, string>): AsyncGenerator<HarnessEvent> {
       const proc = spawn(bin, claudeArgs(request), { cwd: request.cwd, env });
-      yield* streamTurn("claude", proc, createClaudeParser(), request.signal);
+      yield* streamTurn("claude", proc, createClaudeParser(), request.signal, request.filterStderr);
     },
   };
 }

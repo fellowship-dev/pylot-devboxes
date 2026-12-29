@@ -1,4 +1,7 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BuildNotFoundError, createZip, DevboxNotFoundError, parseRecipe, TAGS, type CreateDevboxConfig } from "@pylot-devboxes/core";
@@ -7,6 +10,8 @@ import type { LocalSandboxClient, LocalSandboxSpec, LocalSandboxSummary } from "
 import { classifyMicrosandboxError, createMicrosandboxProvider, createProvider, renderMicrosandboxDockerfile, type Exec, type MicrosandboxProviderOptions } from "./provider.js";
 
 class FakeSandboxes implements LocalSandboxClient {
+  catalog = "original-catalog";
+  async storageIdentity() { return this.catalog; }
   boxes = new Map<string, LocalSandboxSummary & { spec: LocalSandboxSpec }>();
   images: { path: string; tag: string }[] = [];
   calls: string[] = [];
@@ -238,7 +243,7 @@ describe("devboxes", () => {
     expect(await p.get("orphan")).toMatchObject({ devboxId: "orphan", recipe: "api" });
     client.boxes.delete(`pylot-devbox-${DEVBOX}`);
     expect((await p.list()).map((d) => d.devboxId)).toEqual(["orphan"]);
-    expect((await p.get(DEVBOX))!.state).toBe("terminated");
+    expect((await p.get(DEVBOX))!.state).toBe("failed");
   });
 
   it("keeps stopped handles visible to down and rejects endpoint access until cleanup", async () => {
@@ -264,11 +269,121 @@ describe("devboxes", () => {
     expect(await p.list()).toEqual([]);
     const rec = JSON.parse(await readFile(join(dir, "devboxes.json"), "utf8"))[DEVBOX];
     expect(rec).toMatchObject({ imageRef: "pylot-devboxes/web:abc", terminatedAt: expect.any(String) });
+    expect(Object.hasOwn(rec, "token")).toBe(false);
     await expect(p.endpoint(DEVBOX)).rejects.toBeInstanceOf(DevboxNotFoundError);
     await expect(p.suspend!(DEVBOX)).rejects.toBeInstanceOf(DevboxNotFoundError);
     // The id can be reused after termination.
     await p.create(config());
     expect((await p.get(DEVBOX))!.state).toBe("ready");
+  });
+
+  it("migrates legacy terminated entries while preserving stopped guest recovery", async () => {
+    const { p, client } = setup();
+    await p.create(config());
+    const file = join(dir, "devboxes.json");
+    const records = JSON.parse(await readFile(file, "utf8"));
+    records.legacy = { ...records[DEVBOX], devboxId: "legacy", sandboxName: "legacy",
+      token: "synthetic-legacy-marker", terminatedAt: NOW.toISOString() };
+    await writeFile(file, JSON.stringify(records));
+    client.boxes.values().next().value!.status = "stopped";
+
+    await p.list();
+    const after = JSON.parse(await readFile(file, "utf8"));
+    expect(Object.hasOwn(after.legacy, "token")).toBe(false);
+    expect(after.legacy.terminatedAt === NOW.toISOString()).toBe(true);
+    expect(after[DEVBOX].token === "fake-token").toBe(true);
+  });
+
+  it("keeps recovery after failed destroy and scrubs on retry after guest is gone", async () => {
+    const { p, client } = setup();
+    await p.create(config());
+    const file = join(dir, "devboxes.json");
+    const destroy = client.destroy.bind(client);
+    client.destroy = async () => { throw new Error("fixture destroy failed"); };
+    await expect(p.terminate(DEVBOX)).rejects.toThrow("fixture destroy failed");
+    expect((await p.endpoint(DEVBOX)).headers.Authorization === "Bearer fake-token").toBe(true);
+    expect((await readFile(file, "utf8")).includes("fake-token")).toBe(true);
+
+    // The substrate may have completed teardown after the failed response.
+    client.boxes.clear();
+    client.destroy = destroy;
+    await p.terminate(DEVBOX);
+    await p.terminate(DEVBOX);
+    expect((await readFile(file, "utf8")).includes("fake-token")).toBe(false);
+    expect((await p.get(DEVBOX))?.state).toBe("terminated");
+  });
+
+  it("removes a temporary bearer file when catalog installation fails", async () => {
+    const { p, client } = setup();
+    const create = client.create.bind(client);
+    client.create = async (spec) => {
+      const result = await create(spec);
+      await mkdir(join(dir, "devboxes.json"));
+      return result;
+    };
+    await expect(p.create(config())).rejects.toThrow();
+    expect(client.boxes.size).toBe(0);
+    expect((await readdir(dir)).sort()).toEqual(["devboxes.json"]);
+  });
+
+  it("preserves recovery when another catalog cannot see the live guest", async () => {
+    const { p, client } = setup();
+    await p.create(config());
+    const live = client.boxes;
+    client.boxes = new Map();
+    client.catalog = "different-catalog";
+    await p.get(DEVBOX);
+    await p.list();
+    await expect(p.terminate(DEVBOX)).rejects.toThrow("original MSB_HOME");
+    const state = join(dir, "devboxes.json");
+    expect((await readFile(state, "utf8")).includes("fake-token")).toBe(true);
+
+    client.boxes = live;
+    client.catalog = "original-catalog";
+    expect((await p.endpoint(DEVBOX)).headers.Authorization === "Bearer fake-token").toBe(true);
+    await p.terminate(DEVBOX);
+    expect((await readFile(state, "utf8")).includes("fake-token")).toBe(false);
+  });
+
+  it("serializes migration with an independent catalog writer", async () => {
+    const state = join(dir, "devboxes.json");
+    const lock = join(dir, "devboxes.json.lock");
+    await mkdir(lock);
+    const legacy = { devboxId: "legacy", sandboxName: "legacy", terminatedAt: NOW.toISOString(), token: "fake-retired-marker" };
+    await writeFile(state, JSON.stringify({ legacy }));
+    const mod = new URL("../dist/provider.js", import.meta.url).href;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", `
+      import { createMicrosandboxProvider } from ${JSON.stringify(mod)};
+      process.send("ready");
+      await createMicrosandboxProvider({ stateDir: process.argv[1], client: { list: async () => [] } }).list();
+      process.disconnect();
+    `, dir], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    const exited = once(child, "exit");
+    try {
+      await Promise.race([once(child, "message"), exited.then(() => { throw new Error("migration process exited before startup"); })]);
+      await delay(150);
+      expect((await readFile(state, "utf8")).includes("fake-retired-marker")).toBe(true);
+      await writeFile(state, JSON.stringify({ legacy, active: { token: "fake-active-marker" } }));
+    } finally {
+      await rmdir(lock);
+      await exited;
+    }
+    const after = JSON.parse(await readFile(state, "utf8"));
+    expect(Object.hasOwn(after.legacy, "token")).toBe(false);
+    expect(after.active.token === "fake-active-marker").toBe(true);
+  });
+
+  it("preserves recovery when down fails to resolve an image", async () => {
+    const { p, client } = setup();
+    await p.create(config());
+    const destroy = client.destroy.bind(client);
+    client.destroy = async () => { throw Object.assign(new Error("fixture image lookup failed"), { name: "ImageNotFoundError" }); };
+    await expect(p.terminate(DEVBOX)).rejects.toThrow("fixture image lookup failed");
+    expect((await p.endpoint(DEVBOX)).headers.Authorization === "Bearer fake-token").toBe(true);
+    client.destroy = destroy;
+    await p.terminate(DEVBOX);
+    const state = await readFile(join(dir, "devboxes.json"), "utf8");
+    expect(state.includes("fake-token")).toBe(false);
   });
 
   it("has no host suffix", () => {

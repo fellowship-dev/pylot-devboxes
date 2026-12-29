@@ -11,8 +11,13 @@ import {
   EXEC_DEFAULT_TIMEOUT_SECONDS,
   EXEC_MAX_TIMEOUT_SECONDS,
   HarnessIdSchema,
-  CLAUDE_SETUP_TOKEN,
-  LOCAL_CLAUDE_RECIPE,
+  RUNTIME_ROUTES,
+  LOCAL_CREDENTIAL_HINT,
+  LOCAL_CREDENTIAL_MAX_BYTES,
+  LOCAL_AGENT_RECIPES,
+  localCredential,
+  foreignLocalCredential,
+  type LocalWorkspaceAgent,
   LOCAL_WORKSPACE_RECIPE,
   isAccessDenied,
   RecipeError,
@@ -59,7 +64,7 @@ import { parseSecretSelector, renderSecretList, renderSecretSet, retryCommand, s
 import { applyPrune, createOps, DevboxUnavailable, readPrunePlan, displayStateReason, DOWN_DEFAULT_TIMEOUT_MS, hookAuthOf, idleProbeMs, WATCH_SCHEMA, WATCH_SCHEMA_VERSION, lifetime, MAX_TIMER_MS, newest, NoHeadroom, ResolutionReadExhausted, ResumeFailed, UsageError, UserError, type Clock, type EventSink, type Ops, type ReadyResult, type UpOptions } from "./ops/index.js";
 import type { RecipeStore } from "./recipes.js";
 import { refuseExisting, summaryLine } from "./turn-file.js";
-import type { RuntimeClient, RuntimeClientFactory } from "./runtime-client.js";
+import { RuntimeHttpError, type RuntimeClient, type RuntimeClientFactory } from "./runtime-client.js";
 import { BUILD_FLAGS, coneArchive, parseSourceDirs, splitBuildFlags, type SourceFetcherFactory } from "./sources.js";
 import { describeTier, diskCell, diskWarning, PRICE_LABEL, recipeTier, tierCell, tierJson, gib, usd, type Tier } from "./pricing.js";
 import { applyLogRetention, buildRetentionTarget } from "./retention.js";
@@ -203,7 +208,7 @@ const BUILD_POLL_MAX_MS = 15_000;
 const BUILD_TIMEOUT_MS = 60 * 60_000;
 const LOG_POLL_MS = 2_000;
 
-export function createProgram(deps: Deps): { program: Command; exitCode(): number } {
+export function createProgram(deps: Deps, parserSecrets: readonly string[] = []): { program: Command; exitCode(): number } {
   const { out, clock, recipes } = deps;
   /** Lambda MicroVM list prices apply (U13); other providers show no tier or cost. */
   const priced = deps.config.config.provider === "lambda-microvm";
@@ -522,10 +527,10 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     return code;
   }
 
-  async function up(recipe: Recipe, opts: UpOptions & { keepFailed?: boolean; terminateFailed?: boolean }, pinned?: RegionProfile, claudeToken?: string): Promise<number> {
+  async function up(recipe: Recipe, opts: UpOptions & { keepFailed?: boolean; terminateFailed?: boolean }, pinned?: RegionProfile, credential?: string): Promise<number> {
     const renderUp: EventSink = (event) => {
-      if (!claudeToken || event.type !== "devbox.created") return render(event);
-      out.error(`devbox ${shortId(event.devboxId)} booting from build ${event.buildId} (local Claude)\n`);
+      if (!credential || event.type !== "devbox.created") return render(event);
+      out.error(`devbox ${shortId(event.devboxId)} booting from build ${event.buildId} (local ${recipe.harness.default})\n`);
     };
     // auto moves on when a region's quota refuses (KTD10); a restore never moves.
     const tried: RegionSkip[] = [];
@@ -554,11 +559,11 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     await retainLogs(await providerFor(profile), r.buildId);
     if (!r.ready) return EXIT.DONE;
     const rc = readyCode(r.devboxId, r.ready);
-    if (rc === EXIT.DONE && claudeToken) {
+    if (rc === EXIT.DONE && credential) {
       try {
         const { rc: client } = await awake(r.devboxId, undefined);
-        if (!(await client.activateLocalClaude?.(claudeToken))?.accepted) throw new Error("token handoff unavailable");
-      } catch {
+        if (!(await client.activateLocalAgent?.(credential))?.accepted) throw new Error("token handoff unavailable");
+      } catch (error) {
         let verified = false;
         try {
           verified = (await ops.down(r.devboxId)).verified;
@@ -566,9 +571,15 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           // The operator gets the exact command if automatic cleanup failed.
         }
         const cleanup = verified ? "The guest was stopped." : `Stop the guest with pylot devbox down ${r.devboxId}.`;
-        throw new UserError(`Claude setup token handoff failed. ${cleanup} Retry up with --claude and pass the token on stdin.`);
+        const agent = recipe.harness.default as LocalWorkspaceAgent;
+        const refused = error instanceof RuntimeHttpError && error.status === 422;
+        const failure = agent === "claude" ? "Claude setup token handoff failed."
+          : refused ? "Codex login failed." : "Codex credential handoff failed.";
+        throw new UserError(`${failure} ${cleanup} Retry up with --${agent}. ${LOCAL_CREDENTIAL_HINT[agent]}`);
       }
-      out.error("Local Claude setup token accepted by the guest. Claude Code checks it on the first turn.\n");
+      out.error(recipe.harness.default === "claude"
+        ? "Local Claude setup token accepted by the guest. Claude Code checks it on the first turn.\n"
+        : "Local Codex credential accepted by the guest.\n");
       out.write(r.devboxId + "\n");
     }
     if (rc === EXIT.DONE && r.endpointHost) out.error(`endpoint ${r.endpointHost}\n`);
@@ -622,7 +633,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     .description("Self-hosted devboxes for coding agents")
     .version(deps.version ?? "0.0.0-dev", "-v, --version")
     .exitOverride()
-    .configureOutput({ writeOut: (s) => out.write(s), writeErr: (s) => out.error(redactParserError(s)) })
+    .configureOutput({ writeOut: (s) => out.write(s), writeErr: (s) => out.error(redactParserError(s, parserSecrets)) })
     .showHelpAfterError(false)
     // Subcommand help lists the global --region too.
     .configureHelp({ showGlobalOptions: true })
@@ -1053,6 +1064,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     .argument("<recipe>", "recipe name or path to a recipe file")
     .addOption(new Option("--harness <harness>", "agent CLI to run").choices(HarnessIdSchema.options))
     .option("--model <model>", "model override")
+    .option("--codex", "for the brokerless local workspace: enable Codex and read a credential on stdin; implies --wait")
     .option("--claude", "for the brokerless local workspace: enable Claude Code and read a setup token on stdin; implies --wait")
     .option("--build <id>", 'build id (prefix) or "latest"', "latest")
     .option("--restore-from <id>", "continue an expired devbox's session and WIP branch")
@@ -1067,26 +1079,30 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     .option("--capture-debug <tools>", "targeted debug capture for this boot only: comma-separated tool names whose input and output excerpts are stored in your bucket (needs --capture-debug-hours)")
     .option("--capture-debug-hours <hours>", "when --capture-debug ends, 1-24 hours after boot")
     .action(
-      action(async (name: string, opts: UpOptions & { keepFailed?: boolean; terminateFailed?: boolean; claude?: boolean }) => {
-        if (opts.claude) opts.wait = true;
+      action(async (name: string, opts: UpOptions & { keepFailed?: boolean; terminateFailed?: boolean; claude?: boolean; codex?: boolean }) => {
+        if (opts.claude && opts.codex) throw new UsageError("Choose one local agent: --claude or --codex.");
+        const agent = opts.claude ? "claude" : opts.codex ? "codex" : undefined;
+        if (agent) opts.wait = true;
         if (opts.keepFailed && !opts.wait) throw new UsageError("--keep-failed applies to up --wait: without --wait, up never terminates the box");
         if (opts.terminateFailed && !opts.wait) throw new UsageError("--terminate-failed applies to up --wait: without --wait, up never terminates the box");
         if (opts.terminateFailed && opts.keepFailed) throw new UsageError("give --keep-failed or --terminate-failed, not both");
         const { profile, config } = selected();
         if (name !== LOCAL_WORKSPACE_RECIPE.name || config.provider !== "microsandbox" || config.brokerOperatorUrl || config.brokerDevboxUrl) {
-          if (opts.claude) throw new UsageError("--claude requires the brokerless Microsandbox local-workspace");
+          if (agent) throw new UsageError(`--${agent} requires the brokerless Microsandbox local-workspace`);
           return up(await recipes.load(name), opts);
         }
         if (opts.harness || opts.model || opts.codexBackend || opts.restoreFrom || opts.captureDebug || opts.captureDebugHours || opts.direct !== undefined || opts.build !== "latest") {
           throw new UsageError("local-workspace has its own build and agent options. Remove the build, harness, model, restore or capture option.");
         }
-        const claudeToken = opts.claude ? await readClaudeSetupToken(out.error) : undefined;
+        const credential = agent ? await readLocalCredential(agent, out.error) : undefined;
         const provider = await providerFor(profile);
         await provider.checkBuildHost?.();
         const bundler = await getBundler();
-        const recipe = opts.claude ? LOCAL_CLAUDE_RECIPE : LOCAL_WORKSPACE_RECIPE;
+        const recipe = agent ? LOCAL_AGENT_RECIPES[agent] : LOCAL_WORKSPACE_RECIPE;
         const cached = (await provider.listBuilds(recipe.name)).find((b) =>
-          b.status === "succeeded" && (opts.claude ? b.harnesses?.includes("claude") : b.harnesses?.length === 0)
+          b.status === "succeeded" && (agent
+            ? b.harnesses?.includes(agent) && b.localAgentCredentialRoute === RUNTIME_ROUTES.localAgentCredential
+            : b.harnesses?.length === 0)
           && b.runtimeVersion === bundler.version);
         let build = cached && (await provider.hasBuildImage?.(cached.imageRef) ?? true) ? cached : undefined;
         if (!build) {
@@ -1099,7 +1115,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           });
           if (build.status !== "succeeded") throw new UserError(build.error ?? "local workspace image build failed");
         }
-        return up(recipe, { ...opts, resolved: { build } }, profile, claudeToken);
+        return up(recipe, { ...opts, resolved: { build } }, profile, credential);
       }),
     );
 
@@ -1476,7 +1492,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
             try { runtime = await (await client(id, { info })).status(); } catch (err) { runtimeError = (err as Error).message; }
             if (runtime) await ops.observeRuntime(info, runtime);
           }
-          writeJson({ providerName: provider.name, ...(multi ? { region: regionNow() } : {}), provider: { ...info, ...(info.tags[TAGS.localWorkspace] === "true" && !info.tags[TAGS.localClaude] ? { harness: null } : {}) }, ...(runtime ? { runtime } : {}), ...(runtimeError ? { runtimeError } : {}) });
+          writeJson({ providerName: provider.name, ...(multi ? { region: regionNow() } : {}), provider: { ...info, ...(isPlainLocalWorkspace(info) ? { harness: null } : {}) }, ...(runtime ? { runtime } : {}), ...(runtimeError ? { runtimeError } : {}) });
           return;
         }
         const now = clock.now();
@@ -1485,7 +1501,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           ["provider", `${provider.name} (${info.providerId})`],
           ...(multi ? [["region", current().name] as [string, string]] : []),
           ["recipe", info.recipe],
-          ["harness", info.tags[TAGS.localWorkspace] === "true" && !info.tags[TAGS.localClaude] ? "-" : info.model ? `${info.harness} (${info.model})` : info.harness],
+          ["harness", isPlainLocalWorkspace(info) ? "-" : info.model ? `${info.harness} (${info.model})` : info.harness],
           ["state", info.state],
         ];
         const reason = displayStateReason(info.stateReason);
@@ -1574,14 +1590,14 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         const regional = listIn.length > 1;
         // TIER (U13): from the local recipe of the same name, so it is the recipe's current tier, an estimate.
         const tierOf = priced ? await localTiers() : () => undefined;
-        if (opts.json) writeJson(shown.map(({ d, p }) => ({ ...d, ...(d.tags[TAGS.localWorkspace] === "true" && !d.tags[TAGS.localClaude] ? { harness: null } : {}), unmanaged: isUnmanaged(d), region: recordRegion(d, p), ...(priced ? { tier: tierOrNull(isUnmanaged(d) ? undefined : tierOf(d.recipe)) } : {}) })));
+        if (opts.json) writeJson(shown.map(({ d, p }) => ({ ...d, ...(isPlainLocalWorkspace(d) ? { harness: null } : {}), unmanaged: isUnmanaged(d), region: recordRegion(d, p), ...(priced ? { tier: tierOrNull(isUnmanaged(d) ? undefined : tierOf(d.recipe)) } : {}) })));
         else out.write(
           table(
             ["ID", "RECIPE", "HARNESS", ...(priced ? ["TIER"] : []), "STATE", "AGE", "EXPIRES", "ENDPOINT", ...(regional ? ["REGION"] : []), ...(owned ? ["OWNER"] : [])],
             shown.map(({ d, p, provider }) => [
               shortId(d.devboxId),
               isUnmanaged(d) ? `${d.recipe ? `${d.recipe} ` : ""}(unmanaged)` : d.recipe,
-              isUnmanaged(d) || d.tags[TAGS.localWorkspace] === "true" && !d.tags[TAGS.localClaude] ? "-" : d.harness,
+              isUnmanaged(d) || isPlainLocalWorkspace(d) ? "-" : d.harness,
               ...(priced ? [(() => { const t = isUnmanaged(d) ? undefined : tierOf(d.recipe); return t ? tierCell(t) : "-"; })()] : []),
               d.state,
               age(d.createdAt, now),
@@ -2287,6 +2303,10 @@ export function ownerOf(d: DevboxInfo): string | undefined {
   return label || client || undefined;
 }
 
+function isPlainLocalWorkspace(box: DevboxInfo): boolean {
+  return box.tags[TAGS.localWorkspace] === "true" && !box.tags[TAGS.localAgent] && !box.tags[TAGS.localClaude];
+}
+
 function expiresIn(d: DevboxInfo, provider: DevboxProvider, now: Date): string {
   if (!isLiveDevbox(d.state)) return "-";
   if (d.expiresAt) return until(d.expiresAt, now);
@@ -2296,7 +2316,14 @@ function expiresIn(d: DevboxInfo, provider: DevboxProvider, now: Date): string {
 
 /** Run the CLI with the given args (excluding node and script). Returns the exit code. */
 export async function run(deps: Deps, args: string[]): Promise<number> {
-  const { program, exitCode } = createProgram(deps);
+  const parserSecrets = args.flatMap((arg) => {
+    const value = arg.trim();
+    // Opaque access tokens are only distinguishable from ordinary CLI
+    // arguments in the opt-in command. JWTs and sign-in JSON have structure.
+    const codexInput = args.includes("--codex") || value.startsWith("{") || /^eyJ[\w-]+\.[\w-]+\.[\w-]+$/.test(value);
+    return codexInput ? localCredential("codex", value.replace(/^--(?=[^-])/, ""))?.secrets ?? [] : [];
+  });
+  const { program, exitCode } = createProgram(deps, parserSecrets);
   try {
     await program.parseAsync(args, { from: "user" });
     return exitCode();
@@ -2309,33 +2336,33 @@ export async function run(deps: Deps, args: string[]): Promise<number> {
     // invalid choice) are usage errors; help/version keep 0 and our CommanderErrors (init) keep their code.
     if (err instanceof CommanderError) return err.code.startsWith("commander.") && err.exitCode !== 0 ? EXIT.USAGE : err.exitCode;
     const msg = err instanceof Error ? err.message : String(err);
-    deps.out.error(style(deps.out.color).red(`error: ${redactParserError(msg)}`) + "\n");
+    deps.out.error(style(deps.out.color).red(`error: ${redactParserError(msg, parserSecrets)}`) + "\n");
     if (err instanceof DevboxUnavailable || err instanceof ResumeFailed || err instanceof RegionUnreadable) return err.exitCode;
     return err instanceof UsageError || err instanceof CapabilityError ? EXIT.USAGE : EXIT.FAILED;
   }
 }
 
-function redactParserError(message: string): string {
-  return message
+function redactParserError(message: string, secrets: readonly string[]): string {
+  return secrets.reduce((text, secret) => text.replaceAll(secret, "[redacted]"), message)
     .replace(/(unknown option '--?[^=]+)=[\s\S]*$/, "$1=[redacted]'\n")
     .replace(/sk-ant-[A-Za-z0-9._-]+/g, "[redacted]");
 }
 
-const CLAUDE_STDIN_TIMEOUT_MS = 30_000;
+const LOCAL_STDIN_TIMEOUT_MS = 30_000;
 
-async function readClaudeSetupToken(notice: (message: string) => void): Promise<string> {
-  const hint = "Pass a Claude setup token from claude setup-token on stdin.";
+async function readLocalCredential(agent: LocalWorkspaceAgent, notice: (message: string) => void): Promise<string> {
+  const hint = LOCAL_CREDENTIAL_HINT[agent];
   const input = process.stdin;
   if (input.isTTY) throw new UsageError(hint);
-  notice("Reading a Claude setup token from stdin. Close stdin after the token (30-second limit).\n");
+  notice("Reading a credential from stdin. Close stdin after the credential (30-second limit).\n");
 
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), CLAUDE_STDIN_TIMEOUT_MS);
+  const timer = setTimeout(() => abort.abort(), LOCAL_STDIN_TIMEOUT_MS);
   let token = "";
   try {
-    for await (const chunk of addAbortSignal(abort.signal, input)) {
+    for await (const chunk of addAbortSignal(abort.signal, input.setEncoding("utf8"))) {
       token += String(chunk);
-      if (token.length > 1024) throw new UsageError(hint);
+      if (Buffer.byteLength(token) > LOCAL_CREDENTIAL_MAX_BYTES[agent]) throw new UsageError(hint);
     }
   } catch {
     throw new UsageError(abort.signal.aborted ? `Timed out waiting for stdin. ${hint}` : hint);
@@ -2343,6 +2370,7 @@ async function readClaudeSetupToken(notice: (message: string) => void): Promise<
     clearTimeout(timer);
   }
   token = token.trim();
-  if (!CLAUDE_SETUP_TOKEN.test(token)) throw new UsageError(hint);
+  if (foreignLocalCredential(agent, token)) throw new UsageError(`The credential belongs to a different vendor. ${hint}`);
+  if (!localCredential(agent, token)) throw new UsageError(hint);
   return token;
 }

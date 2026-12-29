@@ -10,7 +10,7 @@ on:
       - "packages/runtime/**"
       - "package-lock.json"
       - "scripts/pack-check.mjs"
-      - "openwiki/handbook/local-quickstart.md"
+      - "openwiki/handbook/local-*.md"
       - "scripts/microsandbox*"
 permissions:
   contents: read
@@ -121,7 +121,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        agent: [claude, codex]
         harness: [real, fake]
+        include:
+          - agent: codex
+            harness: auth-file
     steps:
       - uses: actions/checkout@v4
         with:
@@ -131,7 +135,7 @@ jobs:
           node-version: 22
       - run: npm ci --include=optional
       - run: npm run build --workspace @pylot-devboxes/runtime --workspace @pylot-devboxes/cli
-      - name: Point the test runtime at the fake Claude CLI
+      - name: Point the test runtime at the fake agent CLI
         if: matrix.harness == 'fake'
         run: |
           python3 - <<'PY'
@@ -141,14 +145,24 @@ jobs:
           old = 'createHarness(id, u, { codexProxyBackend:'
           assert text.count(old) == 1
           p.write_text(text.replace(
-              old, 'createHarness(id, u, { spawnerFactory: (identity) => { const spawn = createNodeSpawner(identity); return (_bin, args, options) => spawn("node", ["/workspace/fake-claude.cjs", ...args], options); }, codexProxyBackend:'
-          ) + '\nimport { createNodeSpawner } from "@pylot-devboxes/harness-kit";\n')
+              old, 'createHarness(id, u, { spawnerFactory: (identity) => { const spawn = createNodeSpawner(identity); return (bin, args, options) => spawn("node", ["/workspace/fake-local-agent.cjs", ...args], bin === "codex" ? { ...options, env: { ...options.env, PYLOT_FAKE_CODEX_ACCESS: fixtureLogin } } : options); }, codexProxyBackend:'
+          ) + '\nimport { createNodeSpawner } from "@pylot-devboxes/harness-kit";\nlet fixtureLogin;\n')
+          if "${{ matrix.agent }}" == "codex":
+              text = p.read_text()
+              old = "exec: nodeExec,"
+              assert text.count(old) == 1
+              p.write_text(text.replace(old, """exec: async (bin, args, opts) => {
+                if (bin !== "codex" || args.join(" ") !== "login --with-access-token") return nodeExec(bin, args, opts);
+                if (!opts.input?.trim() || opts.uid === undefined || opts.uid === 0) throw new Error("invalid fixture login");
+                fixtureLogin = opts.input.trim();
+                return { code: 0, stdout: "", stderr: "" };
+              },"""))
           PY
-      - name: Verify the local Claude route
+      - name: Verify the local ${{ matrix.agent }} route
         run: |
           set -eu
           ulimit -c 0
           trial=$(mktemp -d /tmp/local-agent.XXXXXX)
           trap 'rm -rf -- "$trial"' EXIT
           sudo -n setpriv --reuid "$(id -u)" --regid kvm --init-groups --no-new-privs \
-            env -i PATH="$PATH" bash scripts/microsandbox-local-agent.sh "$trial" "${{ matrix.harness }}"
+            env -i PATH="$PATH" bash scripts/microsandbox-local-agent.sh "$trial" "${{ matrix.harness }}" "${{ matrix.agent }}"

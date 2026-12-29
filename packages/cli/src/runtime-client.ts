@@ -54,7 +54,7 @@ export interface RuntimeClient {
   /** When the endpoint credentials this client uses stop working, when they expire. */
   readonly expiresAt?: string;
   status(): Promise<RuntimeStatus>;
-  activateLocalClaude?(token: string): Promise<{ accepted: true }>;
+  activateLocalAgent?(token: string): Promise<{ accepted: true }>;
   persist(): Promise<PersistResult>;
   prompt(req: PromptRequest): Promise<PromptResponse>;
   renewAuth(): Promise<PromptResponse>;
@@ -297,7 +297,7 @@ export function httpRuntimeClient(endpoint: DevboxEndpoint, fetchImpl: typeof fe
   return {
     ...(endpoint.expiresAt ? { expiresAt: endpoint.expiresAt } : {}),
     status: () => call<RuntimeStatus>("GET", RUNTIME_ROUTES.status),
-    activateLocalClaude: (token) => call<{ accepted: true }>("POST", RUNTIME_ROUTES.localClaudeToken, token),
+    activateLocalAgent: (token) => call<{ accepted: true }>("POST", RUNTIME_ROUTES.localAgentCredential, token),
     persist: () => call<PersistResult>("POST", RUNTIME_ROUTES.persist),
     prompt: (req) => call<PromptResponse>("POST", RUNTIME_ROUTES.prompt, req),
     renewAuth: () => call<PromptResponse>("POST", RUNTIME_ROUTES.renewAuth),

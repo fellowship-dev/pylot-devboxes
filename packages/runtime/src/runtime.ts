@@ -1,5 +1,8 @@
 import {
-  CLAUDE_SETUP_TOKEN,
+  localCredential,
+  localOutputRedactor,
+  LOCAL_CREDENTIAL_HINT,
+  type LocalWorkspaceAgent,
   EXEC_CAPABILITY,
   EXEC_DEFAULT_TIMEOUT_SECONDS,
   type LocalWorkspaceBoot,
@@ -29,9 +32,9 @@ import {
 import { DEV_RUNTIME_VERSION } from "./build-info.js";
 import { timingSafeEqual } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { resolve, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { Baker, type BakeStatus } from "./bake.js";
-import { REDACTED, redact } from "./diagnosis.js";
+import { redact, redactLocalEvent } from "./diagnosis.js";
 import { ExecRegistry, sanitizedPath, type ExecSpawner } from "./exec.js";
 import type { CredentialProxyLike } from "./credential-proxy.js";
 import { Persister } from "./persist.js";
@@ -133,7 +136,8 @@ const realTimers: Timers = {
 export class DevboxRuntime {
   payload?: BootPayload;
   private localWorkspace?: LocalWorkspaceBoot;
-  private localClaudeActivating = false;
+  private localAgentActivating = false;
+  private localAgentSecrets: readonly string[] = [];
   private supervisor?: Supervisor;
   private harness?: AgentHarness;
   private queue?: TurnQueue;
@@ -207,31 +211,60 @@ export class DevboxRuntime {
     this.localWorkspace = payload;
   }
 
-  async activateLocalClaude(token: unknown): Promise<{ accepted: true }> {
-    if (!this.localWorkspace?.claude) throw new RuntimeError("local Claude was not enabled", 404);
-    if (this.queue || this.localClaudeActivating) throw new RuntimeError("local Claude token handoff already started", 409);
-    if (typeof token !== "string" || !CLAUDE_SETUP_TOKEN.test(token)) throw new RuntimeError("expected a Claude setup token", 400);
-    if (this.deps.harnessInstalled && !(await this.deps.harnessInstalled("claude"))) {
-      throw new RuntimeError("Claude Code is missing from the local agent image", 409);
-    }
-    if (this.queue || this.localClaudeActivating) throw new RuntimeError("local Claude token handoff already started", 409);
-    this.localClaudeActivating = true;
+  async activateLocalAgent(value: unknown): Promise<{ accepted: true }> {
+    const agent = this.localWorkspace?.agent;
+    if (!agent) throw new RuntimeError("local agent was not enabled", 404);
+    if (this.queue || this.localAgentActivating) throw new RuntimeError("local agent credential handoff already started", 409);
+    const credential = localCredential(agent, value);
+    if (!credential || typeof value !== "string") throw new RuntimeError(LOCAL_CREDENTIAL_HINT[agent], 400);
+    this.localAgentActivating = true;
+    const secrets = credential.secrets;
+    this.localAgentSecrets = secrets;
     try {
-      const claude = await this.deps.harnessFactory("claude", this.config.user);
-      const env = claude.environment({ mode: "direct", credentials: { claudeOauthToken: token } }, {
-        home: this.config.home,
-        base: { ...this.config.baseEnv, PATH: sanitizedPath(this.config.baseEnv.PATH) },
-      });
+      if (this.deps.harnessInstalled && !(await this.deps.harnessInstalled(agent))) {
+        throw new RuntimeError(`${agent} is missing from the local agent image`, 409);
+      }
+      const harness = await this.deps.harnessFactory(agent, this.config.user);
+      const home = this.config.home;
+      const base = { ...this.config.baseEnv, PATH: sanitizedPath(this.config.baseEnv.PATH) };
+      const env = credential.kind === "claude"
+        ? harness.environment({ mode: "direct", credentials: { claudeOauthToken: value } }, { home, base })
+        : { ...base, HOME: home };
+
+      if (credential.kind === "access-token") {
+        const login = await this.deps.exec("codex", ["login", "--with-access-token"], {
+          ...this.config.user, cwd: this.config.workspace, env, input: value + "\n", timeoutMs: 30_000,
+        });
+        if (login.code !== 0) {
+          if (login.stderr.includes("Error logging in with access token:")) throw new RuntimeError(LOCAL_LOGIN_FAILURE.codex, 422);
+          throw new RuntimeError("The guest could not run Codex login. " + LOCAL_CREDENTIAL_HINT.codex, 503);
+        }
+      } else if (credential.kind === "auth-json") {
+        await this.deps.fs.writeFile(join(home, ".codex", "auth.json"), value, 0o600, this.config.user);
+      }
       this.queue = new TurnQueue({
-        harness: protectLocalClaudeOutput(claude, token),
+        harness: protectLocalAgentOutput(harness, agent, secrets, async () => {
+          if (agent !== "codex") return;
+          try {
+            const raw = Buffer.from(await this.deps.fs.readFile(join(home, ".codex", "auth.json"))).toString("utf8");
+            for (const secret of localCredential("codex", raw)?.secrets ?? []) {
+              if (!secrets.includes(secret)) secrets.push(secret);
+            }
+          } catch {
+            // Login may not have written a file yet, or may be replacing it.
+          }
+        }),
         env: () => env,
         observe: this.stream.observe,
         onActivity: () => this.onActivity(),
         onIdle: () => this.onIdle(),
       });
       return { accepted: true };
+    } catch (error) {
+      if (error instanceof RuntimeError) throw error;
+      throw new RuntimeError("Could not initialize the local agent. " + LOCAL_CREDENTIAL_HINT[agent], 500);
     } finally {
-      this.localClaudeActivating = false;
+      this.localAgentActivating = false;
     }
   }
 
@@ -446,7 +479,7 @@ export class DevboxRuntime {
     const bake = this.baker ? { bake: this.baker.status } : {};
     const runtime = this.runtimeInfo;
     if (this.localWorkspace) {
-      return { phase: "ready", devboxId: this.localWorkspace.devboxId, ...(this.queue ? { harness: "claude" } as const : {}), busy: this.queue?.busy ?? false, turns: this.execs.size + (this.queue?.size ?? 0), phases: [], runtime, ...this.disk };
+      return { phase: "ready", devboxId: this.localWorkspace.devboxId, ...(this.queue ? { harness: this.localWorkspace.agent! } : {}), busy: this.queue?.busy ?? false, turns: this.execs.size + (this.queue?.size ?? 0), phases: [], runtime, ...this.disk };
     }
     if (!p) {
       const failed = this.baker?.status.state === "failed";
@@ -482,9 +515,9 @@ export class DevboxRuntime {
   prompt(req: PromptRequest): PromptResponse {
     const queue = this.localWorkspace ? this.queue : this.requireReady();
     if (!queue) {
-      const next = this.localWorkspace?.claude
-        ? "Wait for up to finish handing off the Claude setup token."
-        : "Start a new box with pylot devbox up local-workspace --claude and supply a Claude setup token on stdin.";
+      const next = this.localWorkspace?.agent
+        ? "Wait for up to finish handing off the agent credential."
+        : "Start a new box with pylot devbox up local-workspace --claude or --codex and supply the agent credential on stdin.";
       throw new RuntimeError(`This local workspace has no agent login. ${next} Use pylot devbox exec to run commands.`, 409);
     }
     if (this.checkpointing || queue.renewing) throw new RuntimeError("native maintenance or checkpoint in progress", 409);
@@ -499,6 +532,7 @@ export class DevboxRuntime {
    */
   exec(req: ExecRequest): PromptResponse {
     const queue = this.localWorkspace ? undefined : this.requireReady();
+    if (this.localAgentActivating) throw new RuntimeError("Wait for up to finish handing off the agent credential.", 409);
     if (!this.execAvailable) throw new RuntimeError("exec unavailable: this runtime runs as the agent's uid; rebuild the image with a current pylot", 409);
     if (this.checkpointing || queue?.renewing || this.stoppingExecs) throw new RuntimeError("exec refused: a checkpoint, native maintenance or lifecycle transition is in progress; retry after it", 409);
     const turn = this.execs.start({
@@ -509,6 +543,7 @@ export class DevboxRuntime {
         ? { ...this.config.baseEnv, HOME: this.config.home, PATH: sanitizedPath(this.config.baseEnv.PATH) }
         : this.supervisor!.commandEnv(),
       user: this.config.user!,
+      redactions: this.localAgentSecrets,
     });
     this.onActivity();
     return { turnId: turn.id, status: turn.status };
@@ -531,7 +566,7 @@ export class DevboxRuntime {
     if (this.localWorkspace) {
       const workspace = this.config.workspace;
       if (cwd === undefined || cwd === workspace) return workspace;
-      if (!this.localWorkspace.claude) throw new RuntimeError(`local workspace cwd is ${workspace}`, 400);
+      if (!this.localWorkspace.agent) throw new RuntimeError(`local workspace cwd is ${workspace}`, 400);
       try {
         const root = realpathSync(workspace);
         const target = realpathSync(resolve(root, cwd));
@@ -719,23 +754,42 @@ function defaultSkillEvidence(roots: SkillRoots): (skill: string, path?: string)
   return (skill, path) => readSkillEvidence(skill, { roots, fs, ...(path ? { exactPath: path } : {}) });
 }
 
-const CLAUDE_LOGIN_FAILURE = "Claude Code login failed. Run claude setup-token to get a fresh token, then start a new local workspace with --claude and pass the token on stdin.";
-const CLAUDE_AUTH_ERROR = /\b401\b|invalid (?:api key|oauth|token|credentials)|authentication|unauthorized|not logged in|please run \/login|oauth (?:access )?token (?:has been |is )?(?:expired|revoked)/i;
+const LOCAL_LOGIN_FAILURE = {
+  claude: "Claude Code login failed. Run claude setup-token to get a fresh token, then start a new local workspace with --claude and pass the token on stdin.",
+  codex: "Codex login failed. Start a new local workspace with --codex. " + LOCAL_CREDENTIAL_HINT.codex,
+};
+const LOCAL_AUTH_ERROR = /\b401\b|invalid (?:api key|oauth|token|credentials)|authentication|unauthorized|not logged in|please run \/login|oauth (?:access )?token (?:has been |is )?(?:expired|revoked)/i;
 
-function protectLocalClaudeOutput(harness: AgentHarness, token: string): AgentHarness {
-  const safe = (value: string) => redact(value, [token]);
+function protectLocalAgentOutput(harness: AgentHarness, agent: LocalWorkspaceAgent, secrets: readonly string[], refresh: () => Promise<void>): AgentHarness {
+  const safe = (value: string) => redact(value, secrets);
   return {
     ...harness,
     async *runTurn(request, env) {
+      const stderr = localOutputRedactor(() => secrets);
+      const text = localOutputRedactor(() => secrets);
       try {
-        for await (const event of harness.runTurn(request, env)) {
-          const clean: HarnessEvent = JSON.parse(JSON.stringify(event).replaceAll(token, REDACTED));
-          if (clean.type === "error" && CLAUDE_AUTH_ERROR.test(clean.message)) clean.message = CLAUDE_LOGIN_FAILURE;
+        for await (const event of harness.runTurn({ ...request, filterStderr: async (chunk, flush) => {
+          await refresh();
+          return stderr(chunk, flush);
+        } }, env)) {
+          await refresh();
+          if (event.type === "text") {
+            const output = text(event.text);
+            if (output) yield { ...event, text: output };
+            continue;
+          }
+          if (event.type === "done") {
+            const tail = text("", true);
+            if (tail) yield { type: "text", text: tail };
+          }
+          const clean: HarnessEvent = redactLocalEvent(event, secrets);
+          if (clean.type === "error" && LOCAL_AUTH_ERROR.test(clean.message)) clean.message = LOCAL_LOGIN_FAILURE[agent];
           yield clean;
         }
       } catch (error) {
-        const message = safe(error instanceof Error ? error.message : "Claude Code failed.");
-        throw new Error(CLAUDE_AUTH_ERROR.test(message) ? CLAUDE_LOGIN_FAILURE : message);
+        await refresh();
+        const message = safe(error instanceof Error ? error.message : "Local agent failed.");
+        throw new Error(LOCAL_AUTH_ERROR.test(message) ? LOCAL_LOGIN_FAILURE[agent] : message);
       }
     },
   };
