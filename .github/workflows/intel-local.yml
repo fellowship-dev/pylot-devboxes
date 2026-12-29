@@ -1,0 +1,68 @@
+name: Intel Mac local workspace
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/intel-local.yml"
+      - "packages/providers/microsandbox/**"
+      - "packages/cli/**"
+      - "packages/core/**"
+      - "packages/runtime/**"
+      - "package-lock.json"
+      - "scripts/pack-check.mjs"
+      - "scripts/intel-local.sh"
+      - "scripts/intel-processes.py"
+      - "openwiki/handbook/local-quickstart.md"
+permissions:
+  contents: read
+jobs:
+  pack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --include=optional
+      - run: npm run pack:cli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: intel-client
+          path: dist/pylot-cli-*.tgz
+          if-no-files-found: error
+          retention-days: 1
+  guest:
+    needs: pack
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          architecture: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: intel-client
+          path: dist
+      # Homebrew no longer ships an Intel Sequoia QEMU bottle.
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          # Newer installers have dropped x86_64-darwin.
+          install_url: https://releases.nixos.org/nix/nix-2.31.2/install
+          install_sha256: 078e2ffeddf6a9c1f22adf41458ccc46a58bb26911a9e01579645314f9982994
+      - name: Install QEMU
+        run: |
+          test "$(uname -m)" = x86_64
+          qemu=$(nix-build --no-out-link https://github.com/NixOS/nixpkgs/archive/b6018f87da91d19d0ab4cf979885689b469cdd41.tar.gz -A qemu)
+          echo "$qemu/bin" >> "$GITHUB_PATH"
+          export PATH="$qemu/bin:$PATH"
+          qemu-system-x86_64 --version
+          qemu-system-x86_64 -accel help
+      - name: Exercise the packed client in a Linux VM
+        run: bash scripts/intel-local.sh dist/pylot-cli-*.tgz

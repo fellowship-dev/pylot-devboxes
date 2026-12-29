@@ -6,6 +6,10 @@ sources:
   - resource: repo://packages/cli/src/local-transfer.ts
   - resource: repo://packages/cli/src/ops/up.ts
   - resource: repo://packages/providers/microsandbox/src/host.ts
+  - resource: repo://packages/providers/microsandbox/src/intel.ts
+  - resource: repo://packages/providers/microsandbox/src/intel-worker.ts
+  - resource: repo://scripts/intel-local.sh
+  - resource: repo://.github/workflows/intel-local.yml
   - resource: repo://packages/providers/microsandbox/src/provider.ts
   - resource: repo://.github/workflows/microsandbox.yml
 ---
@@ -14,10 +18,61 @@ sources:
 Run a project in a local Linux VM without a cloud account or agent login.
 Start it, push the project, run a command, pull the result, and stop it.
 
-## Before you start
+## Intel Macs
+
+Use native x64 Node.js 22.19 or newer, Git and [Gondolin with QEMU](https://earendil-works.github.io/gondolin/install/).
+This experimental path requires the packed CLI from this revision. The
+published 2.25.0 client predates Intel support. Download the `intel-client`
+artifact from the **Intel Mac local workspace** workflow and unzip it.
+From the directory containing the tarball, run
+
+```sh
+# Use an existing QEMU on PATH, or install it with Nix as in Intel CI.
+command -v qemu-system-x86_64 || nix-env -f https://github.com/NixOS/nixpkgs/archive/b6018f87da91d19d0ab4cf979885689b469cdd41.tar.gz -iA qemu
+npm install --prefix "$HOME/.pylot-local" --include=optional ./pylot-cli-*.tgz @earendil-works/gondolin@0.15.0
+pylot="$HOME/.pylot-local/node_modules/.bin/pylot"
+"$pylot" doctor
+```
+
+Look for `Local workspace: ready`, then **skip to step 2**. Keep the
+`microsandbox` selector. On Intel the CLI uses Gondolin and prints the QEMU
+accelerator at startup. It tests Apple's Hypervisor framework first and
+uses slower software emulation (TCG) if necessary. No cloud fallback.
+On Apple silicon use native arm64 Node.js outside Rosetta.
+
+To shorten the one-hour limit, set `PYLOT_INTEL_LIFETIME_SECONDS` to an
+integer from 1 through 3600 before starting. The timer includes guest setup.
+
+The first boot downloads Gondolin’s Alpine image. Each boot needs network
+access to install guest packages. The VM has no host home mount. Pylot
+passes only PATH and HOME to the host supervisor and uses Gondolin's
+HTTP policy to block internal IP ranges. Public web access is possible.
+No agent login, custom recipe, pause, resume or one-shot `run` is available.
+Use steps 2–4 to run commands and retrieve files before the one-hour limit.
+The guest disk is disposable. The supervisor holds the runtime token in
+memory and serves the local CLI through a private Unix socket.
+
+If startup fails, check `qemu-system-x86_64 -accel help`, the Node version,
+network access and the two packages installed together above. Use a short,
+private absolute directory in `PYLOT_DEVBOXES_LOCAL_STATE_DIR` if the socket
+path is too long. Keep that setting across shells. Use `devbox ls` and
+`devbox down` before removing local state. Gondolin keeps its image cache
+under `~/.cache/gondolin` separately from the installation in step 5.
+
+If shutdown fails, retry `devbox down` with the same ID. After interrupted
+startup, `devbox ls --all` can also show a failed workspace. Keep its
+`intel/*.sock.owner` file until the worker, daemon and QEMU have exited.
+It records the workspace name and process group leader. Inspect the group
+with `ps -axo pgid,pid,command` and match the group number to the recorded
+PID. A lost supervisor can leave its group alive. Let the lease expire if
+the supervisor is still running. Otherwise quit only the verified guest
+processes in Activity Monitor. Retry `down` to confirm cleanup. A saved PID
+alone cannot identify a process after reuse.
+
+## Before you start on Linux or Apple silicon
 
 The quickstart is tested on Ubuntu 24.04 with Docker. Podman, Linux arm64
-and macOS are untested.
+and Apple silicon are untested.
 [GitHub's hosted arm64 macOS runners lack nested virtualization](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners).
 The first start in step 2 downloads a Node.js base image and Debian packages.
 
@@ -50,7 +105,7 @@ pylot="$HOME/.pylot-local/node_modules/.bin/pylot"
 
 ## 2. Start the workspace
 
-The first start downloads the `node:22-bookworm-slim` base image and Debian
+On Linux or Apple silicon the first start downloads the `node:22-bookworm-slim` base image and Debian
 packages, then caches the built image. The command saves the devbox ID in
 `box` and returns once the VM is ready.
 
@@ -115,14 +170,14 @@ Read the patch before applying it. Stop the workspace as in step 4.
 
 ### Workspace details
 
-This experimental route uses Docker or Podman to prepare an image, then starts
+On Linux and Apple silicon this experimental route uses Docker or Podman to prepare an image, then starts
 a VM with its own Linux kernel, a one-hour lease, and the same `up`, `exec`,
 and `down` commands as a remote Pylot workspace. The VM uses your computer’s
 CPU and memory and needs no cloud account or agent login; in Ubuntu CI the
 guest reached the public npm registry, while connections to the host listener
 and a private address were refused.
 
-Its files stay on disk until you run `down`. The control port listens only
+On those hosts its files stay on disk until you run `down`. The control port listens only
 on 127.0.0.1 and needs a token. Docker or Podman downloads
 `node:22-bookworm-slim` by tag, not by digest.
 

@@ -1,3 +1,4 @@
+import { intelMac, checkIntelHost } from "./intel.js";
 import { spawn } from "node:child_process";
 import { open } from "node:fs/promises";
 import { DevboxProviderError } from "@pylot-devboxes/core";
@@ -52,6 +53,7 @@ export function defaultExec(): Exec {
 }
 
 export async function checkMicrosandboxHost(preferred?: string, exec = defaultExec()): Promise<string> {
+  if (intelMac) return checkIntelHost();
   await checkVirtualization();
   return findBuilder(exec, preferred);
 }
