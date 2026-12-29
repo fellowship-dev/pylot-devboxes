@@ -136,7 +136,7 @@ only the person can do: an agent stops there, says what to do and waits.
 
    ```bash
    prefix="$HOME/.local/share/pylot-preview" &&
-   npm install --global --prefix "$prefix" pylot-cli@2.25.0 &&
+   npm install --global --prefix "$prefix" pylot-cli@2.26.0 &&
    export PATH="$HOME/.local/bin:$prefix/bin:$PATH" &&
    export PYLOT_UPSTREAM="$prefix/bin/pylot" &&
    cd "$prefix/lib/node_modules/pylot-cli/cloudflare" &&
@@ -144,11 +144,11 @@ only the person can do: an agent stops there, says what to do and waits.
    ```
 
    Expect `"evidence":"plan"`. This step creates no cloud resources.
-   For the GitHub release, [download with curl and verify the checksum](agent-install.md#verify-the-download-before-installing), then install the local file in place of `pylot-cli@2.25.0`.
+   For the GitHub release, [download with curl and verify the checksum](agent-install.md#verify-the-download-before-installing), then install the local file in place of `pylot-cli@2.26.0`.
    To build from source, run `npm ci && npm run build && npm run pack:cli`
-   from the repository root. Replace `pylot-cli@2.25.0` in the block with the
+   from the repository root. Replace `pylot-cli@2.26.0` in the block with the
    tarball's absolute path, for example
-   `"/absolute/path/to/pylot-devboxes/dist/pylot-cli-2.25.0.tgz"`.
+   `"/absolute/path/to/pylot-devboxes/dist/pylot-cli-2.26.0.tgz"`.
    The selector becomes available after the installer step below.
 
    Everything below uses the settings of this shell. **In a new shell, repeat

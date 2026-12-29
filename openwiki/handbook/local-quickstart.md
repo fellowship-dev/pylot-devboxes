@@ -21,15 +21,24 @@ Start it, push the project, run a command, pull the result, and stop it.
 ## Intel Macs
 
 Use native x64 Node.js 22.19 or newer, Git and [Gondolin with QEMU](https://earendil-works.github.io/gondolin/install/).
-This experimental path requires the packed CLI from this revision. The
-published 2.25.0 client predates Intel support. Download the `intel-client`
-artifact from the **Intel Mac local workspace** workflow and unzip it.
-From the directory containing the tarball, run
+The Intel workspace is experimental. If `qemu-system-x86_64` is already
+on your PATH, skip the first block.
+
+On macOS 15 Intel, [the guest test](../../.github/workflows/intel-local.yml)
+uses [Nix 2.31.2](https://releases.nixos.org/nix/nix-2.31.2/install)
+and the following pinned Nixpkgs revision. With Nix installed, run this
+in the shell where you will start the workspace.
 
 ```sh
-# Use an existing QEMU on PATH, or install it with Nix as in Intel CI.
-command -v qemu-system-x86_64 || nix-env -f https://github.com/NixOS/nixpkgs/archive/b6018f87da91d19d0ab4cf979885689b469cdd41.tar.gz -iA qemu
-npm install --prefix "$HOME/.pylot-local" --include=optional ./pylot-cli-*.tgz @earendil-works/gondolin@0.15.0
+qemu=$(nix-build --no-out-link https://github.com/NixOS/nixpkgs/archive/b6018f87da91d19d0ab4cf979885689b469cdd41.tar.gz -A qemu)
+export PATH="$qemu/bin:$PATH"
+qemu-system-x86_64 --version
+```
+
+Install both packages together so the client can find Gondolin’s native helper.
+
+```sh
+npm install --prefix "$HOME/.pylot-local" --cache "$HOME/.pylot-local/npm-cache" --include=optional pylot-cli@2.26.0 @earendil-works/gondolin@0.15.0
 pylot="$HOME/.pylot-local/node_modules/.bin/pylot"
 "$pylot" doctor
 ```
@@ -81,7 +90,7 @@ Use Node.js 22 or newer and Git on your host. Look for
 
 <!-- quickstart: doctor -->
 ```sh
-npm_config_cache="$HOME/.pylot-local/npm-cache" npx --yes pylot-cli@2.25.0 doctor
+npm_config_cache="$HOME/.pylot-local/npm-cache" npx --yes pylot-cli@2.26.0 doctor
 ```
 
 If `/dev/kvm` belongs to the `kvm` group, add your user to that group.
@@ -95,11 +104,11 @@ newgrp kvm
 
 ## 1. Install the client
 
-The `push` and `pull` commands in step 3 require Pylot 2.25.0.
+The `push` and `pull` commands in step 3 require Pylot 2.25.0 or newer.
 
 <!-- quickstart: install -->
 ```sh
-npm install --prefix "$HOME/.pylot-local" --cache "$HOME/.pylot-local/npm-cache" --include=optional pylot-cli@2.25.0
+npm install --prefix "$HOME/.pylot-local" --cache "$HOME/.pylot-local/npm-cache" --include=optional pylot-cli@2.26.0
 pylot="$HOME/.pylot-local/node_modules/.bin/pylot"
 ```
 

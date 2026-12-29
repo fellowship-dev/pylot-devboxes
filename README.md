@@ -11,7 +11,7 @@ a box ID and a turn ID so you can come back for the patch.
 With Node.js 22 or newer, run this in any directory.
 
 ```sh
-npx --yes pylot-cli@2.25.0 try
+npx --yes pylot-cli@2.26.0 try
 ```
 
 An agent fixed a report title in a disposable [OpenSEO checkout](https://github.com/every-app/open-seo/tree/90ec204eea64ac7ee6347f01ddd50f3c8edbd246).
@@ -29,14 +29,14 @@ After:  SEO URL API (passed)
 The replay ends by printing the command that checks your setup.
 
 ```sh
-npx --yes pylot-cli@2.25.0 doctor
+npx --yes pylot-cli@2.26.0 doctor
 ```
 
 The check runs locally. It cannot verify account access.
 
 ## Choose where the work runs
 
-- **[Local workspace](openwiki/handbook/local-quickstart.md)** has no agent yet. Use it to run commands or try unfamiliar code in an experimental Linux microVM separate from your host files. Linux with KVM and Apple silicon use Node.js 22+ and Docker or Podman. The [Intel Mac preview](openwiki/handbook/local-quickstart.md#intel-macs) uses the packed client with Gondolin and QEMU. The quickstart is tested on Ubuntu with Docker. Apple silicon is untested. No cloud account is needed.
+- **[Local workspace](openwiki/handbook/local-quickstart.md)** has no agent yet. Use it to run commands or try unfamiliar code in an experimental Linux microVM separate from your host files. Linux with KVM and Apple silicon use Node.js 22+ and Docker or Podman. The [Intel Mac preview](openwiki/handbook/local-quickstart.md#intel-macs) uses Pylot 2.26.0 with Gondolin and QEMU. The quickstart is tested on Ubuntu with Docker. Apple silicon is untested. No cloud account is needed.
 - **[Cloudflare preview](openwiki/handbook/cloudflare.md#first-devbox-on-cloudflare)** needs Workers Paid ($5/month [plus usage beyond the included limits](openwiki/handbook/cloudflare.md#usage-and-costs)), a browser sign-in that only a person can complete, Bash, Node.js 22.19+, npm, and Wrangler 4.172.1+. The live OpenSEO edit also needs a Claude login.
 - **[AWS quickstart](openwiki/handbook/aws-quickstart.md)** needs an AWS account with Lambda MicroVMs, a temporary admin key and separate admin access, Node.js 22+, AWS CLI v2, a GitHub App or token, and Claude Code or Codex with a login. Budget [a few dollars a month for the stack plus devbox usage](openwiki/handbook/aws-quickstart.md#cost).
 
@@ -54,7 +54,7 @@ The command below needs no clone. It reads the operator profile that setup
 wrote on this machine. Authorize one billable task.
 
 ```sh
-npx --yes pylot-cli@2.25.0 try --live --yes
+npx --yes pylot-cli@2.26.0 try --live --yes
 ```
 
 This starts a fresh box, asks Claude to fix the report title, checks the
