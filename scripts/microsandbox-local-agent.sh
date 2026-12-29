@@ -72,11 +72,20 @@ if [[ "$mode" = auth-file ]]; then
   auth=$(printf '{"auth_mode":"chatgpt","tokens":{"access_token":"%s-access","refresh_token":"%s-refresh","id_token":"%s-id","account_id":"synthetic-account"}}' "$marker" "$marker" "$marker")
   box=$(pylot devbox up local-workspace --codex <<<"$auth" 2>"$trial/evidence/up.log")
   pylot devbox exec "$box" -- sh -c 'test "$(stat -c "%a %u" "$HOME/.codex/auth.json")" = "600 $(id -u)"'
+  bearer=$(node --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    const records = JSON.parse(readFileSync(process.env.PYLOT_DEVBOXES_LOCAL_STATE_DIR + "/devboxes.json", "utf8"));
+    const token = records[process.argv[1]].token;
+    if (!/^[a-f0-9]{64}$/.test(token)) process.exit(1);
+    process.stdout.write(token);
+  ' "$box")
   disk=$(find "$MSB_HOME" -type f -name upper.ext4 -print -quit)
   test -n "$disk"
   pylot devbox down "$box"
   box=
   test ! -e "$disk"
+  printf '%s' "$bearer" | python3 scripts/microsandbox-local-agent-scan.py absent "$trial/state" "$trial/msb"
+  unset bearer
 elif [[ "$agent:$mode" = codex:real ]]; then
   if box=$(pylot devbox up local-workspace --codex <<<"$marker" 2>"$trial/evidence/up.log"); then
     echo "Codex accepted a made-up access token" >&2
