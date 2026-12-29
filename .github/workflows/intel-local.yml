@@ -11,6 +11,7 @@ on:
       - "package-lock.json"
       - "scripts/pack-check.mjs"
       - "scripts/intel-local.sh"
+      - "scripts/intel-processes.py"
       - "openwiki/handbook/local-quickstart.md"
 permissions:
   contents: read
@@ -51,6 +52,10 @@ jobs:
           path: dist
       # Homebrew no longer ships an Intel Sequoia QEMU bottle.
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          # Newer installers have dropped x86_64-darwin.
+          install_url: https://releases.nixos.org/nix/nix-2.31.2/install
+          install_sha256: 078e2ffeddf6a9c1f22adf41458ccc46a58bb26911a9e01579645314f9982994
       - name: Install QEMU
         run: |
           test "$(uname -m)" = x86_64

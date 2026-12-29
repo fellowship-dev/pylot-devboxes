@@ -13,17 +13,16 @@ box=
 trap 'if [[ -n "$box" ]]; then "$pylot" devbox down "$box"; fi' EXIT
 "$pylot" doctor | tee "$HOME/doctor"
 grep -Fx "Local workspace: ready" "$HOME/doctor"
+processes() {
+  python3 scripts/intel-processes.py "$state" "$pylot" "$@"
+}
 record_processes() {
-  pgrep -f '[q]emu-system-x86_64' > "$HOME/pids"
-  pgrep -f '[i]ntel-worker.js' >> "$HOME/pids"
-  pgrep -f '[g]ondolin-native-darwin-x64/bin/gondolin|[g]ondolind' >> "$HOME/pids"
+  processes record "$box"
 }
 assert_gone() {
   test "$("$pylot" devbox ls --all --json)" = '[]'
   test -z "$(find "$state" -name '*.sock' -o -name '*.owner')"
-  while read -r pid; do
-    if kill -0 "$pid" 2>/dev/null; then echo "Still running: $pid"; exit 1; fi
-  done < "$HOME/pids"
+  processes gone
   node -e 'require("assert").equal(require(process.argv[1])[process.argv[2]].token, "")' "$state/devboxes.json" "$box"
 }
 box=$("$pylot" devbox up local-workspace --wait)
@@ -80,4 +79,13 @@ assert_gone
 if "$pylot" devbox exec "$box" -- true; then exit 1; fi
 "$pylot" devbox down "$box"
 box=
-echo 'Verified Intel guest, non-root command, command failure, transfer, teardown and expiry'
+processes interrupt
+test "$("$pylot" devbox ls --all --json)" = '[]'
+test -z "$(find "$state" -name '*.sock' -o -name '*.owner')"
+
+box=$("$pylot" devbox up local-workspace --wait)
+processes lose "$box"
+"$pylot" devbox down "$box"
+assert_gone
+box=
+echo 'Verified transfer, command failure, teardown, expiry, interrupted boot and lost supervisor'
