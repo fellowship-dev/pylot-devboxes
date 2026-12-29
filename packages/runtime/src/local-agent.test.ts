@@ -168,7 +168,7 @@ it.each([ACCESS, TOKENS.refresh_token, TOKENS.id_token])("redacts a credential s
   const turn = await t.finish(t.runtime.exec({ argv: ["fixture", secret] }).turnId);
   const record = JSON.stringify(turn);
   expect(record).not.toContain(secret);
-  expect(record).toContain("[redacted] after");
+  expect(turn.events.flatMap((event) => event.type === "tool_result" && event.name === "stdout" ? [event.output] : []).join("")).toBe("before [redacted] after");
   expect(record).toContain("command failed with [redacted]");
 });
 
@@ -182,6 +182,7 @@ it("reloads guest sign-in values and redacts a refreshed id token across events"
   const t = await start({ agent: "codex", turn: async function* () {
     await t.fs.writeFile("/home/dev/.codex/auth.json", JSON.stringify({ auth_mode: "chatgpt", tokens: next }));
     yield { type: "text", text: next.id_token.slice(0, 9) };
+    yield { type: "usage", sessionTotal: {} };
     yield { type: "text", text: next.id_token.slice(9) };
     yield { type: "done", result: next.access_token + " " + next.refresh_token };
   } });

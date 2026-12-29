@@ -778,8 +778,10 @@ function protectLocalAgentOutput(harness: AgentHarness, agent: LocalWorkspaceAge
             if (output) yield { ...event, text: output };
             continue;
           }
-          const tail = text("", true);
-          if (tail) yield { type: "text", text: tail };
+          if (event.type === "done") {
+            const tail = text("", true);
+            if (tail) yield { type: "text", text: tail };
+          }
           const clean: HarnessEvent = redactLocalEvent(event, secrets);
           if (clean.type === "error" && LOCAL_AUTH_ERROR.test(clean.message)) clean.message = LOCAL_LOGIN_FAILURE[agent];
           yield clean;

@@ -16,8 +16,8 @@ connects to OpenAI directly and runs tools without interactive approvals.
 ## Start a workspace
 
 On macOS use Apple silicon and native arm64 Node.js. Start Docker Desktop
-with `docker desktop start`. An 8 GiB Mac may swap under load. This route
-has no macOS verification in this draft.
+with `docker desktop start`. A plain workspace started and ran commands on an 8 GiB Apple silicon Mac
+while using swap. The Codex sign-in and turn still need macOS verification.
 
 Set `pylot` to the absolute path to the executable from a source checkout
 containing this feature. Build the checkout with `npm ci --include=optional`
