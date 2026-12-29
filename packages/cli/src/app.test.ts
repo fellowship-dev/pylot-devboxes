@@ -443,7 +443,7 @@ describe.each([
     feed(token);
     expect(await t.run("devbox", "up", "local-workspace", flag)).toBe(1);
     expect(t.provider.calls).toContain(`terminate:${NEW_ID}`);
-    expect(t.stderr()).toContain("handoff failed");
+    expect(t.stderr()).toContain(agent === "claude" ? "token handoff failed" : "credential handoff failed");
     expect(t.stdout() + t.stderr()).not.toContain(token);
   });
 

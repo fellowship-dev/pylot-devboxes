@@ -63,7 +63,8 @@ new host file.
   Use a workspace and project you trust. Make a dedicated sign-in in a
   scratch directory. We infer that sharing a renewable session can disrupt
   the original login because the guest can refresh the same session.
-  [OpenAI accounts and sessions](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)
+  OpenAI's Codex guide says to “treat `~/.codex/auth.json` like a password.”
+  [Codex authentication](https://developers.openai.com/codex/auth) · [OpenAI accounts and sessions](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)
 
   ```bash
   mkdir -m 700 "$local_codex/sign-in"
