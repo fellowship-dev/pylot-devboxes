@@ -113,6 +113,7 @@ export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () 
         command = [...(detail.config?.entrypoint ?? []), ...(detail.config?.cmd ?? [])];
       }
       if (command.length === 0) throw new Error(`image ${spec.image} has no ENTRYPOINT/CMD and no command was given`);
+      const { RUNTIME_API_TOKEN: runtimeBearer, ...sandboxEnv } = spec.env;
       const builder = m.Sandbox.builder(spec.name)
         .image(spec.image)
         .pullPolicy("never")
@@ -120,12 +121,18 @@ export function createMicrosandboxClient(load: () => Promise<Microsandbox> = () 
         .memory(spec.memoryMiB)
         .detached(true)
         .portBind(spec.port.bind, spec.port.host, spec.port.guest)
-        .envs(spec.env)
+        .envs(sandboxEnv)
         .labels(spec.labels);
       if (spec.maxLifetimeSeconds !== undefined) builder.maxDuration(spec.maxLifetimeSeconds);
       const sandbox = await builder.create();
       try {
-        await sandbox.execDetached(command[0]!, command.slice(1));
+        if (runtimeBearer === undefined) {
+          await sandbox.execDetached(command[0]!, command.slice(1));
+        } else {
+          // Keep the bearer out of the SDK's persisted sandbox configuration.
+          await sandbox.execDetachedWith(command[0]!, (exec) =>
+            exec.args(command.slice(1)).env("RUNTIME_API_TOKEN", runtimeBearer));
+        }
         await sandbox.detach();
       } catch (error) {
         try {

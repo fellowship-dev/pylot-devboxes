@@ -58,7 +58,7 @@ or macOS support is qualified by it.
 |---|---|
 | `buildImage` | Renders a Dockerfile (`renderMicrosandboxDockerfile`), unpacks the runtime bundle into `<tmp>/context/runtime/`, runs `<builder> build -t pylot-devboxes/<recipe>:<id12>` then `<builder> save`, and imports the tarball with `Image.load(archive, { tag })`. History lives in `<stateDir>/builds.json`. Failed builds are recorded with `status: "failed"` and `pylot devbox build` exits 1. |
 | `getBuild` / `listBuilds` | Read `builds.json`, newest first; unknown id → `BuildNotFoundError` |
-| `create` | `Sandbox.builder("pylot-devbox-<id>")` with image, cpus, memory, `detached`, `pullPolicy("never")`, `portBind("127.0.0.1", <free port>, 8080)`, env `DEVBOX_ID`, `DEVBOX_BOOT_PAYLOAD`, `RUNTIME_API_TOKEN=<random>`, and `TAGS` labels (incl. model); then `execDetached(<ENTRYPOINT+CMD>)` and `detach()`. The record (incl. `imageRef`) and token go to `devboxes.json` (mode 0600). Idempotent per live devbox id. |
+| `create` | `Sandbox.builder("pylot-devbox-<id>")` with image, cpus, memory, `detached`, `pullPolicy("never")`, `portBind("127.0.0.1", <free port>, 8080)`, env `DEVBOX_ID`, `DEVBOX_BOOT_PAYLOAD`, and `TAGS` labels (incl. model); then `execDetachedWith` launches the entrypoint with `RUNTIME_API_TOKEN` scoped to that command before `detach()`. The record (incl. `imageRef`) and token go to `devboxes.json` (mode 0600). Idempotent per live devbox id. |
 | `get` / `list` | Local records merged with `Sandbox.listWith(labels)`; a labelled sandbox without a record is rebuilt from labels |
 | `endpoint` | `http://127.0.0.1:<port>` with `Authorization: Bearer <token>`; auto-resumes a paused VM like Lambda |
 | `suspend` / `resume` / `terminate` | `pause()` / `resume()` / `destroy({ force: true })`; terminate is idempotent and marks the record `terminatedAt` instead of deleting it (ADR 0006), so `get` reports `terminated` |
@@ -103,8 +103,9 @@ access by an updated client also scrubs older entries marked terminated.
 A guest that has stopped without confirmed removal still needs `down`.
 
 Microsandbox stores guest configuration in its own SQLite catalog under
-`MSB_HOME`. Its write-ahead log can retain an old runtime bearer even after
-the guest and its writable disk are gone. Pylot does not rewrite the SDK
+`MSB_HOME`. Older clients included the bearer in that configuration, so the write-ahead
+log can retain it after the guest and its writable disk are gone. Updated
+clients scope the bearer to the runtime command. Pylot does not rewrite the SDK
 database. The deleted guest no longer has a runtime endpoint for that
 bearer.
 

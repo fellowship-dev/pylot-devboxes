@@ -149,6 +149,7 @@ import { writeFile } from "node:fs/promises";
 const [, , id, out] = process.argv;
 const vm = await Sandbox.get("pylot-devbox-" + id);
 assert.ok(vm.configJson.includes("DEVBOX_BOOT_PAYLOAD"));
+assert.ok(!vm.configJson.includes("RUNTIME_API_TOKEN"), "sandbox configuration must omit the bearer");
 await writeFile(out + "/sdk-config.json", vm.configJson, { mode: 0o600 });
 await writeFile(out + "/guest-logs.json", JSON.stringify(await vm.logs({
   sources: ["system", "stdout", "stderr"],
