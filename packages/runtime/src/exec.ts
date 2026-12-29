@@ -1,4 +1,5 @@
-import { localOutputRedactor, redactLocalEvent } from "./diagnosis.js";
+import { localOutputRedactor } from "@pylot-devboxes/core";
+import { redactLocalEvent } from "./diagnosis.js";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
@@ -230,7 +231,7 @@ export class ExecRegistry {
     this.evict();
     const max = this.opts.outputMaxBytes ?? EXEC_OUTPUT_MAX_BYTES;
     for (const stream of ["stdout", "stderr"] as const) {
-      const safe = localOutputRedactor(secrets);
+      const safe = localOutputRedactor(() => secrets);
       const output = (text: string, flush = false) => {
         if (r.truncated || this.running.get(id) !== r) return;
         let chunk = safe(text, flush);

@@ -16,6 +16,7 @@ import {
   LOCAL_CREDENTIAL_MAX_BYTES,
   LOCAL_AGENT_RECIPES,
   localCredential,
+  foreignLocalCredential,
   type LocalWorkspaceAgent,
   LOCAL_WORKSPACE_RECIPE,
   isAccessDenied,
@@ -2369,6 +2370,7 @@ async function readLocalCredential(agent: LocalWorkspaceAgent, notice: (message:
     clearTimeout(timer);
   }
   token = token.trim();
+  if (foreignLocalCredential(agent, token)) throw new UsageError(`The credential belongs to a different vendor. ${hint}`);
   if (!localCredential(agent, token)) throw new UsageError(hint);
   return token;
 }

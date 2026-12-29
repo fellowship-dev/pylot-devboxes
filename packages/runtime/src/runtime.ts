@@ -1,5 +1,6 @@
 import {
   localCredential,
+  localOutputRedactor,
   LOCAL_CREDENTIAL_HINT,
   type LocalWorkspaceAgent,
   EXEC_CAPABILITY,
@@ -217,7 +218,8 @@ export class DevboxRuntime {
     const credential = localCredential(agent, value);
     if (!credential || typeof value !== "string") throw new RuntimeError(LOCAL_CREDENTIAL_HINT[agent], 400);
     this.localAgentActivating = true;
-    this.localAgentSecrets = credential.secrets;
+    const secrets = credential.secrets;
+    this.localAgentSecrets = secrets;
     try {
       if (this.deps.harnessInstalled && !(await this.deps.harnessInstalled(agent))) {
         throw new RuntimeError(`${agent} is missing from the local agent image`, 409);
@@ -241,7 +243,17 @@ export class DevboxRuntime {
         await this.deps.fs.writeFile(join(home, ".codex", "auth.json"), value, 0o600, this.config.user);
       }
       this.queue = new TurnQueue({
-        harness: protectLocalAgentOutput(harness, agent, this.localAgentSecrets),
+        harness: protectLocalAgentOutput(harness, agent, secrets, async () => {
+          if (agent !== "codex") return;
+          try {
+            const raw = Buffer.from(await this.deps.fs.readFile(join(home, ".codex", "auth.json"))).toString("utf8");
+            for (const secret of localCredential("codex", raw)?.secrets ?? []) {
+              if (!secrets.includes(secret)) secrets.push(secret);
+            }
+          } catch {
+            // Login may not have written a file yet, or may be replacing it.
+          }
+        }),
         env: () => env,
         observe: this.stream.observe,
         onActivity: () => this.onActivity(),
@@ -748,18 +760,32 @@ const LOCAL_LOGIN_FAILURE = {
 };
 const LOCAL_AUTH_ERROR = /\b401\b|invalid (?:api key|oauth|token|credentials)|authentication|unauthorized|not logged in|please run \/login|oauth (?:access )?token (?:has been |is )?(?:expired|revoked)/i;
 
-function protectLocalAgentOutput(harness: AgentHarness, agent: LocalWorkspaceAgent, secrets: readonly string[]): AgentHarness {
+function protectLocalAgentOutput(harness: AgentHarness, agent: LocalWorkspaceAgent, secrets: readonly string[], refresh: () => Promise<void>): AgentHarness {
   const safe = (value: string) => redact(value, secrets);
   return {
     ...harness,
     async *runTurn(request, env) {
+      const stderr = localOutputRedactor(() => secrets);
+      const text = localOutputRedactor(() => secrets);
       try {
-        for await (const event of harness.runTurn(request, env)) {
+        for await (const event of harness.runTurn({ ...request, filterStderr: async (chunk, flush) => {
+          await refresh();
+          return stderr(chunk, flush);
+        } }, env)) {
+          await refresh();
+          if (event.type === "text") {
+            const output = text(event.text);
+            if (output) yield { ...event, text: output };
+            continue;
+          }
+          const tail = text("", true);
+          if (tail) yield { type: "text", text: tail };
           const clean: HarnessEvent = redactLocalEvent(event, secrets);
           if (clean.type === "error" && LOCAL_AUTH_ERROR.test(clean.message)) clean.message = LOCAL_LOGIN_FAILURE[agent];
           yield clean;
         }
       } catch (error) {
+        await refresh();
         const message = safe(error instanceof Error ? error.message : "Local agent failed.");
         throw new Error(LOCAL_AUTH_ERROR.test(message) ? LOCAL_LOGIN_FAILURE[agent] : message);
       }

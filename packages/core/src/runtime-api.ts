@@ -397,11 +397,16 @@ export const LOCAL_CREDENTIAL_HINT = {
   codex: "Pass a fresh Codex access token or ChatGPT auth.json content on stdin.",
 };
 
+export function foreignLocalCredential(agent: LocalWorkspaceAgent, value: string): boolean {
+  return agent === "codex" ? value.startsWith("sk-ant-") : /^(?:eyJ|sk-(?!ant-))/.test(value);
+}
+
 export type LocalCredential = { kind: "claude" | "access-token" | "auth-json"; secrets: string[] };
 
 /** Recognize a single opaque access token or a complete ChatGPT sign-in file. */
 export function localCredential(agent: LocalWorkspaceAgent, value: unknown): LocalCredential | undefined {
   if (typeof value !== "string" || Buffer.byteLength(value) > LOCAL_CREDENTIAL_MAX_BYTES[agent]) return;
+  if (foreignLocalCredential(agent, value)) return;
   if (agent === "claude") return CLAUDE_SETUP_TOKEN.test(value) ? { kind: "claude", secrets: [value] } : undefined;
   if (/^[a-zA-Z0-9_][a-zA-Z0-9._~+/=-]{15,16383}$/.test(value)) return { kind: "access-token", secrets: [value] };
   try {
@@ -493,4 +498,25 @@ export interface BootPayload {
   capture?: CaptureSettings;
   /** Deliver skill observations to the provider before publishing the terminal turn result. */
   skillTelemetry?: true;
+}
+
+/** Keep a possible partial match across pipe chunks. Complete matches are
+ * removed before recording or truncating command output. */
+export function localOutputRedactor(secrets: () => readonly string[]): (chunk: string, flush?: boolean) => string {
+  let pending = "";
+  return (chunk, flush = false) => {
+    const literals = secrets().flatMap((secret) => [secret, JSON.stringify(secret).slice(1, -1)]);
+    const text = literals.reduce((output, secret) => output.replaceAll(secret, "[redacted]"), pending + chunk);
+    let end = text.length;
+    if (!flush) {
+      for (const secret of literals) {
+        const first = Math.max(0, text.length - secret.length + 1);
+        for (let i = text.indexOf(secret[0]!, first); i !== -1 && i < end; i = text.indexOf(secret[0]!, i + 1)) {
+          if (secret.startsWith(text.slice(i))) end = i;
+        }
+      }
+    }
+    pending = text.slice(end);
+    return text.slice(0, end);
+  };
 }

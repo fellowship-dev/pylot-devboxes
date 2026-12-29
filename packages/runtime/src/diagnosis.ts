@@ -27,7 +27,6 @@ const TOKEN_PATTERNS: [RegExp, string][] = [
   [/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]+:[^\s@/]+@/gi, `$1${REDACTED}@`],
 ];
 
-/** Replace known secret values (6+ characters) and token-shaped strings. */
 /** Redact structured text before it reaches the turn record or live stream. */
 export function redactLocalEvent<T>(value: T, secrets: readonly string[]): T {
   if (!secrets.length) return value;
@@ -35,28 +34,7 @@ export function redactLocalEvent<T>(value: T, secrets: readonly string[]): T {
   return JSON.parse(escaped.reduce((text, secret) => text.replaceAll(secret, REDACTED), JSON.stringify(value)));
 }
 
-/** Keep a possible partial match across pipe chunks. Complete matches are
- * removed before recording or truncating command output. */
-export function localOutputRedactor(secrets: readonly string[]): (chunk: string, flush?: boolean) => string {
-  if (!secrets.length) return (chunk) => chunk;
-  const literals = [...new Set(secrets.flatMap((secret) => [secret, JSON.stringify(secret).slice(1, -1)]))];
-  let pending = "";
-  return (chunk, flush = false) => {
-    const text = literals.reduce((output, secret) => output.replaceAll(secret, REDACTED), pending + chunk);
-    let end = text.length;
-    if (!flush) {
-      for (const secret of literals) {
-        const first = Math.max(0, text.length - secret.length + 1);
-        for (let i = text.indexOf(secret[0]!, first); i !== -1 && i < end; i = text.indexOf(secret[0]!, i + 1)) {
-          if (secret.startsWith(text.slice(i))) end = i;
-        }
-      }
-    }
-    pending = text.slice(end);
-    return text.slice(0, end);
-  };
-}
-
+/** Replace known secret values (6+ characters) and token-shaped strings. */
 export function redact(text: string, secrets: Iterable<string> = []): string {
   let out = text;
   const values = [...new Set([...secrets].filter((s) => typeof s === "string" && s.length >= 6))].sort((a, b) => b.length - a.length);

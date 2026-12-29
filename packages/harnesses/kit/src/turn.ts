@@ -18,9 +18,9 @@ const KILL_GRACE_MS = 5_000;
  * child. Always ends with exactly one `done`; an aborted turn ends with
  * `exitCode` ABORTED_EXIT_CODE whatever the CLI exited with.
  */
-export async function* streamTurn(cli: string, proc: SpawnedProcess, parser: StreamParser, signal: AbortSignal | undefined): AsyncGenerator<HarnessEvent> {
+export async function* streamTurn(cli: string, proc: SpawnedProcess, parser: StreamParser, signal: AbortSignal | undefined, filter?: (chunk: string, flush?: boolean) => Promise<string>): AsyncGenerator<HarnessEvent> {
   // Drain stderr concurrently so a chatty CLI never blocks on a full pipe.
-  const stderrTail = collectTail(proc.stderr);
+  const stderrTail = collectTail(filter ? filterStderr(proc.stderr, filter) : proc.stderr);
   let aborted = false;
   let escalation: NodeJS.Timeout | undefined;
   const onAbort = (): void => {
@@ -57,6 +57,11 @@ export async function* streamTurn(cli: string, proc: SpawnedProcess, parser: Str
     signal?.removeEventListener("abort", onAbort);
     if (escalation) clearTimeout(escalation);
   }
+}
+
+async function* filterStderr(chunks: AsyncIterable<string>, filter: (chunk: string, flush?: boolean) => Promise<string>) {
+  for await (const chunk of chunks) yield await filter(chunk);
+  yield await filter("", true);
 }
 
 export function failureMessage(cli: string, exitCode: number, stderrTail: string): string {

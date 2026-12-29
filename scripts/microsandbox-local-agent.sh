@@ -67,7 +67,17 @@ mv "$trial/rejected-argv.log" "$trial/evidence/argv.log"
 test "$(pylot devbox ls --json)" = '[]'
 
 redact_log() { sed -E 's/(sk-ant-oat01-pylot-invalid|pylot-codex-invalid)-[a-f0-9]{32}/[redacted]/g' "$1"; }
-if [[ "$agent:$mode" = codex:real ]]; then
+if [[ "$mode" = auth-file ]]; then
+  # Every synthetic token contains the random marker, so one scan detects any of them.
+  auth=$(printf '{"auth_mode":"chatgpt","tokens":{"access_token":"%s-access","refresh_token":"%s-refresh","id_token":"%s-id","account_id":"synthetic-account"}}' "$marker" "$marker" "$marker")
+  box=$(pylot devbox up local-workspace --codex <<<"$auth" 2>"$trial/evidence/up.log")
+  pylot devbox exec "$box" -- sh -c 'test "$(stat -c "%a %u" "$HOME/.codex/auth.json")" = "600 $(id -u)"'
+  disk=$(find "$MSB_HOME" -type f -name upper.ext4 -print -quit)
+  test -n "$disk"
+  pylot devbox down "$box"
+  box=
+  test ! -e "$disk"
+elif [[ "$agent:$mode" = codex:real ]]; then
   if box=$(pylot devbox up local-workspace --codex <<<"$marker" 2>"$trial/evidence/up.log"); then
     echo "Codex accepted a made-up access token" >&2
     exit 1

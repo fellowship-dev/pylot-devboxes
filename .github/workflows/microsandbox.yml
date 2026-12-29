@@ -123,6 +123,9 @@ jobs:
       matrix:
         agent: [claude, codex]
         harness: [real, fake]
+        include:
+          - agent: codex
+            harness: auth-file
     steps:
       - uses: actions/checkout@v4
         with:

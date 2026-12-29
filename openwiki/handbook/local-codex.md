@@ -15,6 +15,10 @@ connects to OpenAI directly and runs tools without interactive approvals.
 
 ## Start a workspace
 
+On macOS use Apple silicon and native arm64 Node.js. Start Docker Desktop
+with `docker desktop start`. An 8 GiB Mac may swap under load. This route
+has no macOS verification in this draft.
+
 Set `pylot` to the absolute path to the executable from a source checkout
 containing this feature. Build the checkout with `npm ci --include=optional`
 and `npm run build`, then run this from that checkout in Bash or zsh.
@@ -26,6 +30,13 @@ export PYLOT_DEVBOXES_PROVIDER=microsandbox
 local_codex=$(mktemp -d "$HOME/.pylot-codex.XXXXXX")
 export PYLOT_DEVBOXES_LOCAL_STATE_DIR="$local_codex/state"
 export MSB_HOME="$local_codex/msb"
+```
+
+Before either sign-in or startup on macOS, exclude this directory (including its
+sign-in, state and guest disk subdirectories) from Time Machine.
+
+```bash
+tmutil addexclusion "$local_codex"
 ```
 
 Run the matching command below. Continue after it saves the workspace ID
@@ -49,15 +60,29 @@ new host file.
 
 - **Existing ChatGPT sign-in file.** This copies a long-lived ChatGPT sign-in
   into the guest's `~/.codex/auth.json`. The agent inside can read and copy it.
-  Use a workspace and project you trust. The shell reads the existing file
-  directly. Use the appropriate path if you configured a custom Codex home.
+  Use a workspace and project you trust. Make a dedicated sign-in in a
+  scratch directory. We infer that sharing a renewable session can disrupt
+  the original login because the guest can refresh the same session.
+  [OpenAI accounts and sessions](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)
 
   ```bash
+  mkdir -m 700 "$local_codex/sign-in"
+  CODEX_HOME="$local_codex/sign-in" codex -c 'cli_auth_credentials_store="file"' login
   box=$(
     set +x
-    node "$pylot" devbox up local-workspace --codex < "${CODEX_HOME:-$HOME/.codex}/auth.json"
+    node "$pylot" devbox up local-workspace --codex < "$local_codex/sign-in/auth.json"
   )
   ```
+
+A terminal can cut a long hidden paste around 1,024 characters.
+On macOS, `pbpaste | node "$pylot" devbox up local-workspace --codex` avoids
+that input path. Clear the clipboard afterward. File redirection also avoids
+the terminal input limit.
+
+Keep opaque credentials on stdin. Without the agent flag, an opaque token
+can look like an ordinary command argument and may appear in a diagnostic.
+Redaction recognizes literal credential values and their JSON escaping.
+It leaves base64 and other encodings intact, so do not encode credentials into output.
 
 Pylot sends the credential over the authenticated loopback runtime API after
 boot. If login fails, check the credential and retry with a fresh one. Check
@@ -89,16 +114,22 @@ git apply "$patch"
 
 Run `down` to destroy the guest and its disk, including the login files.
 Do this even if the workspace has reached its one-hour limit. If you are
-unsure whether the sign-in was copied outside the guest, sign out other
-sessions through ChatGPT's security settings. If you closed the terminal,
+unsure whether the sign-in was copied outside the guest, review active
+sessions in ChatGPT settings. Destroying the guest disk does not revoke
+a sign-in that was already copied. If you closed the terminal,
 restore the workspace's `PYLOT_DEVBOXES_LOCAL_STATE_DIR` and `MSB_HOME` before
 looking up its ID.
 
 ```bash
-node "$pylot" devbox down "$box" &&
+if node "$pylot" devbox down "$box"; then
   rm -rf -- "$local_codex"
-unset PYLOT_DEVBOXES_PROVIDER PYLOT_DEVBOXES_LOCAL_STATE_DIR MSB_HOME
+  unset PYLOT_DEVBOXES_PROVIDER PYLOT_DEVBOXES_LOCAL_STATE_DIR MSB_HOME
+else
+  printf '%s\n' 'Keep the scratch directory and retry down before cleaning up.' >&2
+fi
 ```
 
 Docker or Podman may retain builder layers. Remove unused layers with your
 builder's cache tools if you need to reclaim space.
+
+If you started Docker Desktop for this trial, stop it with `docker desktop stop`.

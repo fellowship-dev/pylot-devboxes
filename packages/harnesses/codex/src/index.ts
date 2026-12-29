@@ -89,7 +89,7 @@ export function createCodexHarness(opts: CodexHarnessOptions = {}): AgentHarness
     // Spawns on first iteration, not when runTurn is called.
     async *runTurn(request: TurnRequest, env: Record<string, string>): AsyncGenerator<HarnessEvent> {
       const proc = spawn(bin, codexArgs(request), { cwd: request.cwd, env });
-      yield* streamTurn("codex", proc, createCodexParser(), request.signal);
+      yield* streamTurn("codex", proc, createCodexParser(), request.signal, request.filterStderr);
     },
   };
 }

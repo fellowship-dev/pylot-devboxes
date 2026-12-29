@@ -147,7 +147,7 @@ it("returns static recovery instructions if Codex login refuses the token", asyn
   expect(() => t.runtime.prompt({ prompt: "x" })).toThrow("no agent login");
 });
 
-it.each([ACCESS, JSON.parse(AUTH).tokens.refresh_token as string])("redacts a credential split across command chunks", async (secret) => {
+it.each([ACCESS, TOKENS.refresh_token, TOKENS.id_token])("redacts a credential split across command chunks", async (secret) => {
   const t = await start({
     agent: "codex",
     execSpawner: () => {
@@ -170,4 +170,33 @@ it.each([ACCESS, JSON.parse(AUTH).tokens.refresh_token as string])("redacts a cr
   expect(record).not.toContain(secret);
   expect(record).toContain("[redacted] after");
   expect(record).toContain("command failed with [redacted]");
+});
+
+it("reloads guest sign-in values and redacts a refreshed id token across events", async () => {
+  const next = {
+    access_token: "refreshed-synthetic-access",
+    refresh_token: "refreshed-synthetic-refresh",
+    id_token: "refreshed-synthetic-id",
+    account_id: "synthetic-account",
+  };
+  const t = await start({ agent: "codex", turn: async function* () {
+    await t.fs.writeFile("/home/dev/.codex/auth.json", JSON.stringify({ auth_mode: "chatgpt", tokens: next }));
+    yield { type: "text", text: next.id_token.slice(0, 9) };
+    yield { type: "text", text: next.id_token.slice(9) };
+    yield { type: "done", result: next.access_token + " " + next.refresh_token };
+  } });
+  expect((await t.send(JSON.stringify(AUTH))).status).toBe(200);
+  const turn = await t.finish(t.runtime.prompt({ prompt: "x" }).turnId);
+  expect(JSON.stringify(turn)).toContain("[redacted]");
+  expect(turn.events.filter((event) => event.type === "text").map((event) => event.text).join("")).toBe("[redacted]");
+  expect(turn.result).toBe("[redacted] [redacted]");
+});
+
+it("treats base64 output as literal text", async () => {
+  const encoded = Buffer.from(ACCESS).toString("base64");
+  const t = await start({ agent: "codex", turn: async function* () {
+    yield { type: "done", result: encoded };
+  } });
+  await t.send(JSON.stringify(ACCESS));
+  expect((await t.finish(t.runtime.prompt({ prompt: "x" }).turnId)).result).toBe(encoded);
 });

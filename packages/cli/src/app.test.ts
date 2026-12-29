@@ -471,6 +471,8 @@ describe.each([
   ])("redacts a token accidentally passed in %j", async (args, diagnostic) => {
     const t = local();
     if (agent === "codex" && !token.startsWith("{")) {
+      // An opaque token is indistinguishable from a recipe name without the
+      // agent flag. Verify the supported opt-in command and document stdin.
       expect(await t.run("devbox", "up", "local-workspace", flag, `--${token}`)).toBe(2);
       expect(t.stdout() + t.stderr()).not.toContain(token);
       return;
@@ -479,6 +481,16 @@ describe.each([
     expect(t.stderr()).toContain(diagnostic);
     expect(t.stderr()).toContain("[redacted]");
     expect(t.stdout() + t.stderr()).not.toContain(token);
+  });
+
+  it("refuses the other vendor before creating a guest", async () => {
+    const t = local();
+    const other = agent === "codex" ? "sk-ant-oat01-synthetic-0123456789abcdef" : "sk-proj-synthetic-0123456789abcdef";
+    feed(other);
+    expect(await t.run("devbox", "up", "local-workspace", flag)).toBe(2);
+    expect(t.stderr()).toContain("different vendor");
+    expect(t.stderr()).not.toContain(other);
+    expect(t.provider.created).toEqual([]);
   });
 
   it("refuses both flags before reading stdin", async () => {
@@ -508,7 +520,7 @@ describe.each([
     }
   });
 
-  it.each([["a terminal", token, true], ["an empty stdin", "", false], ["another kind of key", "{invalid JSON", false], ["too much input", token + " ".repeat(66_000), false]])("refuses %s before creating anything", async (_name, text, tty) => {
+  it.each([["a terminal", token, true], ["an empty stdin", "", false], ["another kind of key", agent === "claude" ? "sk-ant-api03-0123456789abcdef0123" : "{invalid JSON", false], ["too much input", token.padEnd(agent === "claude" ? 1025 : 65537, " "), false]])("refuses %s before creating anything", async (_name, text, tty) => {
     const t = local();
     feed(text, tty);
     expect(await t.run("devbox", "up", "local-workspace", flag)).toBe(2);
