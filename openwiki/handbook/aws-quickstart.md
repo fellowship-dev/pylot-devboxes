@@ -4,6 +4,8 @@ title: "Quickstart: zero to first devbox"
 ---
 # Quickstart: zero to first devbox
 
+> Published 2.26.0 enables AWS execution metadata by default. To decline, run `pylot devbox config set telemetry false` and check `pylot devbox capture` before booting. The new off-by-default behavior described here applies to the candidate only.
+
 About 20 minutes, most of it waiting for AWS. Prefer to let your coding agent do it? Give it the [agent install guide](agent-install.md); it follows these same steps and stops when it needs you.
 
 You need:
@@ -154,7 +156,7 @@ pylot devbox init --region us-east-1 --github-token-file /absolute/private/token
 
 The token never reaches the agent: the devbox's credential proxy adds it to GitHub requests.
 
-Telemetry: the broker always keeps content-free cost records (tokens, timing, status) for `pylot devbox usage`. Execution metadata (tool and skill names, ids, outcomes, timings, never prompts, paths or repository names) is written to your devboxes' own CloudWatch log groups by default (`pylot devbox config set telemetry false` turns it off). Storing task context (requests, responses, skill descriptions) in your own bucket is off until you run `pylot devbox config set captureContext true`. Nothing is sent to the Pylot maintainers. `pylot devbox capture` shows what is captured, where it goes and for how long; `pylot devbox export` reads it back after a devbox is gone. Lambda creates the log groups with no expiry; `build` and `up` give a group without one a 30-day retention and keep any retention it already has (`pylot devbox config set logRetentionDays <days>` enforces your value; `0` leaves retention alone). Everything: [telemetry, private context and export](../guides/telemetry-capture.md); queries: [CLI README, Telemetry](../reference/packages/cli.md#telemetry).
+Telemetry: the broker always keeps content-free cost records (tokens, timing, status) for `pylot devbox usage`. Execution metadata (tool and skill names, ids, outcomes, timings, never prompts, paths or repository names) is written to your devboxes' own CloudWatch log groups only after `pylot devbox config set telemetry true`. Set it to false and restart affected boxes to stop capture. Storing task context (requests, responses, skill descriptions) in your own bucket also requires metadata and stays off until you run `pylot devbox config set captureContext true`. Nothing is sent to the Pylot maintainers. `pylot devbox capture` shows what is captured, where it goes and for how long; `pylot devbox export` reads it back after a devbox is gone. Lambda creates the log groups with no expiry; `build` and `up` give a group without one a 30-day retention and keep any retention it already has (`pylot devbox config set logRetentionDays <days>` enforces your value; `0` leaves retention alone). Everything: [telemetry, private context and export](../guides/telemetry-capture.md); queries: [CLI README, Telemetry](../reference/packages/cli.md#telemetry).
 
 ## 5. First recipe
 
@@ -202,13 +204,15 @@ Success looks like: `up` prints an id within a couple of minutes, `prompt --wait
 
 ## 7. Connect your coding agent
 
+Skip this step unless you choose MCP. Preview `pylot mcp install claude-code --dry-run` (or `codex`) first. Skills and wake notifications are separate options. See [local removal](agent-install.md#update-and-remove-local-integrations).
+
 ```sh
 pylot mcp install claude-code      # or: codex
 # restart the client from a shell with the operator identity (AWS_PROFILE) active
 pylot mcp doctor claude-code --read-call
 ```
 
-Then ask the agent to call `wake_check`. Claude Code users can start it with `--dangerously-load-development-channels server:pylot` so finished turns are pushed to the agent; without it, the agent calls `wait`. Details: [MCP guide](../guides/mcp.md).
+Only if you want notifications, ask the agent to call `wake_check`. Claude Code users can start it with `--dangerously-load-development-channels server:pylot` so finished turns are pushed to the agent; without it, the agent calls `wait`. Details: [MCP guide](../guides/mcp.md).
 
 ## Cost
 

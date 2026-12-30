@@ -60,7 +60,7 @@ import type { RuntimeClient, RuntimeClientFactory } from "./runtime-client.js";
 import { BUILD_FLAGS, coneArchive, parseSourceDirs, splitBuildFlags, type SourceFetcherFactory } from "./sources.js";
 import { describeTier, diskCell, diskWarning, PRICE_LABEL, recipeTier, tierCell, tierJson, gib, usd, type Tier } from "./pricing.js";
 import { applyLogRetention, buildRetentionTarget } from "./retention.js";
-import { describeCapture, renderCapture } from "./capture.js";
+import { captureFlags, describeCapture, renderCapture } from "./capture.js";
 import { sendAnalytics, type AnalyticsStore } from "./analytics.js";
 import { exportAll, exportPage, ExportRequestError, EXPORT_MAX_LIMIT, isHealthy, type ExportPage, type ExportSource } from "./export.js";
 import { ANALYTICS_DISCLOSURE, ANALYTICS_SCHEMA_VERSION, buildAnalyticsPayload, consentFor, evaluateAnalyticsConsent, type AnalyticsDisclosure } from "@pylot-devboxes/core";
@@ -1826,9 +1826,9 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           selectionError = (err as Error).message;
         }
         const profileRows = deps.config.profiles?.map((p) => ({ ...p, default: p.name === (deps.config.defaultRegion ?? profiles[0]!.name) }));
-        // telemetry (metadata capture) is on unless set to false; captureContext is off unless set.
+        // telemetry (metadata capture) is off unless set to true; captureContext is off unless set.
         // logRetentionDays shows its default (30) when unset.
-        const shown = (k: (typeof CONFIG_KEYS)[number]) => (k === "telemetry" ? (config.telemetry ?? true) : k === "captureContext" ? (config.captureContext ?? false) : k === "logRetentionDays" ? (config.logRetentionDays ?? DEFAULT_LOG_RETENTION_DAYS) : config[k]);
+        const shown = (k: (typeof CONFIG_KEYS)[number]) => (k === "telemetry" ? (config.telemetry ?? false) : k === "captureContext" ? (config.captureContext ?? false) : k === "logRetentionDays" ? (config.logRetentionDays ?? DEFAULT_LOG_RETENTION_DAYS) : config[k]);
         if (opts.json) {
           // The config holds no secrets by design, and AWS credential sources are never part of it.
           const values = Object.fromEntries(CONFIG_KEYS.map((k) => [k, shown(k) === undefined ? { value: null, source: null } : { value: shown(k), source: sources[k] ?? "default" }]));
@@ -1913,9 +1913,9 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     }
     const records = await loadTurnRecords(deps.regional?.usage ? await deps.regional.usage(current()) : await deps.usage(), since, now, { warn: (m) => out.error(`warning: ${m}\n`) });
     const cfg = deps.config.config;
-    const metadata = cfg.telemetry !== false;
+    const { metadata, context } = captureFlags(cfg);
     const flag = (v: boolean): "on" | "off" => (v ? "on" : "off");
-    return buildAnalyticsPayload(records, { pylotVersion: deps.version ?? "unknown", window: { from: since.toISOString(), to: now.toISOString() }, features: { metadataCapture: flag(metadata), contextCapture: flag(metadata && cfg.captureContext === true), debugCapture: "unknown" } });
+    return buildAnalyticsPayload(records, { pylotVersion: deps.version ?? "unknown", window: { from: since.toISOString(), to: now.toISOString() }, features: { metadataCapture: flag(metadata), contextCapture: flag(context), debugCapture: "unknown" } });
   };
   analyticsCmd
     .command("status")
@@ -2055,7 +2055,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         } catch (err) {
           throw new UserError((err as Error).message);
         }
-        const request = { from, to, limit, captureNow: { metadata: deps.config.config.telemetry !== false, context: deps.config.config.telemetry !== false && deps.config.config.captureContext === true }, includeContext: opts.includeContext === true, includeDebug: opts.includeDebug === true, ...(opts.allowPartial ? { allowPartial: true } : {}), ...(opts.cursor ? { cursor: opts.cursor } : {}), ...(timeoutS ? { timeoutMs: Math.round(timeoutS * 1000) } : {}), ...(maxCalls ? { maxCalls } : {}), ...(maxRecords ? { maxRecords } : {}), now: clock.now() };
+        const request = { from, to, limit, captureNow: captureFlags(deps.config.config), includeContext: opts.includeContext === true, includeDebug: opts.includeDebug === true, ...(opts.allowPartial ? { allowPartial: true } : {}), ...(opts.cursor ? { cursor: opts.cursor } : {}), ...(timeoutS ? { timeoutMs: Math.round(timeoutS * 1000) } : {}), ...(maxCalls ? { maxCalls } : {}), ...(maxRecords ? { maxRecords } : {}), now: clock.now() };
         let page: ExportPage;
         try {
           page = opts.all ? await exportAll(sources, request) : await exportPage(sources, request);

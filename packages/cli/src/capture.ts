@@ -31,19 +31,23 @@ export function namespaceOf(config: Pick<CliConfig, "namespace">): string {
   return ns;
 }
 
+export function captureFlags(config: Pick<CliConfig, "telemetry" | "captureContext">) {
+  const metadata = config.telemetry === true;
+  return { metadata, context: metadata && config.captureContext === true };
+}
+
 /**
- * The capture settings for a boot. Ordinary metadata is on unless `telemetry`
- * is false; private context needs the operator's explicit `captureContext`
+ * The capture settings for a boot. Ordinary metadata requires explicit `telemetry: true`; private context needs the operator's explicit `captureContext`
  * and metadata; debug is only ever what this boot asked for.
  */
 export function captureSettingsFor(config: Pick<CliConfig, "telemetry" | "captureContext" | "region" | "skillRoots" | "namespace">, opts: { now: Date; debug?: CaptureSettings["debug"] }): CaptureSettings {
-  const metadata = config.telemetry !== false;
+  const { metadata, context } = captureFlags(config);
   const skillRoots = (config.skillRoots ?? "").split(",").map((r) => r.trim()).filter(Boolean);
   if (skillRoots.some((r) => r.split("/").includes("..") || r.length > 200) || skillRoots.length > 16) throw new UsageError("skillRoots must be up to 16 directories without .. segments (comma separated)");
   const settings: CaptureSettings = {
     v: 1,
     metadata,
-    context: metadata && config.captureContext === true,
+    context,
     ...(metadata && opts.debug ? { debug: opts.debug } : {}),
     ...(skillRoots.length ? { skillRoots } : {}),
     ...(config.region && /^[a-z0-9-]{3,32}$/.test(config.region) ? { region: config.region } : {}),
@@ -76,7 +80,7 @@ export function describeCapture(loaded: LoadedConfig, opts: { now: Date; debug?:
   const { config, sources } = loaded;
   const effective = captureSettingsFor(config, opts);
   const logDays = config.logRetentionDays === undefined ? `${DEFAULT_LOG_RETENTION_DAYS} days, applied only to a log group with no retention yet` : config.logRetentionDays === 0 ? "unmanaged: whatever the log group has" : `${config.logRetentionDays} days (logRetentionDays)`;
-  const contextOnWithoutMetadata = config.captureContext === true && config.telemetry === false;
+  const contextOnWithoutMetadata = config.captureContext === true && !effective.metadata;
   return [
     {
       setting: "metadata",

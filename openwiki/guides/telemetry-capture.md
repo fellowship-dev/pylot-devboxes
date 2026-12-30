@@ -4,6 +4,8 @@ title: "Telemetry, private context and export"
 ---
 # Telemetry, private context and export
 
+> Published 2.26.0 enables AWS execution metadata by default. To decline, run `pylot devbox config set telemetry false` and check `pylot devbox capture` before booting. The new off-by-default behavior described here applies to the candidate only.
+
 What a devbox records about its own work, where it goes, who can read it, how long it stays, and how to get it out. Design decisions and history: [ADR 0008](../decisions/0008-telemetry.md) (Amendment 2026-10-24). Release and live acceptance: [acceptance procedure](../maintainers/validation/telemetry-capture-acceptance.md).
 
 Nothing here is sent to the Pylot maintainers. Everything below stays in your own AWS account. The one optional setting that could send something to the maintainers is [analytics](#maintainer-analytics-separate-and-not-deliverable-yet), which is separate, off, and has no recipient in this release.
@@ -12,7 +14,7 @@ Nothing here is sent to the Pylot maintainers. Everything below stays in your ow
 
 | Category | Default | Where it goes | Setting |
 |---|---|---|---|
-| Execution **metadata** | on | CloudWatch Logs group of each recipe's devboxes, in your account | `telemetry` (`pylot devbox config set telemetry false` turns it off) |
+| Execution **metadata** | off | CloudWatch Logs group of each recipe's devboxes, in your account | `telemetry` (`pylot devbox config set telemetry false` turns it off) |
 | Private task **context** | off | your stack's S3 bucket, `context/` prefix | `captureContext` (`config set captureContext true`) |
 | **Debug** capture (tool input/output excerpts) | off, per boot | your bucket, `debug/` prefix (its own objects, lifecycle and read grant) | `up --capture-debug <tools> --capture-debug-hours <1-24>` |
 | **Analytics** for the maintainers | off | nowhere: no recipient exists | `pylot devbox analytics enable` (refused today) |
@@ -25,7 +27,11 @@ Settings apply to devboxes booted after the change; a running devbox keeps the s
 
 ## What is recorded
 
-### Metadata (default)
+### Metadata (opt-in)
+
+Run `pylot devbox config set telemetry true` before booting to opt in. Unset now means off, including upgrades from 2.26.0. Existing explicit choices stay in place. Check `pylot devbox capture` for environment overrides. To stop, set telemetry to false, clear conflicting overrides and replace running boxes. Context and debug require this opt-in too.
+
+Disabling capture or uninstalling the client leaves previous records in place. For early removal, the account operator can delete the affected CloudWatch log streams and S3 objects (including retained versions) under the prefixes below after checking shared retention requirements. Streams may contain unrelated operational logs. Required usage accounting continues independently. Review any operator-configured OTLP destination separately for its own retention and deletion policy.
 
 One JSON line per event on the devbox's stdout, which is its CloudWatch log stream (`/aws/lambda-microvms/<namespace>-<recipe>`). Schema version 2 (`"v": 2`), strict and validated before writing. Ordinary names are kept as they are: tool names (`Bash`, `mcp__crm__lookup_contact`), skill names, recipe names. A value that looks like a credential or a path is withheld (the tool is recorded as `(withheld)`). No prompt, response, tool input or output, file body, path, repository or branch name is ever in these lines.
 

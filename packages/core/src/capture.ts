@@ -5,7 +5,7 @@ import { truncateUtf8 } from "./telemetry.js";
  * Capture settings and the content boundary (docs/adr/0008-telemetry.md,
  * "Amendment 2026-10-24"). Three operator-side categories, one wire object:
  *
- * - `metadata`: named execution metadata in the operator's own CloudWatch logs. On by default.
+ * - `metadata`: named execution metadata in the operator's own CloudWatch logs. Off by default.
  * - `context`: bounded task context (request, parent request, agent responses,
  *   skill definition evidence) in the operator's own bucket. Off by default.
  * - `debug`: full tool input/output excerpts for listed tools until an expiry. Off, per boot, never implied.

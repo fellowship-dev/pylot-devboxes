@@ -118,8 +118,9 @@ describe("runInit", () => {
     expect(h.stdout).toContain("– GitHub App installation");
     expect(h.stdout).toContain("ready:");
     // Onboarding states the capture defaults and that nothing goes to the maintainers.
-    expect(h.stdout).toMatch(/execution metadata.*your own CloudWatch logs/);
-    expect(h.stdout).toMatch(/private task context.*is OFF/);
+    expect(h.stdout).toContain("Run `pylot devbox capture` for effective settings");
+    expect(h.stdout).toMatch(/execution metadata.*defaults to off.*your own CloudWatch logs.*telemetry true/);
+    expect(h.stdout).toMatch(/private task context.*defaults to off.*requires metadata.*captureContext true/);
     expect(h.stdout).toMatch(/nothing is sent to the Pylot maintainers.*separate opt-in.*no recipient is designated/);
   });
 

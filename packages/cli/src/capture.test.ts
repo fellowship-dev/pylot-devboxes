@@ -12,11 +12,11 @@ const env = (over: Partial<ConfigEnvironment> & { files?: Record<string, string>
 const NOW = new Date("2026-10-12T12:00:00Z");
 
 describe("capture settings (R1, R3, R6 independence)", () => {
-  it("ordinary metadata is on by default; content and analytics are off", () => {
+  it("ordinary metadata is off by default; content and analytics are off", () => {
     const loaded = loadConfig(env());
-    expect(captureSettingsFor(loaded.config, { now: NOW })).toEqual({ v: 1, metadata: true, context: false, namespace: "pylot-devboxes" });
+    expect(captureSettingsFor(loaded.config, { now: NOW })).toEqual({ v: 1, metadata: false, context: false, namespace: "pylot-devboxes" });
     const rows = describeCapture(loaded, { now: NOW });
-    expect(rows.map((r) => [r.setting, r.value, r.source])).toEqual([["metadata", true, "default"], ["context", false, "default"], ["debug", false, "default"], ["analytics", false, "default"]]);
+    expect(rows.map((r) => [r.setting, r.value, r.source])).toEqual([["metadata", false, "default"], ["context", false, "default"], ["debug", false, "default"], ["analytics", false, "default"]]);
     for (const r of rows) for (const f of ["destination", "scope", "retention"] as const) expect(r[f].length).toBeGreaterThan(10);
     expect(rows.find((r) => r.setting === "analytics")!.destination).toMatch(/no recipient/i);
   });
@@ -24,7 +24,9 @@ describe("capture settings (R1, R3, R6 independence)", () => {
   it("telemetry:false turns metadata off, captureContext:true turns content on, and neither implies analytics", () => {
     const off = loadConfig(env({ files: { [FILE]: "telemetry: false\n" } }));
     expect(captureSettingsFor(off.config, { now: NOW })).toMatchObject({ metadata: false, context: false });
-    const ctx = loadConfig(env({ files: { [FILE]: "captureContext: true\n" } }));
+    const unset = loadConfig(env({ files: { [FILE]: "captureContext: true\n" } }));
+    expect(describeCapture(unset, { now: NOW })[1]).toMatchObject({ value: false, note: expect.stringContaining("requires metadata") });
+    const ctx = loadConfig(env({ files: { [FILE]: "telemetry: true\ncaptureContext: true\n" } }));
     expect(captureSettingsFor(ctx.config, { now: NOW })).toMatchObject({ metadata: true, context: true });
     const rows = describeCapture(ctx, { now: NOW });
     expect(rows.find((r) => r.setting === "context")).toMatchObject({ value: true, source: "file" });
@@ -50,10 +52,10 @@ describe("capture settings (R1, R3, R6 independence)", () => {
     expect(setConfigText(undefined, "skillRoots", "skills")).toBe("skillRoots: skills\n");
   });
 
-  it("with no configuration at all: metadata only, nothing context-shaped, no outbound analytics request", async () => {
+  it("with no configuration at all: no metadata, nothing context-shaped, no outbound analytics request", async () => {
     const fetchMock = vi.fn();
     const settings = captureSettingsFor(loadConfig(env()).config, { now: NOW });
-    expect(settings).toEqual({ v: 1, metadata: true, context: false, namespace: "pylot-devboxes" });
+    expect(settings).toEqual({ v: 1, metadata: false, context: false, namespace: "pylot-devboxes" });
     const store = { read: () => undefined, write: vi.fn() };
     const t = (await import("./app.js")).run;
     const out: string[] = [];
@@ -66,18 +68,19 @@ describe("capture settings (R1, R3, R6 independence)", () => {
     for (const argv of [["devbox", "capture"], ["devbox", "analytics", "status"], ["devbox", "analytics", "send"]]) await t(d, argv).catch(() => undefined);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(store.write).not.toHaveBeenCalled();
-    expect(out.join("")).toMatch(/metadata: ON \(default/);
+    expect(out.join("")).toMatch(/metadata: off \(default/);
   });
 
   it("debug capture is per-boot, needs tools and a bounded expiry", () => {
     const d = parseDebugRequest({ tools: "Bash, Read", forHours: "2" }, NOW);
     expect(d).toEqual({ tools: ["Bash", "Read"], until: "2026-10-12T14:00:00.000Z" });
-    expect(captureSettingsFor(loadConfig(env()).config, { now: NOW, debug: d })).toMatchObject({ debug: d });
+    expect(captureSettingsFor({}, { now: NOW, debug: d })).not.toHaveProperty("debug");
+    expect(captureSettingsFor({ telemetry: true }, { now: NOW, debug: d })).toMatchObject({ debug: d });
     expect(() => parseDebugRequest({ tools: "", forHours: "2" }, NOW)).toThrow(/tool/);
     expect(() => parseDebugRequest({ tools: "Bash", forHours: String(DEBUG_MAX_HOURS + 1) }, NOW)).toThrow(/hours/);
     expect(() => parseDebugRequest({ tools: "Bash", forHours: "0" }, NOW)).toThrow(/hours/);
     expect(() => parseDebugRequest({ tools: "Bash" }, NOW)).toThrow(/--capture-debug-hours/);
-    expect(describeCapture(loadConfig(env()), { now: NOW, debug: d }).find((r) => r.setting === "debug")).toMatchObject({ value: true, source: "flag" });
+    expect(describeCapture(loadConfig(env({ env: { PYLOT_DEVBOXES_TELEMETRY: "true" } })), { now: NOW, debug: d }).find((r) => r.setting === "debug")).toMatchObject({ value: true, source: "flag" });
   });
 });
 
@@ -101,7 +104,7 @@ describe("pylot devbox capture", () => {
     const t = deps();
     expect(await run(t.d, ["devbox", "capture"])).toBe(0);
     for (const word of ["metadata", "context", "debug", "analytics", "CloudWatch", "no recipient"]) expect(t.stdout()).toContain(word);
-    const j = deps({ captureContext: true });
+    const j = deps({ telemetry: true, captureContext: true });
     expect(await run(j.d, ["devbox", "capture", "--json"])).toBe(0);
     const doc = JSON.parse(j.stdout());
     expect(doc.settings.find((s: { setting: string }) => s.setting === "context")).toMatchObject({ value: true, destination: expect.stringContaining("bucket") });
@@ -245,7 +248,7 @@ describe("maintainer analytics (R6)", () => {
         const t = deps();
         if (consented) t.state.value = { schemaVersion: ANALYTICS_SCHEMA_VERSION, consentedAt: NOW.toISOString() };
         const c = deps({ store: { read: () => t.state.value, write: () => undefined } });
-        (c.d as { config: { config: Record<string, unknown> } }).config.config.captureContext = captureContext;
+        Object.assign(c.d.config.config, { telemetry: true, captureContext });
         expect(await run(c.d, ["devbox", "capture", "--json"])).toBe(0);
         const rows = JSON.parse(c.stdout()).settings;
         expect(rows.find((r: { setting: string }) => r.setting === "context").value).toBe(captureContext);
