@@ -1,16 +1,16 @@
 {
   "about": "Four installs that start and stop, and the readout worked out by hand for each day until their last row expires. Day 0 is the first report. A row leaves the 30-day window on its day plus 30 and expires on its day plus 35, so nothing may change on a day when a row only expires: 37 to 40, 45, 47, 51 and 55. On days 35 and 46 the window also moves past another day, as the steps say. What a report leaves out is as in readout.fixture.json.",
   "reports": [
-    { "install": 1, "day": 0, "useful_command": true, "ttfu": "le5m" },
-    { "install": 1, "day": 10, "create_attempted": false, "useful_command": true },
-    { "install": 1, "day": 11, "create_attempted": false, "useful_turn": true },
+    { "install": 1, "day": 0, "ready": true, "useful_command": true, "ttfu": "le5m" },
+    { "install": 1, "day": 10, "create_attempted": false, "ready": true, "useful_command": true },
+    { "install": 1, "day": 11, "create_attempted": false, "ready": true, "useful_turn": true },
     { "install": 2, "day": 3, "install_kind": "existing_profile" },
-    { "install": 2, "day": 5, "install_kind": "existing_profile", "useful_turn": true, "ttfu": "le5m" },
-    { "install": 2, "day": 12, "install_kind": "existing_profile", "artifact": true },
+    { "install": 2, "day": 5, "install_kind": "existing_profile", "ready": true, "useful_turn": true, "ttfu": "le5m" },
+    { "install": 2, "day": 12, "install_kind": "existing_profile", "ready": true, "artifact": true },
     { "install": 3, "day": 4 },
-    { "install": 3, "day": 20, "useful_turn": true, "ttfu": "gt1d" },
-    { "install": 4, "day": 2, "start": "rotation", "useful_command": true },
-    { "install": 4, "day": 16, "start": "rotation", "useful_command": true }
+    { "install": 3, "day": 20, "ready": true, "useful_turn": true, "ttfu": "gt1d" },
+    { "install": 4, "day": 2, "start": "rotation", "ready": true, "useful_command": true },
+    { "install": 4, "day": 16, "start": "rotation", "ready": true, "useful_command": true }
   ],
   "last_day": 55,
   "keys": ["observed", "enrollment", "new_profile", "existing_profile", "rotation", "create_attempted", "useful", "ttfu_none", "ttfu_le5m", "not_yet_mature", "mature_with_useful", "second_useful_day_within_14d"],

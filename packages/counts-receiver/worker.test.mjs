@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { beforeEach, mock, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { ADMIN_TOKEN, ORIGIN, READOUT_TOKEN, admin, call, makeEnv, post, readout, runSchedule } from "./test-env.mjs";
+import { BOOLEANS, ENUMS } from "./payload.mjs";
 import worker from "./worker.mjs";
 
 const read = name => readFileSync(new URL(name, import.meta.url), "utf8");
@@ -19,9 +20,11 @@ const today = () => new Date().toISOString().slice(0, 10);
 const daysAgo = n => new Date(Date.now() - n * DAY).toISOString().slice(0, 10);
 const secret = n => createHash("sha256").update("test secret " + n).digest("hex");
 const idOf = n => createHash("sha256").update("pylot-counts-id:" + secret(n)).digest("hex").slice(0, 32);
+const USEFUL = ["useful_command", "useful_turn", "artifact"];
+// Like the client, a report of a useful result also says that a devbox was ready.
 const body = (n = 1, changes = {}) => ({
   v: 3, id: idOf(n), day: today(), start: "enrollment", install: "new_profile",
-  route: "cloudflare", surface: "cli", create_attempted: true, ready: false, useful_command: false,
+  route: "cloudflare", surface: "cli", create_attempted: true, ready: USEFUL.some(key => changes[key]), useful_command: false,
   useful_turn: false, artifact: false, cleanup: false, fail_stage: "none", mcp_ops: "0", ttfu: "none", ...changes,
 });
 const send = async (...args) => (await post(env, "/v1/day", body(...args))).status;
@@ -103,6 +106,39 @@ test("anything outside the schema is refused and stored nowhere", async () => {
   assert.deepEqual(env.DB.query("SELECT * FROM counters"), []);
 });
 
+test("a report that contradicts itself is refused and stored nowhere", async () => {
+  const contradictions = [
+    ...USEFUL.map(key => ({ [key]: true, ready: false })),
+    { useful_command: true, useful_turn: true, artifact: true, ready: false, ttfu: "le5m" },
+    { ttfu: "le2m" }, { ttfu: "gt1d", ready: true }, { ttfu: "le1h", ready: true, cleanup: true, mcp_ops: "1" },
+  ];
+  const refused = async () => {
+    for (const changes of contradictions) {
+      const response = await post(env, "/v1/day", body(1, changes));
+      assert.deepEqual([response.status, await response.text()], [400, '{"error":"invalid"}'], JSON.stringify(changes));
+    }
+  };
+  await refused();
+  assert.deepEqual([rows(), env.DB.query("SELECT * FROM counters"), env.LIMIT_ID.keys], [[], [], []]);
+  // Nor does a day that already says the missing part excuse it: the client always sends the whole day.
+  await send(1, { useful_turn: true, ttfu: "le5m" });
+  const before = snapshot();
+  await refused();
+  assert.deepEqual(snapshot(), before);
+});
+
+test("every kind of day that Pylot can report is accepted", async () => {
+  const days = [
+    { create_attempted: true }, { create_attempted: true, ready: true }, { create_attempted: false, fail_stage: "setup", route: "unknown" },
+    { create_attempted: false, ready: true }, // a box of an earlier day, or one that was resumed
+    { create_attempted: false, cleanup: true }, { create_attempted: false, surface: "mcp", mcp_ops: "1" },
+    ...USEFUL.flatMap(key => ["none", "le2m", "gt1d"].map(ttfu => ({ [key]: true, ready: true, ttfu }))), // with a time only the first time
+    ...USEFUL.map(key => ({ [key]: true, ready: true, create_attempted: false, route: "local", surface: "mcp", mcp_ops: "1", fail_stage: "boot" })),
+  ];
+  for (const [n, changes] of days.entries()) assert.equal(await send(n, changes), 204, JSON.stringify(changes));
+  assert.equal(rows().length, days.length);
+});
+
 test("a body is refused by size before it is parsed or read to its end", async () => {
   let pulled = 0;
   const endless = new ReadableStream({ pull(controller) { pulled++; controller.enqueue(new Uint8Array(512).fill(32)); } });
@@ -151,7 +187,7 @@ test("a later report only adds to the day", async () => {
   let [row] = rows();
   assert.deepEqual([row.create_attempted, row.ready, row.useful_turn, row.mcp_ops, row.ttfu, row.route, row.surface], [1, 1, 1, 3, 2, 1, 1]);
   assert.deepEqual([row.fail_stage, row.start, row.install], ["command", "enrollment", "new_profile"]);
-  await send(1, { route: "aws", surface: "mcp", fail_stage: "none", mcp_ops: "21_plus", ttfu: "gt1d" });
+  await send(1, { route: "aws", surface: "mcp", fail_stage: "none", mcp_ops: "21_plus", artifact: true, ttfu: "gt1d" });
   const { route, surface, fail_stage, mcp, ttfu } = await readout(env);
   assert.deepEqual([route.mixed, surface.both, fail_stage.none, mcp.ops_buckets["21_plus"], ttfu.gt1d], [1, 1, 1, 1, 1]);
   assert.equal(rows().length, 1);
@@ -534,6 +570,75 @@ test("how an identifier began is what its earliest day said, also after that day
   await runSchedule(env);
   assert.deepEqual(rows().map(row => [row.day, row.start, row.install]), [["2027-03-03", "rotation", "existing_profile"]]);
   assert.deepEqual((await readout(env)).installs.by_start, { enrollment: 0, reset: 0, rotation: 1 });
+});
+
+/** Everything that holds between the figures of any readout. The maintainers' reading refuses one where it does not. */
+function assertAgrees(result, where) {
+  const { installs, continuations, funnel, mcp, labels, return: back } = result;
+  const sum = counts => Object.values(counts).reduce((a, b) => a + b, 0);
+  const holds = (test, what) => assert.ok(test, `${where}: ${what} in ${JSON.stringify(result)}`);
+  const enrolled = installs.by_start.enrollment;
+  holds(labels[result.cohort] === installs.observed, "the label's count is what was observed");
+  holds(sum(installs.by_start) === installs.observed, "the starts add up");
+  for (const [name, counts] of Object.entries({ by_install: installs.by_install, fail_stage: result.fail_stage, ttfu: result.ttfu, ops_buckets: mcp.ops_buckets, route: result.route, surface: result.surface })) {
+    holds(sum(counts) === enrolled, `${name} adds up`);
+  }
+  holds(mcp.installs_with_ops === enrolled - mcp.ops_buckets["0"], "installs with operations");
+  holds(Object.values(funnel).every(n => n <= enrolled), "no step has more than enrolled");
+  holds(funnel.artifact <= funnel.useful, "artifact <= useful");
+  holds(enrolled - result.ttfu.none <= funnel.useful, "with a time <= useful");
+  holds(funnel.useful <= funnel.ready, "useful <= ready");
+  holds(back.second_useful_day_within_14d <= back.mature_with_useful, "returned <= mature");
+  holds(back.mature_with_useful + back.not_yet_mature <= funnel.useful, "first useful in the window <= useful");
+  for (const start of ["reset", "rotation"]) {
+    holds(continuations[start].ids === installs.by_start[start] && continuations[start].with_useful <= continuations[start].ids, start);
+  }
+}
+
+test("no sequence of accepted reports makes the figures of a readout disagree", async () => {
+  let seed = 20_270_101;
+  const random = () => { // mulberry32: the same reports on every run
+    let t = seed = seed + 0x6D2B79F5 | 0;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4_294_967_296;
+  };
+  const pick = list => list[Math.floor(random() * list.length)];
+  const often = chance => random() < chance;
+  const seen = { accepted: 0, refused: 0, expired: 0, timed: 0, tight: 0, returned: 0 };
+  for (let round = 0; round < 8; round++) {
+    env = makeEnv();
+    await admin(env, "/v1/admin/label", { id: idOf(0), label: "synthetic" });
+    for (let day = 0; day < 80; day++) {
+      mock.timers.setTime(START + day * DAY);
+      const before = rows().length;
+      await runSchedule(env);
+      seen.expired += before - rows().length;
+      // Any values the schema has, made by hand: most are not what Pylot would send. Nothing new after day 40.
+      for (let i = day < 40 ? Math.floor(random() * 5) : 0; i > 0; i--) {
+        const report = {
+          v: 3, id: idOf(Math.floor(random() * 6)), day: daysAgo(often(0.2) ? 1 : 0),
+          ...Object.fromEntries(Object.entries(ENUMS).map(([key, values]) => [key, pick(values)])),
+          ...Object.fromEntries(BOOLEANS.map(key => [key, often(key === "ready" ? 0.5 : 0.2)])),
+          ...(often(0.7) ? { start: "enrollment" } : {}), ...(often(0.5) ? { ttfu: "none" } : {}),
+        };
+        const useful = USEFUL.some(key => report[key]);
+        const allowed = (!useful || report.ready) && (report.ttfu === "none" || useful);
+        assert.equal((await post(env, "/v1/day", report)).status, allowed ? 204 : 400, JSON.stringify(report));
+        seen[allowed ? "accepted" : "refused"]++;
+      }
+      for (const cohort of ["unlabelled", "synthetic"]) {
+        const result = await readout(env, cohort);
+        assertAgrees(result, `round ${round}, day ${day}`);
+        const timed = result.installs.by_start.enrollment - result.ttfu.none;
+        seen.timed += timed > 0;
+        seen.tight += timed > 0 && timed === result.funnel.ready; // one wrong report would show
+        seen.returned += result.return.second_useful_day_within_14d > 0;
+      }
+    }
+    assert.deepEqual(rows(), []);
+  }
+  for (const [what, n] of Object.entries(seen)) assert.ok(n > 50, `${what}: ${n}`);
 });
 
 test("an empty readout has every key", async () => {

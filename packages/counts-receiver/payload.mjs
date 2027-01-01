@@ -2,6 +2,7 @@
 
 export const SCHEMA = 3;
 export const BOOLEANS = ["create_attempted", "ready", "useful_command", "useful_turn", "artifact", "cleanup"];
+const USEFUL = ["useful_command", "useful_turn", "artifact"];
 export const ENUMS = {
   start: ["enrollment", "reset", "rotation"],
   install: ["new_profile", "existing_profile", "unknown"],
@@ -29,13 +30,24 @@ export const hasExactly = (value, keys) =>
 
 export const isHex = (value, length) => typeof value === "string" && value.length === length && /^[0-9a-f]+$/.test(value);
 
+/**
+ * What Pylot itself keeps true in every report: a useful result needs a devbox
+ * that was ready, and the time to the first one is reported with it. A merge and
+ * the readout only add to what a day says, so neither can undo this.
+ */
+function consistent(body) {
+  const useful = USEFUL.some(key => body[key]);
+  return useful ? body.ready : body.ttfu === "none";
+}
+
 export function validDay(body) {
   return hasExactly(body, KEYS) &&
     body.v === SCHEMA &&
     isHex(body.id, 32) &&
     (body.day === utcDay() || body.day === utcDay(-1)) &&
     Object.entries(ENUMS).every(([key, values]) => values.includes(body[key])) &&
-    BOOLEANS.every(key => typeof body[key] === "boolean");
+    BOOLEANS.every(key => typeof body[key] === "boolean") &&
+    consistent(body);
 }
 
 /** The stored columns of a valid body, in storage form. */

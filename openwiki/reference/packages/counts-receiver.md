@@ -19,10 +19,15 @@ The maintainers run it at `https://pylot-counts.fellowshipdev.workers.dev`. They
 
 `POST /v1/day` takes the state of one UTC day for one random identifier. The body must be JSON of at most 1,024 bytes with exactly the keys and values listed in [`payload.mjs`](../../../packages/counts-receiver/payload.mjs), sent as `application/json` with no query string, cookie or login. `day` must be the receiver's current or previous UTC day.
 
+The values must also agree with each other. Pylot always sends the whole day, and every day it sends keeps these two rules, so only a report made by hand can break them:
+
+- A report with `useful_command`, `useful_turn` or `artifact` also has `ready`, including when the devbox was started on an earlier day or resumed.
+- A report with a `ttfu` other than `none` also has `useful_command`, `useful_turn` or `artifact`.
+
 | Answer | Meaning |
 |---|---|
 | `204` | Stored, or already stored |
-| `400` | Not exactly that body |
+| `400` | Not exactly that body, or its values contradict each other. Nothing was stored |
 | `410` | This identifier was deleted |
 | `429` | A limit was reached; nothing was stored |
 | `503` | Not done: storage did not answer, or the maintainers have closed the [gate](#restoring-the-database) |
@@ -105,7 +110,16 @@ The window is today and the 29 UTC days before it. Rows last 35 days, so every d
 - An install that began before the window counts only with what it did inside it. It can be in `cleanup` without `ready`, and its `ttfu` is `none` once its first useful day has left the window.
 - `mature_with_useful` counts installs whose first useful day is in the window and at least 14 days ago. It is the sample size for `second_useful_day_within_14d`. `not_yet_mature` counts those whose first useful day is more recent. An install whose first useful day was before the window is in none of the three. That day stays known after its own row expires, so a later useful day is never mistaken for the first.
 
-[`readout.fixture.json`](../../../packages/counts-receiver/readout.fixture.json) has 15 example installs and the readout worked out from them by hand. [`expiry.fixture.json`](../../../packages/counts-receiver/expiry.fixture.json) follows four installs day by day until their last row expires. The tests compare both with the real readout.
+Whatever reports were accepted, these hold in every cohort:
+
+- `funnel.artifact` ≤ `funnel.useful` ≤ `funnel.ready` ≤ `by_start.enrollment`.
+- The installs with a `ttfu` other than `none` are at most `funnel.useful`.
+- `second_useful_day_within_14d` ≤ `mature_with_useful`, and `mature_with_useful` plus `not_yet_mature` ≤ `funnel.useful`.
+- `continuations.reset.ids` and `continuations.rotation.ids` equal their counts in `by_start`, and each `with_useful` is at most its `ids`.
+
+The first two follow from the rules for one report. A merge keeps whatever a day already had, and an install's figures combine its days in the window, so neither can take `ready` or the useful result away from a day that had it. No other step depends on an earlier one: an install can have `ready` or `cleanup` without `create_attempted`.
+
+[`readout.fixture.json`](../../../packages/counts-receiver/readout.fixture.json) has 15 example installs and the readout worked out from them by hand. [`expiry.fixture.json`](../../../packages/counts-receiver/expiry.fixture.json) follows four installs day by day until their last row expires. The tests compare both with the real readout. Another test sends random reports in eight runs of 80 days and checks the relations above on every day's readout.
 
 Anyone can send a valid report, so these numbers describe self-enrolled reports of unknown origin.
 
