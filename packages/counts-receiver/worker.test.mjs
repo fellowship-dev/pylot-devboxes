@@ -319,6 +319,8 @@ test("whoever looked at the gate before a restore cannot open it during or after
 });
 
 test("an abandoned restore can be taken over by its number after ten minutes, by one operator", async () => {
+  assert.equal(await gateAnswer({ hold: "restore", generation: 0 }), 409); // nothing to take over
+  assert.deepEqual(await gateAnswer({}), { open: true, changes: 0 });
   await gateAnswer({ hold: "restore" });
   mock.timers.setTime(START + 599_000);
   assert.equal(await gateAnswer({ hold: "restore", generation: 1 }), 409);
