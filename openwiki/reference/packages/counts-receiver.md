@@ -11,7 +11,7 @@ sources:
 
 The Cloudflare Worker that receives Pylot's opt-in daily counts. A person turns the counts on in the CLI; nothing is sent before that. This page describes what happens to a report after it arrives. The source is here so that anyone can check it. It is not part of the `pylot-cli` package, and your own devboxes never need it.
 
-The maintainers run it at `https://pylot-counts.fellowshipdev.workers.dev`, and a test copy at `https://pylot-counts-stage.fellowshipdev.workers.dev` with its own database, tokens and limits.
+The maintainers run it at `https://pylot-counts.fellowshipdev.workers.dev`. They test changes on a separate copy with its own database, tokens and limits.
 
 ## What it accepts
 

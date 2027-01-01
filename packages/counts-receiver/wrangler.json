@@ -1,5 +1,5 @@
 {
-  "name": "pylot-counts-stage",
+  "name": "counts-receiver",
   "main": "worker.mjs",
   "compatibility_date": "2026-12-13",
   "workers_dev": true,
@@ -19,7 +19,7 @@
     "traces": { "enabled": false },
     "issues": { "enabled": false }
   },
-  "d1_databases": [{ "binding": "DB", "database_name": "pylot-counts-stage" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "counts-receiver" }],
   "kv_namespaces": [{ "binding": "DELETED" }],
   "ratelimits": [
     { "name": "LIMIT_ROUTE", "namespace_id": "27101", "simple": { "limit": 600, "period": 60 } },
