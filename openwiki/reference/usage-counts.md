@@ -64,22 +64,30 @@ With few participants, someone who knows when you enrolled or your setup might r
 
 ## When it is sent
 
-After a command or MCP operation that changed the day's summary, and after its output. Looking (`ls`, `status`, `logs`, `capture`) changes nothing. The request holds up the end of a command for at most 1.5 seconds and never changes its output or exit code. A redirect is not followed. Nothing is retried, queued or sent in the background: a summary that could not be sent goes out with the next change on the same day, or never.
+After a command or MCP operation that changed the day's summary, and after its output. Looking (`ls`, `status`, `logs`, `capture`) changes nothing. Sending holds up the end of a command for at most 1.5 seconds, the wait for the file's lock included, and never changes its output or exit code. A redirect is not followed. Nothing is retried, queued or sent in the background: a summary that could not be sent goes out with the next change on the same day, or never.
+
+So a summary that is not stored because the receiver is briefly closed for maintenance (it answers `503`) is lost, not retried. The same goes for one refused by a limit (`429`), and for one that a slow connection does not get through in 1.5 seconds.
 
 ## How long it is kept
 
+Everything the receiver stores:
+
 | Data | Kept |
 |---|---|
-| The row of a day | 35 days after that day |
-| The same row in Cloudflare's database recovery history | up to 30 more days, so up to 65 days in all |
-| A marker that an identifier was deleted, in the database and in a separate store | 40 days, and up to 30 more in the recovery history |
-| How many new identifiers, writes and deletions there were per day, to limit abuse | no identifier in it |
-| A label the maintainers put on their own and on test identifiers, to leave them out of the results | with the identifier |
-| Dated totals in Fellowship's private project records | not deleted. No identifiers, and any figure under 5 is kept only as "fewer than 5" |
+| The row of a day: the values above | 35 days after that day |
+| The identifier's first useful day, on each of its rows | until the last of those rows is deleted |
+| A marker that an identifier was deleted, in the database and in a separate store | 40 days |
+| A label the maintainers put on their own and on test identifiers, to leave them out of the results, in both stores | 100 days after it was set, or until the identifier is deleted |
+| How many new identifiers, writes and deletions there were per day, to limit abuse, and whether the daily cleanup ran. No identifiers | 35 days |
+| Whether the receiver is open or closed for maintenance, and how often that changed. No identifiers | always |
+
+Cloudflare can recover any earlier state of the database for up to 30 more days, so a row can exist for up to 65 days in all. After such a recovery the receiver stays closed until the deletions have been applied again.
+
+Fellowship also keeps dated summary totals in its private project records. They are not deleted. They hold no identifiers, and any figure under 5 is recorded only as "fewer than 5".
 
 ## The identifier
 
-It is the start of a SHA-256 digest of a random secret made when you turn counts on. It does not come from you, your account or this machine. It ends 14 days after its first useful day (a day with a useful command, a useful turn or copied files), or after 16 days without one, so it lasts at most 30 days. Another one then takes its place.
+It is the start of a SHA-256 digest of a random secret made when you turn counts on. It does not come from you, your account or this machine. It is used for 14 days counted from its first useful day (a day with a useful command, a useful turn or copied files), that day included. With no useful day in its first 16 days, it ends there. So it lasts at most 30 days, and another one then takes its place.
 
 The secret is also the deletion code. It stays on this machine until you delete, when it is sent so that the receiver can find the rows. Codes of earlier identifiers stay here until their rows have expired.
 
@@ -87,10 +95,10 @@ The secret is also the deletion code. It stays on this machine until you delete,
 
 - `pylot devbox analytics disable` stops at once, removes everything kept on this machine and prints your deletion codes. They exist nowhere else afterwards. What was already sent expires as above.
 - `pylot devbox analytics reset` starts over with a new identifier and prints the code of the last one.
-- `pylot devbox analytics delete` turns counts off, prints the codes and asks the receiver to delete the rows of every identifier still kept here. If the receiver does not confirm, the codes stay here and you can run it again. Nothing is counted meanwhile.
-- `pylot devbox analytics delete --code <code>` does the same with a printed code, after `disable` or from another machine.
+- `pylot devbox analytics delete` turns counts off, prints the codes and asks the receiver to delete the rows of every identifier still kept here. A code is forgotten only when the receiver has confirmed that deletion (`204`). After any other answer, or none, it stays here and you can run the command again. Nothing is counted meanwhile.
+- `pylot devbox analytics delete --code <code>` does the same with a printed code as well, after `disable` or from another machine. It also turns counts off.
 
-If the receiver says that an identifier was deleted, Pylot turns counts off on this machine.
+If the receiver says that the identifier in use was deleted (`410`), Pylot turns counts off on this machine. Codes that still wait for a deletion stay.
 
 To pause for one command without losing the setting, set `PYLOT_ANALYTICS=off`. No variable turns counts on.
 
@@ -98,32 +106,41 @@ To pause for one command without losing the setting, set `PYLOT_ANALYTICS=off`. 
 
 `enable` needs an interactive terminal on standard input and output, and a random code typed from the screen. It is refused in CI and in the coding agent environments Pylot recognizes. No flag, environment variable, configuration, repository file or MCP tool stands in for it, and no MCP tool mentions it. Upgrading never turns it on.
 
-Pylot gives coding agents no way to turn this on, but it cannot detect one that controls a terminal.
+Pylot gives coding agents no way to turn this on, but it cannot detect one that controls a terminal. Software already running as your account can write the files that hold your choice. Pylot gives it no command, tool, flag or setting to do so.
 
 What you accept covers what you were shown. If a later release changes the recipient, address, format, purposes, retention or fields, counts are off until you enable them again.
 
 ## What is kept on this machine
 
-Only while counts are on (or a deletion is unconfirmed): `~/.local/state/pylot-devboxes/analytics` in the home directory of your operating system account, whatever `HOME`, `XDG_STATE_HOME` or `PYLOT_DEVBOXES_STATE_DIR` say. The file is readable by you alone, and one with other permissions or another owner counts as off. It holds what you accepted, the secret and when it was made, earlier secrets, the day's summary, the time of the first start attempt, and digests of the turns and operations already counted.
+Only while counts are on (or a deletion is unconfirmed): `~/.local/state/pylot-devboxes/analytics` in the home directory of your operating system account, whatever `HOME`, `XDG_STATE_HOME` or `PYLOT_DEVBOXES_STATE_DIR` say. The files are readable by you alone:
+
+- `state.json` has what you accepted, the secret and when it was made, earlier secrets, the day's summary, the time of the first start attempt, and digests of the turns, commands and boots that started here and of the results already counted.
+- `enrollment.key` is a random key made by `enable`. It seals what you accepted to this home directory, this user and this `enable`.
+- `deleting.json` has the codes of deletions the receiver has not confirmed.
+
+Counts are off when a file has other permissions or another owner, when the seal does not match, or when any directory between your home and the files is a symbolic link or belongs to someone else. So a choice copied from another home or put back from a backup does not count. `status` says which it is.
 
 ## Which code sets each field
 
-For reviewers. Every event passes `Counts.note` in [`packages/cli/src/analytics.ts`](../../packages/cli/src/analytics.ts), which does nothing without a current consent. `applyReached` there turns events into fields. The three sources are the command line ([`app.ts`](../../packages/cli/src/app.ts)), the MCP server ([`observe.ts`](../../packages/cli/src/mcp/observe.ts)) and the Cloudflare client ([`cli.mjs`](../../packages/providers/cloudflare/cli.mjs)).
+For reviewers. Every event passes `Counts.note` in [`packages/cli/src/analytics.ts`](../../packages/cli/src/analytics.ts), which does nothing without a current consent (`Files.read` is the only place one is read). `applyReached` there turns events into fields. The three sources are the command line ([`app.ts`](../../packages/cli/src/app.ts)), the MCP server ([`observe.ts`](../../packages/cli/src/mcp/observe.ts)) and the Cloudflare client ([`cli.mjs`](../../packages/providers/cloudflare/cli.mjs)).
 
 | Field | Command line (AWS, local) | MCP server | Cloudflare client |
 |---|---|---|---|
 | `create_attempted` | `up`, before the provider is opened | `up`, before it runs | `up` and `run`, before the profile is read |
 | `ready` | `up --wait`, `resume --wait`, `rerun --wait` | `wait` with target `ready` | `up --wait`, `run` |
-| `useful_command` | `exec`, or `wait` and `turn` on a command, when it exits 0 | `wait` or `turn` on a command that exited 0 | `exec`, `run`, or `wait` on a command that exits 0 |
+| `useful_command` | `exec`, or `wait` and `turn` on a command, when it exits 0 | `wait` or `turn` on a command that exited 0 | `exec`, `run`, or `wait` on a command, when it exits 0 |
 | `useful_turn` | `prompt --wait`, `wait`, `turn` when the turn is `done` | `wait` or `turn` on a turn that is `done` | `prompt`, or `wait` on a turn that is `done` |
 | `artifact` | `pull` (local route; AWS has no copy command) | no tool copies files | `pull`, `run --pull` |
 | `cleanup` | `down` when the stop is verified or the box is already gone, `down --orphans`, and the stop after a failed start | `down` with `verified: true` | `down`, the stop at the end of `run` and of `up --down-on-failure` |
 | `fail_stage` | `failStage` in [`analytics-stage.ts`](../../packages/cli/src/analytics-stage.ts), from the error's type and the step in progress; `init` and `build` count as `setup` | the same function, in `observeFailure` | the error's `stage` from [`provider.mjs`](../../packages/providers/cloudflare/provider.mjs), else the step in progress |
-| `mcp_ops` | not set | `observeResult`: `up`, `down`, a turn or command that ended well, `suspend`, `resume`, `persist`, `rerun`, `secrets_set`, `recipe_sync`. Each target counts once a day. Listing, status, logs and waiting do not count | not set |
+| `mcp_ops` | when it is the first to see the good end of a turn or command that was started through MCP | `observeResult`: `up`, `down`, `suspend`, `resume`, `persist`, `rerun`, `abort`, `secrets_set`, `recipe_sync` when they succeed and changed something, and the good end of a turn or command that was started through MCP. Each target counts once a day. Listing, status, logs, reading a turn and waiting do not count | not set |
 | `ttfu` | `applyReached`, from the first `create_attempted` to the first useful event | the same | the same |
-| `route`, `surface` | `routeOf` in `analytics-stage.ts`, `cli` | the same, `mcp` | `cloudflare`, `cli` |
+| `route` | `routeOf` in `analytics-stage.ts` | the same | `cloudflare` |
+| `surface` | `cli`; for a turn, command or boot, what started it and what read its end | `mcp`; the same | `cli` |
 | `start`, `id` | `enroll`, `reset`, `roll` in `analytics.ts` | the same | the same |
 | `install` | `installKind` in `analytics.ts`, from the age of the profile's files | the same | the same |
+
+A turn, command or boot counts only if it was started on this machine while counts were on, and once, whichever of the command line and the MCP server sees its end first. Looking at any other one counts nothing.
 
 A mistyped command, id or option is not a failed step. A turn that was aborted or still runs sets nothing. `useful_command`, `useful_turn` and `artifact` also set `ready`.
 
@@ -131,13 +148,13 @@ Not counted: a command that ends because its configuration file cannot be read, 
 
 ## Check it yourself
 
-[`scripts/analytics-silence-check.py`](../../scripts/analytics-silence-check.py) packs the command line, installs it in a disposable Linux box and records its traffic with a local receiver and with `strace`: default use, an upgrade from 2.26.0, setup without a terminal, refused enables, preview, use after `disable`, and then an enable on a pseudo-terminal whose request must equal `preview` byte for byte.
+[`scripts/analytics-silence-check.py`](../../scripts/analytics-silence-check.py) packs the command line, installs it in a disposable Linux box and records its traffic with a local receiver and with `strace`: default use, an upgrade from 2.26.0, setup without a terminal, refused enables, preview, use after `disable`, and then an enable on a pseudo-terminal whose request must equal `preview` byte for byte. It also copies a consent to another home and through a link, sees one MCP command end from both surfaces in both orders, and lets a deletion and a late `410` cross.
 
 ```bash
 npm ci && npm run build
 python3 scripts/analytics-silence-check.py --disposable   # needs strace
 ```
 
-`PYLOT_ANALYTICS_ENDPOINT` names a test receiver and takes loopback addresses only. It changes what `enable` shows ("local test receiver, not Fellowship"), so it can neither use nor give a consent for the published address.
+`PYLOT_ANALYTICS_ENDPOINT` names a test receiver and takes loopback addresses only: the published address is the built-in default and is refused there. It changes what `enable` shows ("local test receiver, not Fellowship"), so it can neither use nor give a consent for the published address.
 
 Decision and history: [ADR 0008](../decisions/0008-telemetry.md).

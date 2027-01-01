@@ -1,5 +1,5 @@
 import { CapabilityError, isAccessDenied, QuotaExceededError, RecipeError, type AnalyticsFailStage, type AnalyticsRoute } from "@pylot-devboxes/core";
-import type { Reached } from "./analytics.js";
+import { bootOf, type Reached } from "./analytics.js";
 import { BrokerError } from "./broker-client.js";
 import { ConfigError, type CliConfig } from "./config.js";
 import { NoHeadroom, ResumeFailed, RuntimeRefused, TooManyLive, UsageError, UserError, type ReadyResult } from "./ops/index.js";
@@ -53,6 +53,7 @@ export function failStage(err: unknown, during: AnalyticsFailStage | undefined):
 }
 
 /** What waiting for a devbox to be ready showed. */
-export function readyReached(r: ReadyResult): Pick<Reached, "did" | "failed"> {
-  return r.status === "ready" ? { did: "ready" } : { failed: r.status === "timeout" ? "ready_timeout" : "boot" };
+export function readyReached(devboxId: string, r: ReadyResult): Pick<Reached, "did" | "failed" | "key"> {
+  if (r.status === "timeout") return { failed: "ready_timeout" };
+  return { ...(r.status === "ready" ? { did: "ready" } : { failed: "boot" }), key: bootOf(devboxId) };
 }

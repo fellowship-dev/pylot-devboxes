@@ -318,7 +318,7 @@ export function createMcpServer(deps: McpDeps): McpServerHandle {
         }
         if (routed.profile && entry.def.name === "up" && typeof out.structured.devbox === "string") regions?.cache?.set({ [out.structured.devbox]: routed.profile.name });
       }
-      reached = observeResult(entry.def.name, args.target, out.structured);
+      reached = observeResult(entry.def.name, args.target, out);
     } catch (err) {
       if (started) reached = observeFailure(req.params.name, args.target, err);
       if (err instanceof RegionUnreadable) region = err.profile.region ?? err.profile.name;

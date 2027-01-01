@@ -155,6 +155,9 @@ let analytics, counts;
 // What the command is doing, for a failure that does not name its own stage. An error with a null stage is none.
 let stage;
 const reached = event => { if (event) counts?.note({ route: "cloudflare", surface: "cli", ...event }); };
+// A turn, command or boot that started here. Its end counts when a command sees it.
+const began = turnId => reached({ began: turnId });
+const booted = id => ({ did: "ready", key: analytics?.bootOf(id) });
 const ended = turn => reached(analytics?.turnReached({ id: turn.id, kind: turn.kind, status: turn.status, exitCode: turn.exec?.exitCode }));
 const failedAt = error => { const at = error.stage === undefined ? stage : error.stage; if (at) reached({ failed: at }); };
 
@@ -281,11 +284,15 @@ async function runTurn(config, provider, box, command, args) {
   };
   if (command === "submit-once") {
     await provider.waitUntilReady(box.id, { check });
-    return console.log(await provider.submit(box.id, args[0], args.slice(1).join(" ")));
+    const turnId = await provider.submit(box.id, args[0], args.slice(1).join(" "));
+    began(turnId);
+    return console.log(turnId);
   }
   const client = await runtimeClient(config, provider, box.id, seen => { check(seen); box = seen; });
   if (command === "submit-exec") {
-    return console.log((await client.exec({ argv: args.slice(2), timeoutSeconds: Number(args[0]) })).turnId);
+    const { turnId } = await client.exec({ argv: args.slice(2), timeoutSeconds: Number(args[0]) });
+    began(turnId);
+    return console.log(turnId);
   }
   if (command === "cancel") {
     const [, , reason] = args; // After "--reason".
@@ -316,9 +323,11 @@ async function runTurn(config, provider, box, command, args) {
   let turnId;
   if (prompt) {
     ({ turnId } = await client.prompt({ prompt: args.join(" ") }));
+    began(turnId);
     if (command === "submit") return console.log(turnId);
   } else if (command === "exec") {
     ({ turnId } = await client.exec(execRequest(args.slice(1), box)));
+    began(turnId);
   } else {
     [turnId] = args;
   }
@@ -502,10 +511,10 @@ async function runProject(config, provider, { recipe, label, seconds, keep, pull
     // before the start has arrived would find no box.
     const { bootSeconds } = await provider.createInFreeSlot({ devboxId: id, recipe, label },
       { say: line => console.error(line), signal: stop.signal });
-    reached({ did: "created" });
+    reached({ did: "created", began: analytics?.bootOf(id) });
     stage = "boot";
     let box = await unlessStopped(provider.waitUntilReady(id, { started: true, stopHint: false, seconds: bootSeconds }));
-    reached({ did: "ready" });
+    reached(booted(id));
     stage = "command";
     // Beside the checkout, so that git in the project does not find the checkout's repository.
     const send = dest => unlessStopped(runPush(config, provider, box, { ...args, dest }, { packed, say: console.error }));
@@ -522,6 +531,7 @@ async function runProject(config, provider, { recipe, label, seconds, keep, pull
     if (allowed < seconds) console.error("The lease leaves " + allowed + " seconds for the command, not " + seconds);
     const { turnId } = await unlessStopped(client.exec({ argv: ["sh", "-c", 'cd "$1" && shift && exec "$@"', "run", dest, ...argv],
       timeoutSeconds: allowed }));
+    began(turnId);
     const turn = await unlessStopped(follow(client, box, turnId, stop.signal));
     const { exec } = turn;
     ended(turn);
@@ -703,12 +713,12 @@ async function main([group, command, ...args]) {
       const { box, bootSeconds } = noWaitForSlot
         ? { box: await provider.create(request) }
         : await startInFreeSlot(provider, request, !downOnFailure);
-      reached({ did: "created" });
+      reached({ did: "created", began: analytics?.bootOf(id) });
       stage = "boot";
       if (box.label !== label) console.error("The Worker did not record the label. It needs a Worker at 2.12.0 or newer.");
       if (wait) {
         await provider.waitUntilReady(id, { started: true, stopHint: !downOnFailure, seconds: bootSeconds });
-        reached({ did: "ready" });
+        reached(booted(id));
       }
     } catch (error) {
       if (error.full) error.message += " Remove --no-wait-for-slot to wait for a free slot.";

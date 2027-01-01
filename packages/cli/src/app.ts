@@ -62,7 +62,7 @@ import { BUILD_FLAGS, coneArchive, parseSourceDirs, splitBuildFlags, type Source
 import { describeTier, diskCell, diskWarning, PRICE_LABEL, recipeTier, tierCell, tierJson, gib, usd, type Tier } from "./pricing.js";
 import { applyLogRetention, buildRetentionTarget } from "./retention.js";
 import { captureFlags, describeCapture, renderCapture } from "./capture.js";
-import { turnReached, type Counts, type EnrollIo, type Reached } from "./analytics.js";
+import { bootOf, turnReached, type Counts, type EnrollIo, type Reached } from "./analytics.js";
 import { registerAnalytics } from "./analytics-command.js";
 import { failStage, readyReached, routeOf, setupFailure } from "./analytics-stage.js";
 import { exportAll, exportPage, ExportRequestError, EXPORT_MAX_LIMIT, isHealthy, type ExportPage, type ExportSource } from "./export.js";
@@ -483,7 +483,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
   };
 
   function readyCode(id: string, r: ReadyResult): number {
-    reached(readyReached(r));
+    reached(readyReached(id, r));
     if (r.status === "ready") return EXIT.DONE;
     if (r.status === "not-live") {
       // A provider/VM boot failure: the provider's own reason, never a promised shell (#17).
@@ -564,7 +564,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         out.error(`region auto: ${profile.name} ${why}; trying the next region\n`);
       }
     }
-    reached({ did: "created" });
+    reached({ did: "created", began: bootOf(r.devboxId) });
     if (multi) deps.regionCache?.set({ [r.devboxId]: profile.name });
     await retainLogs(await providerFor(profile), r.buildId);
     if (!r.ready) return EXIT.DONE;
@@ -1129,6 +1129,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           ...(opts.model ? { model: opts.model } : {}),
           ...(opts.cwd ? { cwd: opts.cwd } : {}),
         });
+        reached({ began: res.turnId });
         out.write(res.turnId + "\n");
         return opts.wait || opts.out !== undefined ? waitTurn(id, awakeInfo, res.turnId, undefined, opts) : EXIT.DONE;
       }),
@@ -1177,6 +1178,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         const { id, info } = await resolveDevbox(prefix);
         during = "command";
         const { execId } = await ops.startExec(id, { argv, ...(opts.cwd ? { cwd: opts.cwd } : {}), timeoutSeconds: opts.timeout }, { ...(info ? { info } : {}), onEvent: render });
+        reached({ began: execId });
         const live: EventSink = (e) => {
           if (e.type !== "turn.event") return render(e);
           const ev = e.event;
@@ -1229,6 +1231,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
       action(async (prefix: string, stage: RerunStage, opts: { wait?: boolean }) => {
         const { id, info } = await resolveDevbox(prefix);
         await ops.rerun(id, stage, info ? { info } : {});
+        reached({ began: bootOf(id) });
         out.error(`rerun of ${stage} started on devbox ${shortId(id)}${opts.wait ? "" : `; follow it: pylot devbox status ${shortId(id)}`}\n`);
         if (!opts.wait) return EXIT.DONE;
         return readyCode(id, await ops.waitReady(id, render, { wake: false }));
@@ -1705,6 +1708,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         }
         if (strategy === "native") {
           await provider.resume!(id);
+          reached({ began: bootOf(id) });
           out.write(id + "\n");
           out.error(`resumed ${shortId(id)}\n`);
           return opts.wait ? waitReady(id) : EXIT.DONE;

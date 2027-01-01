@@ -1,7 +1,7 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import { Counts } from "../../cli/dist/analytics.js";
 // The real command, with pylot-cli's own recorder and a receiver on this
 // machine. Only the Worker and the runtime client are scripted.
 const id = "12345678-1234-4321-8123-123456789abc";
-const home = mkdtempSync(join(tmpdir(), "pylot-cf-counts-"));
+const home = realpathSync(mkdtempSync(join(tmpdir(), "pylot-cf-counts-")));
 const file = name => join(home, name);
 mkdirSync(file("dist"));
 writeFileSync(file("profile.json"), JSON.stringify({ origin: "https://fixture.invalid", bindingsFile: file("operator.json"), pylotCliDir: home }));
@@ -137,6 +137,15 @@ test("nothing is lost when several processes record at the same moment", async (
     ["--input-type=module", "-e", source, new URL("../../cli/dist/analytics.js", import.meta.url).href, home, name], { env: baseEnv, stdio: "inherit" })
     .once("error", fail).once("exit", done))));
   assert.equal(JSON.parse(readFileSync(state, "utf8")).ops, 30);
+});
+
+test("a command that is started and waited for later counts once, and one that was not started here never", async () => {
+  await enable();
+  assert.deepEqual((await run(["wait", id, "one"])).sent, []);
+  assert.deepEqual((await run(["submit-exec", id, "60", "--", "true"])).sent, []);
+  const first = await run(["wait", id, "one"]);
+  assert.equal(first.sent[0]?.useful_command, true, first.stderr);
+  assert.deepEqual((await run(["wait", id, "one"])).sent, []);
 });
 
 test("looking and mistyping send nothing", async () => {

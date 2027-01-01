@@ -4110,11 +4110,12 @@ describe("what each command reports to the opt-in counts", () => {
     const code = await t.run(...args);
     return { code, notes: notes.map(({ surface, route, ...e }) => { expect([surface, route]).toEqual(["cli", "local"]); return e; }) };
   }
+  const boot = expect.stringMatching(/^boot:./);
   const withBuild = () => { const t = setup(); t.provider.builds = [succeeded("b1", ago(3600))]; return t; };
 
   it("up: attempted, created, ready", async () => {
     const t = withBuild();
-    expect(await events(t, "devbox", "up", "web", "--wait")).toEqual({ code: 0, notes: [{ did: "create_attempted" }, { did: "created" }, { did: "ready" }] });
+    expect(await events(t, "devbox", "up", "web", "--wait")).toEqual({ code: 0, notes: [{ did: "create_attempted" }, { did: "created", began: boot }, { did: "ready", key: boot }] });
   });
 
   it("up: the stage that failed, and never the error", async () => {
@@ -4124,7 +4125,7 @@ describe("what each command reports to the opt-in counts", () => {
       ["auth", (t) => { t.provider.createErrors = [new DevboxProviderError("AccessDeniedException: not authorized", "permanent", { cause: Object.assign(new Error("x"), { name: "AccessDeniedException" }) } as never)]; }, [{ did: "create_attempted" }, { failed: "auth" }]],
       ["quota", (t) => { t.provider.createErrors = [new QuotaExceededError("no memory left: private detail")]; }, [{ did: "create_attempted" }, { failed: "quota" }]],
       ["create", (t) => { t.provider.createErrors = [new DevboxProviderError("private detail", "permanent")]; }, [{ did: "create_attempted" }, { failed: "create" }]],
-      ["boot", (t) => { t.runtime.statuses = [{ phase: "failed", error: "private detail" }]; }, [{ did: "create_attempted" }, { did: "created" }, { failed: "boot" }, { did: "cleanup" }]], // up stops a box that did not boot.
+      ["boot", (t) => { t.runtime.statuses = [{ phase: "failed", error: "private detail" }]; }, [{ did: "create_attempted" }, { did: "created", began: boot }, { failed: "boot", key: boot }, { did: "cleanup" }]], // up stops a box that did not boot.
     ];
     for (const [name, arrange, notes] of cases) {
       const t = withBuild();
@@ -4141,8 +4142,9 @@ describe("what each command reports to the opt-in counts", () => {
     t.provider.boxes = [box(ID_A)];
     t.runtime.turnList = [turn("x-new", { kind: "exec", exec: { exitCode: 0 } as never }), turn("t-new"), turn("t-bad", { status: "failed", error: "private detail" })];
     t.runtime.streams = { "t-new": [{ type: "done", exitCode: 0 }], "x-new": [{ type: "done", exitCode: 0 }] };
-    expect((await events(t, "devbox", "prompt", ID_A, "private words", "--wait")).notes).toEqual([{ did: "useful_turn", key: "t-new" }]);
+    expect((await events(t, "devbox", "prompt", ID_A, "private words", "--wait")).notes).toEqual([{ began: "t-new" }, { did: "useful_turn", key: "t-new" }]);
     expect((await events(t, "devbox", "wait", ID_A, "t-bad")).notes).toEqual([{ failed: "turn", key: "t-bad" }]);
+    expect((await events(t, "devbox", "prompt", ID_A, "private words")).notes).toEqual([{ began: "t-new" }]);
   });
 
   it("down: confirmed or not, and a mistyped id is nothing", async () => {

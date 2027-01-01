@@ -1,6 +1,6 @@
-import { createHash, randomBytes, randomInt } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomInt } from "node:crypto";
 import { Resolver } from "node:dns";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, type BigIntStats } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { LookupFunction } from "node:net";
@@ -19,6 +19,7 @@ import {
   analyticsId,
   consentFor,
   evaluateAnalyticsConsent,
+  type AnalyticsConsent,
   type AnalyticsConsentState,
   type AnalyticsDay,
   type AnalyticsDisclosure,
@@ -26,6 +27,7 @@ import {
   type AnalyticsInstall,
   type AnalyticsRoute,
   type AnalyticsStart,
+  type AnalyticsSurface,
 } from "@pylot-devboxes/core";
 import { UsageError, UserError } from "./ops/context.js";
 import { defaultStateDir } from "./state-dir.js";
@@ -33,15 +35,15 @@ import { defaultStateDir } from "./state-dir.js";
 /**
  * Opt-in counts, CLI side (openwiki/reference/usage-counts.md). Everything is
  * in ~/.local/state/pylot-devboxes/analytics of the operating system account,
- * which no environment variable moves. `enroll` alone creates it, and needs a
- * person at a terminal. Every other path returns without touching the disk when
- * it is absent. The Cloudflare client loads this module too, so it imports little.
+ * which no environment variable moves and no symbolic link may redirect. `enroll`
+ * alone creates it, and needs a person at a terminal. Every other path returns
+ * without touching the disk when it is absent. The Cloudflare client loads this module too, so it imports little.
  */
 
 type Env = Record<string, string | undefined>;
 
 const DAY_MS = 86_400_000;
-/** The longest a summary may hold up the end of a command, name lookup included. */
+/** The longest a summary may hold up the end of a command, the wait for the lock and the name lookup included. */
 export const SEND_TIMEOUT_MS = 1_500;
 const DELETE_TIMEOUT_MS = 10_000;
 /** A lock older than this was left by a process that died: holders keep it for milliseconds. */
@@ -50,6 +52,7 @@ const LOCK_WAIT_MS = 250;
 /** For a command a person waits for: longer than a dead process can hold the lock. */
 const PATIENT_MS = STALE_LOCK_MS + 1_000;
 const MAX_SEEN = 256;
+const MAX_STARTED = 256;
 
 const utcDay = (now: Date) => now.toISOString().slice(0, 10);
 const addDays = (day: string, n: number) => utcDay(new Date(Date.parse(day) + n * DAY_MS));
@@ -59,11 +62,12 @@ const addDays = (day: string, n: number) => utcDay(new Date(Date.parse(day) + n 
 /**
  * The published disclosure, or the one of a test receiver on this machine named
  * by PYLOT_ANALYTICS_ENDPOINT. Another endpoint is another recipient, so it never
- * matches a consent given for the published one, nor the other way round.
+ * matches a consent given for the published one, nor the other way round. An
+ * override that is refused (endpointProblem) is never shown as anyone's address.
  */
 export function disclosureFor(env: Env): AnalyticsDisclosure {
   const endpoint = env.PYLOT_ANALYTICS_ENDPOINT;
-  if (!endpoint) return ANALYTICS_DISCLOSURE;
+  if (!endpoint || endpointProblem(endpoint)) return ANALYTICS_DISCLOSURE;
   return {
     ...ANALYTICS_DISCLOSURE,
     recipient: "local test receiver, not Fellowship",
@@ -74,9 +78,12 @@ export function disclosureFor(env: Env): AnalyticsDisclosure {
   };
 }
 
-/** Anything but the published receiver has to be on this machine: an address ending in /v1/day, with no credentials or query. */
+/**
+ * Why PYLOT_ANALYTICS_ENDPOINT cannot be used. It takes an address on this
+ * machine that ends in /v1/day, without credentials or query, and no other: the
+ * published receiver is the built-in default and cannot be named here.
+ */
 export function endpointProblem(endpoint: string): string | undefined {
-  if (endpoint === ANALYTICS_DISCLOSURE.endpoint) return undefined;
   let u: URL;
   try {
     u = new URL(endpoint);
@@ -105,18 +112,25 @@ export function enrollmentRefusal(env: Env, io: { stdinIsTTY: boolean; stdoutIsT
 
 // ---- local state ---------------------------------------------------------------
 
-/** An earlier identifier's secret, kept until its last row has expired, so that `delete` still covers it. */
-interface Retired {
+/** A deletion code and the receiver that has its rows. */
+interface Code {
   secret: string;
-  /** The receiver that has the rows. */
   endpoint: string;
+}
+
+/** An earlier identifier's code, kept until its last row has expired, so that `delete` still covers it. */
+interface Retired extends Code {
   /** The last UTC day to keep it. */
   until: string;
 }
 
+type Surface = Exclude<AnalyticsSurface, "both">;
+
 interface State {
   v: 1;
-  consent: NonNullable<Parameters<typeof evaluateAnalyticsConsent>[0]>;
+  consent: AnalyticsConsent;
+  /** Ties `consent` to this home, this user and this enable (Files.sealOf). */
+  seal: string;
   secret: string;
   start: AnalyticsStart;
   /** UTC day the secret was created. */
@@ -130,7 +144,9 @@ interface State {
   open: AnalyticsFailStage[];
   /** Today's successful MCP operations. */
   ops: number;
-  /** Digests of turns, commands and operations already counted. */
+  /** Digests of turns, commands and boots started here whose end was not seen yet, and what started each. */
+  started: [string, Surface][];
+  /** Digests of what was counted today: ends, and MCP operations. */
   seen: string[];
   /** The last day a summary was sent under this secret. */
   sentDay?: string;
@@ -143,8 +159,10 @@ const SECRET = /^[0-9a-f]{64}$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const newSecret = () => randomBytes(32).toString("hex");
 
-const isRetired = (x: unknown): x is Retired[] =>
-  Array.isArray(x) && x.every((p) => SECRET.test(p?.secret) && DAY.test(p.until) && typeof p.endpoint === "string");
+const isCode = (c: Code | undefined): c is Code => SECRET.test(c?.secret ?? "") && typeof c?.endpoint === "string";
+const isRetired = (x: unknown): x is Retired[] => Array.isArray(x) && x.every((p) => isCode(p) && DAY.test((p as Retired).until));
+/** Each code once per receiver. */
+const distinct = (codes: Code[]): Code[] => [...new Map(codes.map(({ secret, endpoint }) => [`${secret} ${endpoint}`, { secret, endpoint }])).values()];
 
 function isState(x: unknown): x is State {
   const s = x as State;
@@ -152,13 +170,14 @@ function isState(x: unknown): x is State {
   return (
     s?.v === 1 &&
     typeof c?.schemaVersion === "number" && !Number.isNaN(Date.parse(c.consentedAt)) &&
-    [c.recipient, c.endpoint, c.binding].every((t) => typeof t === "string") &&
+    [c.recipient, c.endpoint, c.binding, s.seal].every((t) => typeof t === "string") &&
     SECRET.test(s.secret) &&
     (ANALYTICS_STARTS as readonly string[]).includes(s.start) &&
     DAY.test(s.created) &&
     (s.install === undefined || (ANALYTICS_INSTALLS as readonly string[]).includes(s.install)) &&
     Array.isArray(s.open) && s.open.every((f) => (ANALYTICS_FAIL_STAGES as readonly string[]).includes(f)) &&
     Number.isSafeInteger(s.ops) &&
+    Array.isArray(s.started) && s.started.every((p) => Array.isArray(p) && typeof p[0] === "string" && ["cli", "mcp"].includes(p[1])) &&
     Array.isArray(s.seen) && s.seen.every((k) => typeof k === "string") &&
     (s.sentDay === undefined || DAY.test(s.sentDay)) &&
     (s.firstCreateAt === undefined || !Number.isNaN(Date.parse(s.firstCreateAt))) &&
@@ -171,13 +190,36 @@ function pause(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-/** The analytics directory. Nothing here creates it except `create`. */
+/** Where the state is, below an account's home directory. */
+const PLACE = [".local", "state", "pylot-devboxes", "analytics"];
+const uid = () => process.getuid?.() ?? -1;
+const mine = (info: { uid: number | bigint }) => !process.getuid || Number(info.uid) === uid();
+
+/**
+ * The analytics directory. Only `enroll` creates it. Every use first walks from
+ * the home directory down and stops at a link or at anything of another user.
+ */
 class Files {
-  constructor(readonly dir: string) {}
+  private readonly home: string;
+  readonly dir: string;
+  private gaveUpAt = -Infinity;
+
+  constructor(home: string) {
+    try {
+      this.home = realpathSync(home);
+    } catch {
+      this.home = home; // Not there: then nothing below it is either.
+    }
+    this.dir = analyticsDir(this.home);
+  }
   private get file() {
     return join(this.dir, "state.json");
   }
-  /** Secrets whose deletion the receiver has not confirmed. Beside it there is no state: counting is off. */
+  /** This enable's key. It is never written into the state file, so a copy of that file alone is worth nothing. */
+  private get key() {
+    return join(this.dir, "enrollment.key");
+  }
+  /** Codes whose deletion the receiver has not confirmed. Only a 204, or a `disable` that prints them, removes one. */
   private get deleting() {
     return join(this.dir, "deleting.json");
   }
@@ -185,56 +227,107 @@ class Files {
     return join(this.dir, "lock");
   }
 
-  present(): boolean {
-    return existsSync(this.file);
+  /** Whether the directory is there, or what is in the way to it. `make` creates what is missing. */
+  private walk(make = false): { there: boolean; problem?: string } {
+    let at = this.home;
+    for (const name of PLACE) {
+      at = join(at, name);
+      try {
+        if (make && !lstatSync(at, { throwIfNoEntry: false })) mkdirSync(at, { mode: 0o700 });
+        const info = lstatSync(at);
+        const problem = info.isSymbolicLink() ? "is a symbolic link" : !info.isDirectory() ? "is not a directory" : mine(info) ? undefined : "belongs to another user";
+        if (problem) return { there: false, problem: `${at} ${problem}` };
+      } catch (err) {
+        return (err as NodeJS.ErrnoException).code === "ENOENT" ? { there: false } : { there: false, problem: `${at} cannot be used` };
+      }
+    }
+    return { there: true };
+  }
+  /** Why nothing can be kept here. */
+  get problem(): string | undefined {
+    return this.walk().problem;
   }
 
-  /** A file's content, only if it is a regular, private file of this user. */
-  private own(file: string): unknown {
+  present(): boolean {
+    return this.walk().there && existsSync(this.file);
+  }
+
+  /** A regular file of this user, opened without following a link. Consent and key also have to be private; a deletion code is worth keeping anyway. */
+  private open(file: string, privately: boolean): { text: string; info: BigIntStats } | undefined {
+    let fd: number | undefined;
     try {
-      const info = lstatSync(file);
-      if (!info.isFile() || (process.platform !== "win32" && (info.mode & 0o777) !== 0o600) || (process.getuid && info.uid !== process.getuid())) return undefined;
-      return JSON.parse(readFileSync(file, "utf8"));
+      if (!lstatSync(file).isFile()) return undefined; // Opening a pipe would wait.
+      fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      const info = fstatSync(fd, { bigint: true });
+      if (!info.isFile() || !mine(info) || (privately && process.platform !== "win32" && (Number(info.mode) & 0o777) !== 0o600)) return undefined;
+      return { text: readFileSync(fd, "utf8"), info };
+    } catch {
+      return undefined;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  }
+  private json(file: string, privately: boolean): unknown {
+    try {
+      return JSON.parse(this.open(file, privately)!.text);
     } catch {
       return undefined;
     }
   }
 
+  /**
+   * The seal of a consent given here: a MAC under this enable's key over the
+   * consent, the home directory, the user, and the key file itself (its inode
+   * and creation time). A copy in another home, of another user, or of a whole
+   * directory that was since removed has another seal and reads as off.
+   */
+  private sealOf(c: AnalyticsConsent): string | undefined {
+    const key = this.open(this.key, true);
+    if (!key || !SECRET.test(key.text)) return undefined;
+    return createHmac("sha256", key.text)
+      .update(JSON.stringify([this.home, uid(), String(key.info.ino), String(key.info.birthtimeNs), c.schemaVersion, c.consentedAt, c.recipient, c.endpoint, c.binding]))
+      .digest("hex");
+  }
+
+  /** The state, only if its consent was given here. The one place a consent is read. */
   read(): State | undefined {
-    const s = this.own(this.file);
-    if (!isState(s)) return undefined;
+    if (!this.walk().there) return undefined;
+    const s = this.json(this.file, true);
+    if (!isState(s) || s.seal !== this.sealOf(s.consent)) return undefined;
     // A day in another format is dropped; the secret still has to be there for `delete`.
     return s.today === undefined || AnalyticsDaySchema.safeParse(s.today).success ? s : { ...s, today: undefined };
   }
 
-  undeleted(): Retired[] {
-    const list = this.own(this.deleting);
-    return isRetired(list) ? list : [];
+  private codesIn(dir: string): { current?: Code & { sentDay?: string; whole: boolean }; previous: Retired[]; undeleted: Code[] } {
+    const s = this.json(join(dir, basename(this.file)), false) as State | undefined;
+    const current = { secret: s?.secret, endpoint: s?.consent?.endpoint } as Code;
+    const undeleted = this.json(join(dir, basename(this.deleting)), false);
+    return {
+      ...(isCode(current) ? { current: { ...current, whole: isState(s), ...(DAY.test(s?.sentDay ?? "") ? { sentDay: s!.sentDay } : {}) } } : {}),
+      previous: isRetired(s?.previous) ? s.previous : [],
+      undeleted: Array.isArray(undeleted) ? undeleted.filter(isCode) : [],
+    };
+  }
+  /** Every deletion code kept here, also those of a state that reads as off. */
+  codes(): ReturnType<Files["codesIn"]> {
+    return this.walk().there ? this.codesIn(this.dir) : { previous: [], undeleted: [] };
   }
 
   /** Atomic, and only in a directory that is still there. */
-  private write(file: string, content: unknown): void {
-    const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(content) + "\n", { mode: 0o600 });
+  private write(file: string, content: string): void {
+    const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+    writeFileSync(tmp, content, { mode: 0o600, flag: "wx" });
     renameSync(tmp, file);
   }
-
-  /** Keeps only the secrets still to be deleted; with none left, nothing. */
-  keepForDeletion(list: Retired[]): void {
-    if (!list.length) return void this.remove();
-    if (!existsSync(this.dir)) return; // Turned off meanwhile, which printed the codes.
-    this.write(this.deleting, list);
-    rmSync(this.file, { force: true });
+  private writeJson(file: string, content: unknown): void {
+    this.write(file, JSON.stringify(content) + "\n");
   }
 
-  /**
-   * Runs f on the state while no other process can, and stores what it
-   * returns. Undefined when there is no state, or when the lock stays taken.
-   */
-  update<T>(f: (s: State) => { state?: State; result: T }, waitMs = LOCK_WAIT_MS): T | undefined {
-    if (!this.present()) return undefined;
+  /** Runs f while no other process changes anything here. Undefined when the directory is not there, or when the lock stays taken. */
+  private locked<T>(f: (mine: () => boolean) => T, waitMs: number): T | undefined {
+    if (!this.walk().there) return undefined;
     const token = randomBytes(8).toString("hex");
-    const mine = () => {
+    const held = () => {
       try {
         return readFileSync(this.lock, "utf8") === token;
       } catch {
@@ -249,48 +342,132 @@ class Files {
         if ((err as NodeJS.ErrnoException).code !== "EEXIST") return undefined; // Turned off meanwhile.
       }
       try {
-        if (Date.now() - statSync(this.lock).mtimeMs > STALE_LOCK_MS) {
+        if (Date.now() - lstatSync(this.lock).mtimeMs > STALE_LOCK_MS) {
           rmSync(this.lock, { force: true });
           continue;
         }
       } catch {
         continue; // Just released.
       }
-      if (Date.now() > until) return undefined;
+      if (Date.now() > until) {
+        this.gaveUpAt = Date.now();
+        return undefined;
+      }
       pause(5);
     }
     try {
+      return f(held);
+    } finally {
+      if (held()) rmSync(this.lock, { force: true });
+    }
+  }
+
+  /**
+   * Runs f on the state while no other process can, and stores what it
+   * returns. Undefined when no consent was given here, or when the lock stays
+   * taken. One command waits for a taken lock once, not at every step.
+   */
+  update<T>(f: (s: State) => { state?: State; result: T }, waitMs = Date.now() - this.gaveUpAt < STALE_LOCK_MS ? 0 : LOCK_WAIT_MS): T | undefined {
+    if (!this.present()) return undefined;
+    return this.locked((held) => {
       const s = this.read();
       if (!s) return undefined;
       const { state, result } = f(s);
       // The directory may have been removed and made again by a new enable: that one is not ours to write.
-      if (state && mine()) this.write(this.file, state);
+      if (state && held()) this.writeJson(this.file, state);
       return result;
-    } finally {
-      if (mine()) rmSync(this.lock, { force: true });
-    }
+    }, waitMs);
   }
 
-  create(s: State): void {
-    this.remove();
-    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-    this.write(this.file, s);
+  /** Records a consent given here just now, under a new key. Codes that wait for their deletion stay. */
+  enroll(s: Omit<State, "seal">): void {
+    const { there, problem } = this.walk(true);
+    if (!there) throw new UserError(`usage counts stay off: ${problem ?? `${this.dir} cannot be created`}`);
+    chmodSync(this.dir, 0o700);
+    const done = this.locked(() => {
+      rmSync(this.file, { force: true });
+      this.write(this.key, newSecret());
+      this.writeJson(this.file, { ...s, seal: this.sealOf(s.consent) });
+      return true;
+    }, PATIENT_MS);
+    if (!done) throw new UserError("another Pylot process is using the usage counts file, so they stay off; try again");
   }
 
-  /** Gone in one step for every other process, which can then no longer write to it. Returns whether anything was there. */
-  remove(): boolean {
-    const gone = `${this.dir}.removed-${randomBytes(6).toString("hex")}`;
-    try {
-      renameSync(this.dir, gone);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
-      throw err;
+  /** Off, with only these codes left; with none, nothing. */
+  private keepOnly(codes: Code[]): void {
+    if (!codes.length) return void this.remove();
+    this.writeJson(this.deleting, distinct(codes));
+    for (const file of [this.file, this.key]) rmSync(file, { force: true });
+  }
+
+  /**
+   * Turns counting off before a deletion and keeps every code for it, `extra`
+   * too. Where nothing is kept, nothing is written: then only `extra` is returned.
+   */
+  revoke(extra: Code[]): Code[] {
+    const any = () => existsSync(this.file) || existsSync(this.deleting);
+    if (!this.walk().there || !any()) return distinct(extra);
+    const all = this.locked(() => {
+      const { current, previous, undeleted } = this.codes();
+      const codes = distinct([...(current ? [current] : []), ...previous, ...undeleted, ...(any() ? extra : [])]);
+      this.keepOnly(codes);
+      return distinct([...codes, ...extra]);
+    }, PATIENT_MS);
+    if (all) return all;
+    if (!this.walk().there) return distinct(extra); // Turned off meanwhile, which printed the codes.
+    throw new UserError("another Pylot process is using the usage counts file; try again");
+  }
+
+  /** The receiver says `id` was deleted: off, if that still is the identifier in use. The codes of others stay. */
+  revokeDeleted(id: string, waitMs: number): void {
+    this.locked(() => {
+      const s = this.read();
+      if (s && analyticsId(s.secret) === id) this.keepOnly([...s.previous, ...this.codes().undeleted]);
+    }, waitMs);
+  }
+
+  /** The receiver confirmed this one deletion. */
+  confirmed(code: Code): void {
+    this.locked(() => {
+      const left = this.codes().undeleted.filter((c) => c.secret !== code.secret || c.endpoint !== code.endpoint);
+      if (left.length) this.writeJson(this.deleting, left);
+      else if (existsSync(this.file)) rmSync(this.deleting, { force: true }); // Turned on again meanwhile.
+      else this.remove();
+    }, PATIENT_MS);
+  }
+
+  /**
+   * Gone in one step for every other process, which can then no longer write to
+   * it. Returns the codes that were there; undefined if nothing was. `leftovers`
+   * also clears what an interrupted removal left; only a caller that shows the
+   * codes may ask for that.
+   */
+  remove(leftovers = false): string[] | undefined {
+    const at = this.walk();
+    if (at.problem) return undefined;
+    const parent = dirname(this.dir);
+    const gone: string[] = [];
+    if (at.there) {
+      const name = `${basename(this.dir)}.removed-${randomBytes(6).toString("hex")}`;
+      try {
+        renameSync(this.dir, join(parent, name));
+        gone.push(name);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
     }
-    // Its own, and any that an interrupted removal left.
-    for (const name of readdirSync(dirname(this.dir))) {
-      if (name.startsWith(`${basename(this.dir)}.removed-`)) rmSync(join(dirname(this.dir), name), { recursive: true, force: true });
+    if (leftovers && existsSync(parent)) {
+      for (const d of readdirSync(parent, { withFileTypes: true })) {
+        if (d.isDirectory() && d.name.startsWith(`${basename(this.dir)}.removed-`) && !gone.includes(d.name)) gone.push(d.name);
+      }
     }
-    return true;
+    if (!gone.length) return undefined;
+    const codes = gone.flatMap((name) => {
+      const { current, previous, undeleted } = this.codesIn(join(parent, name));
+      rmSync(join(parent, name), { recursive: true, force: true });
+      return [...(current ? [current] : []), ...previous, ...undeleted];
+    });
+    return distinct(codes).map((c) => c.secret);
   }
 }
 
@@ -327,18 +504,27 @@ function installKind(births: number[], enrolledAt: number): AnalyticsInstall | u
 
 // ---- what a command reached ------------------------------------------------------
 
-/** Something a command or MCP operation observed: a success, or the stage of a failure. */
+/** Something a command or MCP operation observed: a start, a success, or the stage of a failure. */
 export interface Reached {
   route?: AnalyticsRoute;
-  surface: "cli" | "mcp";
+  surface: Surface;
   /** `setup` and `created` only clear earlier failures; the others are also reported. */
   did?: "setup" | "create_attempted" | "created" | "ready" | "useful_command" | "useful_turn" | "artifact" | "cleanup";
   failed?: AnalyticsFailStage;
-  /** The turn or command observed. Each is counted once, whoever reads it again. */
+  /** A turn, command or boot that was just started. Nothing is counted yet. */
+  began?: string;
+  /**
+   * The turn, command or boot whose end this is. It counts only if it began
+   * here, once, whoever sees the end first: a good end is an MCP operation if it
+   * began through MCP. Looking at anything else counts nothing.
+   */
   key?: string;
-  /** A successful MCP operation. Each name is counted once a day. */
+  /** A successful MCP operation that is over when its call returns. Each name is counted once a day. */
   op?: string;
 }
+
+/** The name of a devbox's boot, as `began` and `key`. */
+export const bootOf = (devboxId: string): string => `boot:${devboxId}`;
 
 /**
  * What the end of a turn or command showed. One that was aborted or still runs
@@ -399,19 +585,22 @@ function blankDay(s: Pick<State, "secret" | "start" | "install">, day: string): 
   };
 }
 
+/** When the last row sent on `sentDay` has expired. */
+const rowsUntil = (sentDay: string) => addDays(sentDay, ANALYTICS_ROW_DAYS + 1);
+
 /** Every secret with rows that may still exist: the current one, if it was ever sent under, and the earlier ones. */
 function retire(s: State, day: string): Retired[] {
-  const mine = s.sentDay ? [{ secret: s.secret, endpoint: s.consent.endpoint, until: addDays(s.sentDay, ANALYTICS_ROW_DAYS + 1) }] : [];
-  return [...mine, ...s.previous].filter((p) => p.until >= day);
+  const current = s.sentDay ? [{ secret: s.secret, endpoint: s.consent.endpoint, until: rowsUntil(s.sentDay) }] : [];
+  return [...current, ...s.previous].filter((p) => p.until >= day);
 }
 
 function replaceSecret(s: State, start: AnalyticsStart, day: string): State {
   const { today: _today, sentDay: _sent, usefulDay: _useful, ...rest } = s;
-  return { ...rest, secret: newSecret(), start, created: day, open: [], ops: 0, previous: retire(s, day) };
+  return { ...rest, secret: newSecret(), start, created: day, open: [], ops: 0, seen: [], previous: retire(s, day) };
 }
 
-/** The last UTC day of the current identifier, as far as is known today. */
-const lastDay = (s: State) => (s.usefulDay ? addDays(s.usefulDay, ANALYTICS_USEFUL_ID_DAYS) : addDays(s.created, ANALYTICS_UNUSED_ID_DAYS - 1));
+/** The last UTC day of the current identifier, as far as is known today. Its first useful day, or the day it was made, is the first of the days it has. */
+const lastDay = (s: State) => (s.usefulDay ? addDays(s.usefulDay, ANALYTICS_USEFUL_ID_DAYS - 1) : addDays(s.created, ANALYTICS_UNUSED_ID_DAYS - 1));
 
 /** The state as of now: an identifier past its last day is replaced, and another day starts empty. */
 function roll(s: State, now: Date): State {
@@ -421,20 +610,45 @@ function roll(s: State, now: Date): State {
   return next.today && next.today.day !== day ? { ...next, today: undefined, open: [], ops: 0 } : next;
 }
 
-/** One observation added to the day. */
-function applyReached(s: State, e: Reached, now: Date): State {
-  const seen = (k: string) => s.seen.includes(digest(k));
-  if (e.key && seen(e.key)) return s;
-  const opKey = `op:${utcDay(now)}:${e.op}`;
-  const op = e.op !== undefined && !seen(opKey);
+const widen = (a: AnalyticsSurface, b: AnalyticsSurface): AnalyticsSurface => (a === b ? a : "both");
+
+/** `day` with the surface and route of an observation added. */
+function usedBy(day: AnalyticsDay, surface: AnalyticsSurface, route: AnalyticsRoute = "unknown"): AnalyticsDay {
+  const routes = route === "unknown" || route === day.route ? day.route : day.route === "unknown" ? route : "mixed";
+  return { ...day, surface: widen(day.surface, surface), route: routes };
+}
+
+/** One observation added to the state. What it holds afterwards does not depend on who saw an end first. */
+function applyReached(before: State, e: Reached, now: Date): State {
+  let s = before;
+  const mark = (name: string) => digest(`${utcDay(now)}:${name}`);
+  if (e.began !== undefined) {
+    const began = digest(e.began);
+    s = { ...s, started: [...s.started.filter(([k]) => k !== began), [began, e.surface] as [string, Surface]].slice(-MAX_STARTED) };
+  }
+  let surface: AnalyticsSurface = e.surface;
+  let opName = e.op;
+  const marks: string[] = [];
+  if (e.key !== undefined) {
+    const key = digest(e.key);
+    const origin = s.started.find(([k]) => k === key)?.[1];
+    if (origin === undefined) {
+      // It did not begin here, or is counted. Reading today's result through the other surface still uses both.
+      if (!s.today || !s.seen.includes(mark(`end:${e.key}`))) return s;
+      return { ...s, today: usedBy(s.today, e.surface, e.route) };
+    }
+    s = { ...s, started: s.started.filter(([k]) => k !== key) };
+    marks.push(mark(`end:${e.key}`));
+    surface = widen(origin, e.surface);
+    if (origin === "mcp" && (e.did === "useful_command" || e.did === "useful_turn")) opName = `ended:${e.key}`;
+  }
+  const op = opName !== undefined && !s.seen.includes(mark(`op:${opName}`));
+  if (op) marks.push(mark(`op:${opName}`));
   if (!e.did && !e.failed && !op) return s;
   // These two only end earlier failures: on a day with nothing else there is nothing to report.
   if (!s.today && !e.failed && !op && (e.did === "setup" || e.did === "created")) return s;
-  const t: AnalyticsDay = { ...(s.today ?? blankDay(s, utcDay(now))), install: s.install ?? "unknown" };
-  const fresh = s.today === undefined;
-  t.surface = fresh || t.surface === e.surface ? e.surface : "both";
-  if (e.route && e.route !== "unknown") t.route = t.route === "unknown" || t.route === e.route ? e.route : "mixed";
-  const next: State = { ...s, seen: [...s.seen, ...(e.key ? [digest(e.key)] : []), ...(op ? [digest(opKey)] : [])].slice(-MAX_SEEN) };
+  const t: AnalyticsDay = { ...usedBy(s.today ?? { ...blankDay(s, utcDay(now)), surface }, surface, e.route), install: s.install ?? "unknown" };
+  const next: State = { ...s, seen: [...s.seen, ...marks].slice(-MAX_SEEN) };
   if (op) next.ops = s.ops + 1;
   t.mcp_ops = opsRange(next.ops);
   let open = s.open;
@@ -531,8 +745,12 @@ export interface CountsStatus {
   consent: AnalyticsConsentState;
   disclosure: AnalyticsDisclosure;
   dir: string;
-  /** Why the endpoint in force cannot be used. */
+  /** Why PYLOT_ANALYTICS_ENDPOINT cannot be used. */
   problem?: string;
+  /** What is in the way to the directory. */
+  blocked?: string;
+  /** A state is there that reads as off: it was copied, changed, or others can read it. */
+  foreign?: boolean;
   enrolled?: { since: string; id: string; created: string; lastDay: string; sentDay?: string; earlier: number };
   /** Identifiers whose deletion was asked for and not confirmed. */
   undeleted: number;
@@ -540,6 +758,7 @@ export interface CountsStatus {
 
 export class Counts {
   readonly disclosure: AnalyticsDisclosure;
+  private readonly problem: string | undefined;
   private readonly files: Files;
   private readonly now: () => Date;
   private readonly timeoutMs: number;
@@ -549,7 +768,9 @@ export class Counts {
   /** `home` is the operating system account's, where the state is; `profileHome` is where this Pylot profile is, if elsewhere. */
   constructor(private readonly opts: { env: Env; home: string; profileHome?: string; now?: () => Date; disclosure?: AnalyticsDisclosure; timeoutMs?: number }) {
     this.disclosure = opts.disclosure ?? disclosureFor(opts.env);
-    this.files = new Files(analyticsDir(opts.home));
+    const override = opts.env.PYLOT_ANALYTICS_ENDPOINT;
+    this.problem = override ? endpointProblem(override) : undefined;
+    this.files = new Files(opts.home);
     this.now = opts.now ?? (() => new Date());
     this.timeoutMs = opts.timeoutMs ?? SEND_TIMEOUT_MS;
   }
@@ -560,7 +781,7 @@ export class Counts {
 
   /** The gate in front of every record and every send: a current consent for exactly what is in force, and an endpoint that may be used. */
   private allowed(s: State | undefined): s is State {
-    return s !== undefined && evaluateAnalyticsConsent(s.consent, this.disclosure).send && endpointProblem(this.disclosure.endpoint) === undefined;
+    return s !== undefined && evaluateAnalyticsConsent(s.consent, this.disclosure).send && this.problem === undefined;
   }
 
   private today(): string | undefined {
@@ -611,25 +832,29 @@ export class Counts {
   }
 
   private async send(): Promise<void> {
-    const body = this.files.update((s) => {
+    const until = performance.now() + this.timeoutMs;
+    const sent = this.files.update((s) => {
       const day = utcDay(this.now());
       if (!this.allowed(s) || s.today?.day !== day) return { result: undefined };
-      return { state: { ...s, sentDay: day }, result: analyticsBody(s.today) };
+      return { state: { ...s, sentDay: day }, result: { body: analyticsBody(s.today), id: s.today.id } };
     });
-    if (body === undefined) return;
-    // The receiver says this identifier was deleted. That was a person's request: stop.
-    if ((await post(this.disclosure.endpoint, body, this.timeoutMs)) === 410) this.files.remove();
+    const left = until - performance.now();
+    if (sent === undefined || left <= 0) return;
+    // Only 410 changes anything here: a person had this identifier deleted, so stop. Every other answer, 503 from a closed receiver included, loses this summary.
+    if ((await post(this.disclosure.endpoint, sent.body, left)) === 410) this.files.revokeDeleted(sent.id, Math.max(0, until - performance.now()));
   }
 
   status(): CountsStatus {
     const s = this.files.read();
-    const problem = endpointProblem(this.disclosure.endpoint);
+    const blocked = this.files.problem;
     return {
       consent: evaluateAnalyticsConsent(s?.consent, this.disclosure),
       disclosure: this.disclosure,
       dir: this.files.dir,
-      undeleted: this.files.undeleted().length,
-      ...(problem ? { problem } : {}),
+      undeleted: this.files.codes().undeleted.length,
+      ...(this.problem ? { problem: this.problem } : {}),
+      ...(blocked ? { blocked } : {}),
+      ...(!s && this.files.present() ? { foreign: true } : {}),
       ...(s
         ? { enrolled: { since: s.consent.consentedAt, id: analyticsId(s.secret), created: s.created, lastDay: lastDay(s), ...(s.sentDay ? { sentDay: s.sentDay } : {}), earlier: s.previous.length } }
         : {}),
@@ -645,7 +870,7 @@ export class Counts {
           return { state, result: state };
         })
       : undefined;
-    if (!s) return { body: analyticsBody(blankDay({ secret: "example", start: "enrollment" }, utcDay(now))).replace(analyticsId("example"), "0".repeat(32)), example: true, empty: true };
+    if (!s) return { body: exampleBody(now), example: true, empty: true };
     return { body: analyticsBody(s.today ?? blankDay(s, utcDay(now))), example: false, empty: s.today === undefined };
   }
 
@@ -657,8 +882,9 @@ export class Counts {
   async enroll(io: EnrollIo, describe: (d: AnalyticsDisclosure, sample: string) => string): Promise<void> {
     const refusal = enrollmentRefusal(this.opts.env, io);
     if (refusal) throw new UsageError(`cannot turn on usage counts: ${refusal}. Nothing was recorded`);
-    const problem = endpointProblem(this.disclosure.endpoint);
-    if (problem) throw new UsageError(`cannot turn on usage counts: the endpoint ${problem}. Nothing was recorded`);
+    if (this.problem) throw new UsageError(`cannot turn on usage counts: the endpoint ${this.problem}. Nothing was recorded`);
+    const blocked = this.files.problem;
+    if (blocked) throw new UsageError(`cannot turn on usage counts: ${blocked}, and the choice is only kept in directories of your own account. Nothing was recorded`);
     io.write(describe(this.disclosure, this.preview().body));
     const letters = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     const code = Array.from({ length: 6 }, () => letters[randomInt(letters.length)]).join("");
@@ -669,17 +895,20 @@ export class Counts {
     const day = utcDay(now);
     const stateDir = defaultStateDir(this.opts.env, this.profileHome);
     const used = existsSync(stateDir) && readdirSync(stateDir).some((name) => !name.startsWith("analytics"));
-    const old = this.files.read();
-    const install = old?.install ?? installKind(profileBirths(this.opts.env, this.profileHome, used ? stateDir : undefined), now.getTime());
-    const previous = old ? retire(old, day) : this.files.undeleted();
-    this.files.create({ v: 1, consent: consentFor(this.disclosure, now), secret: newSecret(), start: "enrollment", created: day, ...(install ? { install } : {}), open: [], ops: 0, seen: [], previous });
+    const { current, previous } = this.files.codes();
+    // One that was never sent under has no rows to delete.
+    const last = current && (current.sentDay || !current.whole) ? [{ secret: current.secret, endpoint: current.endpoint, until: rowsUntil(current.sentDay ?? day) }] : [];
+    const install = this.files.read()?.install ?? installKind(profileBirths(this.opts.env, this.profileHome, used ? stateDir : undefined), now.getTime());
+    this.files.enroll({
+      v: 1, consent: consentFor(this.disclosure, now), secret: newSecret(), start: "enrollment", created: day, ...(install ? { install } : {}),
+      open: [], ops: 0, started: [], seen: [], previous: [...last, ...previous].filter((p) => p.until >= day),
+    });
   }
 
   /** Off at once: removes everything kept here. Returns the deletion codes, which exist nowhere else afterwards. */
   disable(): { removed: boolean; codes: string[] } {
-    const s = this.files.read();
-    const kept = s ? [s, ...s.previous] : this.files.undeleted();
-    return { removed: this.files.remove(), codes: kept.map((p) => p.secret) };
+    const codes = this.files.remove(true);
+    return { removed: codes !== undefined, codes: codes ?? [] };
   }
 
   /** A new identifier, unconnected to the last one, whose deletion code is returned. Undefined when counting is off. */
@@ -688,44 +917,48 @@ export class Counts {
   }
 
   /**
-   * Stop counting, then ask the receiver to delete what was sent: under `code`,
-   * or else under every identifier held here. Works without a consent. `show`
-   * gets the codes before anything is asked. A secret is forgotten only once the
-   * receiver confirmed its deletion, so this can be repeated. Undefined when
-   * there is nothing to delete by.
+   * Turn counts off, then ask for the deletion of everything sent from here and
+   * of what was sent under `code`. Works without a consent. `show` gets every
+   * code before anything is asked. A code kept here is forgotten only after the
+   * receiver's own 204 for it, so this can be repeated. Undefined when there is
+   * nothing to delete by.
    */
-  async delete(show: (codes: string[]) => void, code?: string): Promise<{ left: number; status?: number } | undefined> {
-    const day = utcDay(this.now());
-    const held = (): Retired[] => {
-      if (!this.files.present()) return this.files.undeleted();
-      const list = this.files.update((s) => {
-        const all = [{ secret: s.secret, endpoint: s.consent.endpoint, until: addDays(day, ANALYTICS_ROW_DAYS + 1) }, ...s.previous];
-        this.files.keepForDeletion(all);
-        return { result: all };
-      }, PATIENT_MS);
-      if (!list && this.files.read()) throw new UserError("another Pylot process is using the usage counts file; try again");
-      return list ?? [];
-    };
-    let left = code === undefined ? held() : [{ secret: code, endpoint: this.disclosure.endpoint, until: day }];
-    if (!left.length) return undefined;
-    if (code === undefined) show(left.map((p) => p.secret));
-    while (left.length) {
-      const { secret, endpoint } = left[0]!;
-      const problem = endpointProblem(endpoint);
-      if (problem) throw new UsageError(`cannot ask for deletion: the endpoint ${problem}`);
-      const status = await post(endpoint.replace(/\/v1\/day$/, "/v1/delete"), JSON.stringify({ secret }), DELETE_TIMEOUT_MS);
-      if (status !== 204) return { left: left.length, ...(status !== undefined ? { status } : {}) };
-      left = left.slice(1);
-      if (code === undefined) this.files.keepForDeletion(left);
+  async delete(show: (codes: string[]) => void, code?: string): Promise<{ left: number; kept: boolean; status?: number } | undefined> {
+    const given = code !== undefined && isDeletionCode(code) && !this.problem;
+    const codes = this.files.revoke(given ? [{ secret: code, endpoint: this.disclosure.endpoint }] : []);
+    if (code !== undefined && !given) {
+      const why = this.problem ? `the endpoint ${this.problem}` : "--code is the 64-character code that `pylot devbox analytics disable` printed";
+      throw new UsageError(`nothing was asked for: ${why}. Usage counts are off${codes.length ? ", and the codes of this machine are kept: run pylot devbox analytics delete again" : ""}`);
     }
-    return { left: 0 };
+    if (!codes.length) return undefined;
+    show([...new Set(codes.map((c) => c.secret))]);
+    let left = 0;
+    let status: number | undefined;
+    const silent = new Set<string>();
+    for (const c of codes) {
+      // A kept code only ever goes to the published receiver or to one on this machine.
+      const usable = (c.endpoint === ANALYTICS_DISCLOSURE.endpoint || !endpointProblem(c.endpoint)) && !silent.has(c.endpoint);
+      const answer = usable ? await post(c.endpoint.replace(/\/v1\/day$/, "/v1/delete"), JSON.stringify({ secret: c.secret }), DELETE_TIMEOUT_MS) : undefined;
+      if (answer === 204) {
+        this.files.confirmed(c);
+        continue;
+      }
+      if (answer === undefined) silent.add(c.endpoint); // Not worth another wait.
+      left++;
+      status ??= answer;
+    }
+    return { left, kept: this.files.codes().undeleted.length > 0, ...(status !== undefined ? { status } : {}) };
   }
 }
+
+/** What a first body looks like, with an identifier that is nobody's. */
+export const exampleBody = (now: Date): string =>
+  analyticsBody({ ...blankDay({ secret: "", start: "enrollment" }, utcDay(now)), id: "0".repeat(32) });
 
 export const isDeletionCode = (code: string): boolean => SECRET.test(code);
 
 /** Where the state is, under an account's home directory. */
-export const analyticsDir = (home: string): string => join(home, ".local", "state", "pylot-devboxes", "analytics");
+export const analyticsDir = (home: string): string => join(home, ...PLACE);
 
 /** The counts of this operating system account; undefined for one without a home directory. */
 export function accountCounts(env: Env): Counts | undefined {

@@ -16,9 +16,9 @@ import { z } from "zod";
 export const ANALYTICS_SCHEMA_VERSION = 3;
 /** Largest request body, in bytes. */
 export const ANALYTICS_MAX_BYTES = 1_024;
-/** An identifier ends this many days after its first useful day, so that a return within them can be counted... */
+/** An identifier is used for this many days from its first useful day on, that day included, so that a return can be counted... */
 export const ANALYTICS_USEFUL_ID_DAYS = 14;
-/** ...or this many days after it was created, if it has no useful day by then. Together at most 30 days. */
+/** ...or for this many from the day it was made on, that day included, if none of them is useful. Together at most 30 days. */
 export const ANALYTICS_UNUSED_ID_DAYS = 16;
 /** The receiver deletes a day's row this many days after that day. */
 export const ANALYTICS_ROW_DAYS = 35;
@@ -86,7 +86,7 @@ const YES = "true or false";
 /** Every key of the body, its allowed values and what it means, in the body's order. */
 export const ANALYTICS_FIELDS: readonly { key: keyof AnalyticsDay; values: string; meaning: string }[] = [
   { key: "v", values: String(ANALYTICS_SCHEMA_VERSION), meaning: "version of this format" },
-  { key: "id", values: "32 hex characters", meaning: `random identifier, replaced ${ANALYTICS_USEFUL_ID_DAYS} days after its first useful day, or after ${ANALYTICS_UNUSED_ID_DAYS} days without one, or when you reset it` },
+  { key: "id", values: "32 hex characters", meaning: `random identifier, used for ${ANALYTICS_USEFUL_ID_DAYS} days counted from its first useful day, or for ${ANALYTICS_UNUSED_ID_DAYS} days if none is useful, or until you reset it` },
   { key: "day", values: "YYYY-MM-DD", meaning: "the UTC day described, with no time of day" },
   { key: "start", values: list(ANALYTICS_STARTS), meaning: "why the current identifier was created" },
   { key: "install", values: list(ANALYTICS_INSTALLS), meaning: "whether the files of this Pylot profile were first created within a day of turning this on" },
@@ -133,7 +133,7 @@ export const ANALYTICS_DISCLOSURE: AnalyticsDisclosure = {
     "see how long a first useful result takes",
     "see how many installations come back for a second useful day",
   ],
-  retention: `each day's row is deleted ${ANALYTICS_ROW_DAYS} days after that day; Cloudflare's database recovery history can hold it for up to ${RECOVERY_DAYS} more days, so up to ${ANALYTICS_ROW_DAYS + RECOVERY_DAYS} days in all; a deleted identifier is remembered for 40 days so that it stays deleted, and can be in that history for up to ${RECOVERY_DAYS} more; dated totals without identifiers stay in Fellowship's private project records, with any figure under 5 kept only as "fewer than 5"`,
+  retention: `each day's row is deleted ${ANALYTICS_ROW_DAYS} days after that day; Cloudflare's database recovery history can hold it for up to ${RECOVERY_DAYS} more days, so up to ${ANALYTICS_ROW_DAYS + RECOVERY_DAYS} days in all; an identifier's first useful day stays on its rows until the last of them is deleted; a deleted identifier is remembered for 40 days so that it stays deleted, and can be in that history for up to ${RECOVERY_DAYS} more; dated totals without identifiers stay in Fellowship's private project records, with any figure under 5 kept only as "fewer than 5"`,
   fields: ANALYTICS_FIELDS.map((f) => `${f.key}: ${f.values} (${f.meaning})`),
   excludes: [
     "prompts, responses and model names",
@@ -149,6 +149,7 @@ export const ANALYTICS_DISCLOSURE: AnalyticsDisclosure = {
   limits: [
     "With few participants, someone who knows when you enrolled or your setup might recognise your row. Cloudflare account administrators can read rows.",
     "Pylot gives coding agents no way to turn this on, but it cannot detect one that controls a terminal.",
+    "Software already running as your account can write the files that hold your choice. Pylot gives it no command, tool, flag or setting to do so.",
   ],
 };
 

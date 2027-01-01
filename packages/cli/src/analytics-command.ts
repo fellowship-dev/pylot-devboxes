@@ -1,8 +1,8 @@
 import type { Command } from "commander";
-import { ANALYTICS_UNUSED_ID_DAYS, ANALYTICS_USEFUL_ID_DAYS, type AnalyticsDisclosure } from "@pylot-devboxes/core";
-import { isDeletionCode, type Counts, type EnrollIo } from "./analytics.js";
+import { ANALYTICS_DISCLOSURE, ANALYTICS_UNUSED_ID_DAYS, ANALYTICS_USEFUL_ID_DAYS, type AnalyticsDisclosure } from "@pylot-devboxes/core";
+import { exampleBody, type Counts, type CountsStatus, type EnrollIo } from "./analytics.js";
 import { EXIT } from "./exit-codes.js";
-import { UsageError, UserError } from "./ops/context.js";
+import { UserError } from "./ops/context.js";
 
 /** `pylot devbox analytics`: what opt-in counts are, turning them on and off, and deleting what was sent. */
 
@@ -32,13 +32,22 @@ export function describeDisclosure(d: AnalyticsDisclosure, sample: string): stri
     "",
     `Never sent: ${d.excludes.join("; ")}.`,
     `Network: ${d.network}.`,
-    `The identifier is random and does not come from you or this machine. It is replaced ${ANALYTICS_USEFUL_ID_DAYS} days after its first useful day, or after ${ANALYTICS_UNUSED_ID_DAYS} days without one.`,
+    `The identifier is random and does not come from you or this machine. It is used for ${ANALYTICS_USEFUL_ID_DAYS} days counted from its first useful day, or for ${ANALYTICS_UNUSED_ID_DAYS} days if none is useful, so for at most 30. Then another one takes its place.`,
     ...d.limits,
     "Turn it off:              pylot devbox analytics disable",
     "Delete what was sent:     pylot devbox analytics delete",
     `More: ${DOCS}`,
     "",
   ].join("\n");
+}
+
+/** Why a choice that may be there does not count, for `status`. */
+function offBecause(s: CountsStatus): string {
+  if (s.problem) return ` (the endpoint ${s.problem})`;
+  if (s.blocked) return ` (${s.blocked}, so nothing there is used)`;
+  if (s.foreign) return " (the choice kept here was copied from elsewhere, was changed, or can be read by others, so it does not count)";
+  if (s.consent.state !== "renewal_required") return "";
+  return ` (what you accepted on ${s.enrolled!.since.slice(0, 10)} has changed: ${s.consent.reason}). Nothing is recorded or sent until you enable again`;
 }
 
 export interface AnalyticsCommandDeps {
@@ -52,15 +61,8 @@ export function registerAnalytics(parent: Command, { counts, io, out, action }: 
   const cmd = parent
     .command("analytics")
     .description("opt-in usage counts for the Pylot maintainers: off unless a person turns them on here")
-    .addHelpText(
-      "after",
-      `
-Off by default. When you turn it on, one small daily summary goes to Fellowship (the Pylot maintainers), on Cloudflare:
-which steps worked that day (start, ready, command, agent turn, files copied, stop), the stage of the last failure,
-ranges for MCP operations and time to a first result, and a random identifier that lasts at most 30 days.
-Never prompts, commands, names, paths, errors or credentials. See it first: pylot devbox analytics preview
-Every field: ${DOCS}`,
-    );
+    // Everything `enable` shows, for the published receiver, so that help needs no second wording.
+    .addHelpText("after", () => `\n${describeDisclosure(ANALYTICS_DISCLOSURE, exampleBody(new Date()))}`);
 
   cmd
     .command("status")
@@ -70,19 +72,16 @@ Every field: ${DOCS}`,
         const s = counts().status();
         const d = s.disclosure;
         const on = s.consent.state === "active" && !s.problem;
-        const why = s.problem
-          ? ` (the endpoint ${s.problem})`
-          : s.consent.state === "renewal_required"
-            ? ` (what you accepted on ${s.enrolled!.since.slice(0, 10)} has changed: ${s.consent.reason}). Nothing is recorded or sent until you enable again`
-            : "";
+        const why = offBecause(s);
         out.write(`usage counts: ${on ? `on since ${s.enrolled!.since}` : `off${why}`}\n`);
         out.write(`recipient: ${d.recipient}\ninfrastructure: ${d.infrastructure}\nendpoint: ${d.endpoint}\nformat version: ${d.schemaVersion}\npurposes: ${d.purposes.join("; ")}\nretention: ${d.retention}\n`);
         if (s.enrolled) {
           const e = s.enrolled;
           out.write(`identifier: ${e.id}, created ${e.created}, used until ${e.lastDay}${e.earlier ? `; ${e.earlier} earlier kept so that delete covers them` : ""}\n`);
           out.write(`last sent: ${e.sentDay ? `for ${e.sentDay}` : "nothing yet"}\nkept on this machine: ${s.dir}\n`);
-        } else if (s.undeleted) out.write(`kept on this machine: ${s.undeleted} deletion code(s) the receiver has not confirmed (${s.dir}); run pylot devbox analytics delete again\n`);
-        else out.write("kept on this machine: nothing\n");
+        } else if (s.foreign) out.write(`kept on this machine: ${s.dir}; to remove it: pylot devbox analytics disable\n`);
+        else if (!s.undeleted) out.write("kept on this machine: nothing\n");
+        if (s.undeleted) out.write(`kept for deletion: ${s.undeleted} code(s) the receiver has not confirmed (${s.dir}); run pylot devbox analytics delete\n`);
         out.write(on ? "turn off: pylot devbox analytics disable\n" : "see it: pylot devbox analytics preview; turn on: pylot devbox analytics enable\n");
       }),
     );
@@ -103,7 +102,7 @@ Every field: ${DOCS}`,
   cmd
     .command("enable")
     .description("read what is sent, to whom and for how long, and turn it on by typing a code; only a person at a terminal can")
-    .addHelpText("after", "\nNeeds an interactive terminal. Refused in CI and in coding agents' environments. No flag, variable or file answers for you.")
+    .addHelpText("after", "\nNeeds an interactive terminal. Refused in CI and in coding agents' environments. No flag, variable or file answers for you. What it shows: pylot devbox analytics --help")
     .action(
       action(async () => {
         const c = counts();
@@ -124,7 +123,8 @@ Every field: ${DOCS}`,
       action(async () => {
         const r = counts().disable();
         if (!r.removed) {
-          out.write("usage counts are off; there was nothing to remove\n");
+          const { blocked } = counts().status();
+          out.write(`usage counts are off; ${blocked ? `${blocked}, so nothing there was used or touched` : "there was nothing to remove"}\n`);
           return;
         }
         out.write("Usage counts are off, and everything kept about them on this machine was removed.\n");
@@ -155,17 +155,17 @@ Every field: ${DOCS}`,
     .action(
       action(async (opts: { code?: string }) => {
         const code = opts.code?.trim().toLowerCase();
-        if (code !== undefined && !isDeletionCode(code)) throw new UsageError("--code is the 64-character code that `pylot devbox analytics disable` printed");
         const r = await counts().delete((codes) => {
           out.write(`Usage counts are off. Asking the receiver to delete what was sent under ${codes.length > 1 ? "these codes" : "this code"}:\n`);
           for (const c of codes) out.write(`  ${c}\n`);
         }, code);
         if (!r) throw new UserError("there is no identifier on this machine to delete by. If you turned counts off earlier, pass the code it printed: pylot devbox analytics delete --code <code>");
         if (!r.left) {
-          out.write(`The receiver confirmed the deletion.${code === undefined ? " Nothing about usage counts is left on this machine." : ""}\n`);
+          const s = counts().status();
+          out.write(`The receiver confirmed the deletion.${s.blocked || s.enrolled || s.undeleted ? "" : " Nothing about usage counts is left on this machine."}\n`);
           return;
         }
-        out.error(`error: the receiver did not confirm the deletion (${r.status === undefined ? "no answer" : `HTTP ${r.status}`}). ${code === undefined ? "The code is kept on this machine: run pylot devbox analytics delete again later" : "Try again later with the same code"}\n`);
+        out.error(`error: the receiver did not confirm the deletion (${r.status === undefined ? "no answer" : `HTTP ${r.status}`}). ${r.kept ? "Every code it did not confirm is kept on this machine: run pylot devbox analytics delete again later" : `Try again later: pylot devbox analytics delete --code ${code ?? "<code>"}`}\n`);
         return EXIT.FAILED;
       }),
     );

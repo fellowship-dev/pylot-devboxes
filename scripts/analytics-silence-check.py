@@ -29,6 +29,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,11 +49,53 @@ def section(title):
     print(f"\n# {title} ({time.monotonic() - STARTED:.0f} s)", flush=True)
 
 
+# The installed package's own command line, MCP server and recorder, with a scripted devbox behind them.
+#   act.mjs PREFIX cli|mcp|day [DATE]
+ACT_MJS = """
+import { userInfo } from "node:os";
+import { setTimeout as sleep } from "node:timers/promises";
+const [, , prefix, what, date] = process.argv;
+const from = file => import(prefix + "/lib/node_modules/pylot-cli/dist/" + file);
+const { accountCounts, Counts } = await from("analytics.js");
+const id = "12345678-1234-4abc-8abc-123456789abc", turnId = "87654321-4321-4abc-8abc-987654321abc", at = new Date().toISOString();
+const box = { devboxId: id, providerId: id, state: "ready", recipe: "check", harness: "claude", tags: {}, runtime: { version: "2.26.0", capabilities: ["exec"] }, createdAt: at };
+const turn = { id: turnId, kind: "exec", status: "done", createdAt: at, startedAt: at, finishedAt: at, prompt: "check", exec: { exitCode: 0, truncated: false, durationMs: 1 }, events: [{ type: "done", exitCode: 0 }] };
+const client = { status: async () => ({ phase: "ready", busy: false, turns: 1 }), turns: async () => [turn], turn: async () => turn, exec: async () => ({ turnId, status: "running" }),
+  async *events() { yield { kind: "end", end: { status: "done" } }; } };
+const deps = {
+  config: { provider: "microsandbox", recipesDir: "." }, runtimeClient: () => client, recipes: { list: async () => [], load: async () => { throw new Error("no recipe"); } },
+  provider: async () => ({ name: "microsandbox", capabilities: {}, get: async () => box, list: async () => [box], resolveId: async () => id, endpoint: async () => ({ baseUrl: "http://127.0.0.1:9" }) }),
+  broker: async () => ({ openSession: async () => ({ token: "check", url: "http://127.0.0.1:9" }) }),
+  clock: { now: () => new Date(), sleep: (ms, signal) => sleep(ms, undefined, { signal }) },
+};
+const counts = accountCounts(process.env);
+if (what === "day") console.log(new Counts({ env: process.env, home: userInfo().homedir, now: () => new Date(date) }).preview().body);
+else if (what === "mcp") process.exitCode = await (await from("mcp/server.js")).runMcpServer({ ...deps, env: process.env, stateDir: process.cwd(), counts });
+else {
+  const code = await (await from("app.js")).run({ ...deps, config: { config: deps.config, sources: {}, fileFound: false }, analytics: { counts },
+    out: { write: s => process.stdout.write(s), error: s => process.stderr.write(s) } }, ["devbox", "turn", id, turnId, "--json"]);
+  await counts.flush();
+  process.exitCode = code;
+}
+"""
+BOX, TURN = "12345678-1234-4abc-8abc-123456789abc", "87654321-4321-4abc-8abc-987654321abc"
+
+# Another home directory for the same account. No variable can do this to Pylot itself: the account database decides.
+HOME_MJS = """
+import os from "node:os";
+import { syncBuiltinESMExports } from "node:module";
+const account = os.userInfo();
+os.userInfo = () => ({ ...account, homedir: process.env.CHECK_HOME });
+syncBuiltinESMExports();
+"""
+
+
 class Receiver:
-    """Records requests. `mode` is an HTTP status, or "hang"."""
+    """Records requests. `mode` is an HTTP status, or "hang". `late` holds the answer to a summary back until it is set."""
 
     def __init__(self):
         self.seen, self.mode, self.server = [], 204, None
+        self.delete_mode, self.late = None, None
         self.port = self.start(0)
 
     def start(self, port):
@@ -64,11 +107,16 @@ class Receiver:
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["content-length"]))
                 outer.seen.append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
-                if outer.mode == "hang":
+                mode = outer.mode
+                if self.path == "/v1/delete":
+                    mode = outer.delete_mode or mode
+                elif outer.late:
+                    outer.late.wait(10)
+                if mode == "hang":
                     time.sleep(4)
                     self.close_connection = True
                     return
-                self.send_response(outer.mode)
+                self.send_response(mode)
                 self.send_header("content-length", "0")
                 self.end_headers()
 
@@ -250,9 +298,12 @@ def main():
         return screen
 
     screen = turn_on()
-    check(all(text in screen for text in ("local test receiver, not Fellowship", "fail_stage", "Cloudflare account administrators can read rows", "cannot detect one that controls a terminal")),
+    check(all(text in screen for text in ("local test receiver, not Fellowship", "fail_stage", "Cloudflare account administrators can read rows", "cannot detect one that controls a terminal", "already running as your account")),
           "the screen shows the recipient, the fields and the limits first", screen)
-    check(oct((STATE / "state.json").stat().st_mode & 0o777) == "0o600", "the file is private")
+    check(sorted(f.name for f in STATE.iterdir()) == ["enrollment.key", "state.json"] and all(f.stat().st_mode & 0o777 == 0o600 for f in STATE.iterdir()), "the two files are private")
+    helped = user.run(["devbox", "analytics", "--help"], endpoint).stdout.decode()
+    shown = [line.strip() for line in screen.replace("\r", "").split("For example:")[0].splitlines() if line.startswith("  ")]
+    check(len(shown) > 18 and all(line in helped for line in shown) and "35 days" in helped, "help shows every purpose and field that the screen shows", shown)
     for command in (["--version"], ["devbox", "capture"], ["devbox", "analytics", "status"], ["devbox", "analytics", "preview"]):
         user.run(command, endpoint)
     check(receiver.take() == [], "commands that reach no step send nothing")
@@ -272,6 +323,166 @@ def main():
     sent = receiver.take()
     check(len(sent) == 1 and json.loads(sent[0]["body"])["surface"] == "both", "an MCP call widens the same day to both", sent)
 
+    off = lambda: user.run(["devbox", "analytics", "disable"], endpoint)
+    (work / "act.mjs").write_text(ACT_MJS)
+    (work / "home.mjs").write_text(HOME_MJS)
+
+    section("One MCP command, its end seen from both surfaces")
+
+    def act_as(what, *extra, stdin=b""):
+        return subprocess.run(["node", str(work / "act.mjs"), str(new), what, *extra], input=stdin, cwd=user.dir / "project", env={**user.env, **endpoint}, capture_output=True, timeout=30)
+
+    def mcp(name, arguments):
+        """One tool call, answered before standard input closes."""
+        p = subprocess.Popen(["node", str(work / "act.mjs"), str(new), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=user.dir / "project", env={**user.env, **endpoint})
+        for m in (*requests[:2], {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": name, "arguments": arguments}}):
+            p.stdin.write(json.dumps(m).encode() + b"\n")
+            p.stdin.flush()
+            if "id" in m:
+                reply = json.loads(p.stdout.readline())
+        p.communicate(timeout=20)
+        return reply["result"]["structuredContent"]
+
+    look = {"mcp": lambda: mcp("turn", {"devbox": BOX, "turn": TURN}), "cli": lambda: act_as("cli")}
+    off()
+    turn_on()
+    for who in ("mcp", "cli"):
+        look[who]()
+    check("today" not in state() and not receiver.take(), "reading a command that was not started here counts nothing", state())
+    results = {}
+    for order in (("cli", "mcp"), ("mcp", "cli"), ("cli", "mcp", "mcp", "cli")):
+        off()
+        turn_on()
+        started = mcp("exec", {"devbox": BOX, "argv": ["true"]})
+        before = receiver.take()
+        for who in order:
+            look[who]()
+        today = state().get("today", {})
+        sent = receiver.take()
+        results[order] = {k: today.get(k) for k in ("mcp_ops", "surface", "useful_command")}
+        check(started["exit"] == 0 and not before and results[order] == {"mcp_ops": "1", "surface": "both", "useful_command": True} and json.loads(sent[-1]["body"]) == today,
+              f"started through MCP, seen by {', '.join(order)}: {results[order]}", f"{started} {today} {sent}")
+    off()
+
+    section("The days of an identifier")
+    turn_on()
+    fresh = (STATE / "state.json").read_text()
+    made = date.fromisoformat(state()["created"])
+    first = json.loads(act_as("day", f"{made}T23:59:59Z").stdout)["id"]
+    for useful, last in ((None, 15), (made, 13)):
+        for n, same in ((last, True), (last + 1, False)):
+            s = json.loads(fresh)
+            if useful:
+                s["usefulDay"] = str(useful)
+            (STATE / "state.json").write_text(json.dumps(s))
+            body = json.loads(act_as("day", f"{made + timedelta(days=n)}T{'23:59:59' if same else '00:00:00'}Z").stdout)
+            check((body["id"] == first) == same and body["start"] == ("enrollment" if same else "rotation"),
+                  f"{'with a first useful day on day 0' if useful else 'without a useful day'}, day {n} has {'the same identifier' if same else 'another one'}", body)
+    off()
+
+    section("A consent counts only where it was given")
+    turn_on()
+    receiver.take()
+    inner = Path(".local/state/pylot-devboxes/analytics")
+
+    def elsewhere(what, arrange):
+        """A command of the same account with another home directory, which `arrange` prepares."""
+        other = Path(tempfile.mkdtemp(prefix="home-", dir=work))
+        arrange(other)
+        env = {**endpoint, "NODE_OPTIONS": f"--import={work / 'home.mjs'}", "CHECK_HOME": str(other)}
+        kept = {p: p.read_bytes() for p in STATE.iterdir()}
+        r = user.run(act, env)
+        status = user.run(["devbox", "analytics", "status"], env).stdout.decode()
+        check(not receiver.take() and status.startswith("usage counts: off") and same(r) and {p: p.read_bytes() for p in STATE.iterdir()} == kept, f"{what}: reads as off and sends nothing", status)
+
+    def copied(other):
+        (other / inner.parent).mkdir(parents=True)
+        shutil.copytree(STATE, other / inner)
+        check(oct((other / inner / "state.json").stat().st_mode & 0o777) == "0o600", "the copy has the same permissions")
+
+    def linked(depth):
+        def arrange(other):
+            at = Path(*inner.parts[:depth])
+            (other / at).parent.mkdir(parents=True, exist_ok=True)
+            (other / at).symlink_to(STATE.parents[len(inner.parts) - 1] / at)
+        return arrange
+
+    elsewhere("copied to another home, key and all", copied)
+    for depth in range(1, 5):
+        elsewhere(f"another home with a link at {Path(*inner.parts[:depth])}", linked(depth))
+    moved = STATE.parent / "elsewhere"
+    STATE.rename(moved)
+    STATE.symlink_to(moved)
+    user.run(act, endpoint)
+    check(not receiver.take() and user.run(["devbox", "analytics", "status"], endpoint).stdout.startswith(b"usage counts: off"), "the same home through a link: reads as off and sends nothing")
+    STATE.unlink()
+    moved.rename(STATE)
+    backup = work / "backup"
+    shutil.copytree(STATE, backup)
+    user.run(act, endpoint)
+    check(len(receiver.take()) == 1, "and the real directory still counts")
+    off()
+    shutil.copytree(backup, STATE)
+    user.run(act, endpoint)
+    check(not receiver.take() and user.run(["devbox", "analytics", "status"], endpoint).stdout.startswith(b"usage counts: off"), "a backup put back after disable: reads as off and sends nothing")
+    off()
+
+    section("The published address as an override")
+    published = {"PYLOT_ANALYTICS_ENDPOINT": "https://pylot-counts.fellowshipdev.workers.dev/v1/day"}
+    got, screen = user.terminal(enable, code_on, published)
+    check(got == 2 and not STATE.exists() and "loopback addresses only" in screen and "local test receiver" not in screen, "enable refuses it and shows no disclosure", screen)
+    r = user.run(["devbox", "analytics", "status"], published)
+    check(b"loopback addresses only" in r.stdout and b"local test receiver" not in r.stdout, "status says so and names nobody else as its recipient", r.stdout)
+    r = user.run(act, published, strace=args.strace)
+    check("pylot-counts" not in r.trace and not STATE.exists(), "and a command does not look it up")
+
+    section("Deleting by code while counts are on")
+    turn_on()
+    user.run(act, endpoint)
+    receiver.take()
+    secret, given = state()["secret"], "a" * 64
+    receiver.delete_mode = 503
+    r = user.run(["devbox", "analytics", "delete", "--code", given], endpoint)
+    sent = receiver.take()
+    kept = lambda: [c["secret"] for c in json.loads((STATE / "deleting.json").read_text())]
+    check(r.returncode == 1 and [f.name for f in STATE.iterdir()] == ["deleting.json"] and kept() == [secret, given] and all(c.encode() in r.stdout for c in (secret, given)),
+          "it turns counts off, prints both codes and keeps both after a 503", r.stdout + r.stderr)
+    check([(s["path"], json.loads(s["body"])["secret"]) for s in sent] == [("/v1/delete", secret), ("/v1/delete", given)], "and asked for both", sent)
+    user.run(act, endpoint)
+    check(not receiver.take(), "nothing is counted or sent meanwhile")
+    receiver.delete_mode = None
+    r = user.run(["devbox", "analytics", "delete"], endpoint)
+    check(r.returncode == 0 and len(receiver.take()) == 2 and not STATE.exists(), "a repeat after the receiver is back finishes it", r.stderr)
+
+    section("A deletion that fails while a 410 is on its way")
+    turn_on()
+    secret = state()["secret"]
+    receiver.mode, receiver.delete_mode, receiver.late = 410, 503, threading.Event()
+    sending = subprocess.Popen(["pylot", *act], cwd=user.dir / "project", env={**user.env, **endpoint}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    until = time.monotonic() + 20
+    while not receiver.seen and time.monotonic() < until:
+        time.sleep(0.005)
+    from_process = subprocess.run(["node", "--input-type=module", "-e", """
+const { accountCounts } = await import(process.argv[1]);
+const r = await accountCounts(process.env).delete(() => {});
+console.log(JSON.stringify(r));""", str(new / "lib/node_modules/pylot-cli/dist/analytics.js")], env={**user.env, **endpoint}, capture_output=True, text=True)
+    was = kept()
+    in_time = sending.poll() is None
+    receiver.late.set()
+    sending.wait(20)
+    check(in_time and json.loads(from_process.stdout)["status"] == 503 and was == [secret] and kept() == [secret], "the late 410 leaves the code that waits for its deletion", f"in time {in_time}, {from_process}, {was}")
+    receiver.mode, receiver.delete_mode, receiver.late = 204, None, None
+    receiver.take()
+    off()
+    turn_on()
+    receiver.mode = 410
+    user.run(act, endpoint)
+    receiver.mode = 204
+    check(len(receiver.take()) == 1 and not STATE.exists(), "a 410 for the identifier in use turns counts off")
+    turn_on()
+    user.run(act, endpoint)
+    receiver.take()
+
     section("A receiver that does not answer")
     # Each run must change the day to have something to send, so the day is taken back first.
     def forget_today():
@@ -279,7 +490,7 @@ def main():
         s.pop("today", None)
         (STATE / "state.json").write_text(json.dumps(s))
 
-    for what, mode in (("hangs", "hang"), ("fails", 500), ("redirects", 307)):
+    for what, mode in (("hangs", "hang"), ("fails", 500), ("redirects", 307), ("is closed", 503)):
         receiver.mode = mode
         forget_today()
         r = user.run(act, endpoint)
