@@ -4,7 +4,7 @@ export const SCHEMA = 3;
 export const BOOLEANS = ["create_attempted", "ready", "useful_command", "useful_turn", "artifact", "cleanup"];
 export const ENUMS = {
   start: ["enrollment", "reset", "rotation"],
-  install: ["new_install", "existing_install", "unknown"],
+  install: ["new_profile", "existing_profile", "unknown"],
   route: ["cloudflare", "aws", "local", "mixed", "unknown"],
   surface: ["cli", "mcp", "both"],
   fail_stage: ["none", "setup", "auth", "quota", "create", "boot", "ready_timeout", "command", "turn", "artifact", "cleanup", "unknown"],
@@ -12,7 +12,7 @@ export const ENUMS = {
   mcp_ops: ["0", "1", "2_5", "6_20", "21_plus"],
   ttfu: ["none", "le2m", "le5m", "le15m", "le1h", "le1d", "gt1d"],
 };
-const KEYS = ["v", "id", "day", "cli", ...Object.keys(ENUMS), ...BOOLEANS];
+const KEYS = ["v", "id", "day", ...Object.keys(ENUMS), ...BOOLEANS];
 
 const ROUTE_BITS = { unknown: 0, cloudflare: 1, aws: 2, local: 4, mixed: 7 };
 const SURFACE_BITS = { cli: 1, mcp: 2, both: 3 };
@@ -34,14 +34,13 @@ export function validDay(body) {
     body.v === SCHEMA &&
     isHex(body.id, 32) &&
     (body.day === utcDay() || body.day === utcDay(-1)) &&
-    typeof body.cli === "string" && /^[1-9]\d?\.(?:0|[1-9]\d{0,2})$/.test(body.cli) &&
     Object.entries(ENUMS).every(([key, values]) => values.includes(body[key])) &&
     BOOLEANS.every(key => typeof body[key] === "boolean");
 }
 
 /** The stored columns of a valid body, in storage form. */
 export const toRow = body => ({
-  id: body.id, day: body.day, cli: body.cli, start: body.start, install: body.install,
+  id: body.id, day: body.day, start: body.start, install: body.install,
   route: ROUTE_BITS[body.route], surface: SURFACE_BITS[body.surface],
   ...Object.fromEntries(BOOLEANS.map(key => [key, Number(body[key])])),
   fail_stage: body.fail_stage,
@@ -54,5 +53,5 @@ export async function sha256(text) {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** The public identifier of a client's secret. */
+/** The public identifier of a client's secret, which is hashed as its 64 hex characters. */
 export const idOf = async secret => (await sha256("pylot-counts-id:" + secret)).slice(0, 32);

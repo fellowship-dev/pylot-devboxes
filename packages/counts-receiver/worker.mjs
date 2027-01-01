@@ -1,7 +1,7 @@
 // Receives Pylot's opt-in daily counts. It reads no IP address and no header
 // beyond the ones named here, logs nothing, and answers with fixed text only.
 import { hasExactly, idOf, isHex, sha256, validDay } from "./payload.mjs";
-import { COHORTS, LABELS, deleteId, maintain, purge, readout, setLabel, storeDay } from "./store.mjs";
+import { COHORTS, LABELS, deleteId, maintain, purge, readout, setLabel, settle, storeDay } from "./store.mjs";
 
 const MAX_BODY = 1024;
 const REASONS = { 400: "invalid", 401: "unauthorized", 404: "not found", 405: "method not allowed", 410: "deleted", 429: "limited", 503: "unavailable" };
@@ -88,7 +88,7 @@ const ROUTES = {
   "/v1/readout": { method: "GET", run: read, token: "READOUT_TOKEN" },
   "/v1/admin/label": { method: "POST", run: label, token: "ADMIN_TOKEN" },
   "/v1/admin/purge": { method: "POST", run: purgeLabel, token: "ADMIN_TOKEN" },
-  "/v1/admin/reapply-deletions": { method: "POST", run: async (_, env) => json(await maintain(env)), token: "ADMIN_TOKEN" },
+  "/v1/admin/reapply-deletions": { method: "POST", run: async (_, env) => json(await settle(env)), token: "ADMIN_TOKEN" },
 };
 
 async function route(request, env) {

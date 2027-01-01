@@ -8,7 +8,6 @@
 CREATE TABLE IF NOT EXISTS days (
   id TEXT NOT NULL,
   day TEXT NOT NULL,
-  cli TEXT NOT NULL,
   start TEXT NOT NULL,
   install TEXT NOT NULL,
   route INTEGER NOT NULL,
@@ -39,16 +38,6 @@ CREATE TABLE IF NOT EXISTS labels (
   id TEXT PRIMARY KEY,
   label TEXT NOT NULL,
   until TEXT NOT NULL
-) WITHOUT ROWID;
-
--- Totals of a finished week. No identifiers.
-CREATE TABLE IF NOT EXISTS weekly (
-  week TEXT NOT NULL,
-  cohort TEXT NOT NULL,
-  metric TEXT NOT NULL,
-  value TEXT NOT NULL,
-  installs INTEGER NOT NULL,
-  PRIMARY KEY (week, cohort, metric, value)
 ) WITHOUT ROWID;
 
 -- Global totals per UTC day, for the daily caps.
