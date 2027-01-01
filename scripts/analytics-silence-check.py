@@ -68,11 +68,12 @@ const deps = {
   broker: async () => ({ openSession: async () => ({ token: "check", url: "http://127.0.0.1:9" }) }),
   clock: { now: () => new Date(), sleep: (ms, signal) => sleep(ms, undefined, { signal }) },
 };
+const { run } = await from("app.js"); // First, as in the command itself: its modules import each other.
 const counts = accountCounts(process.env);
 if (what === "day") console.log(new Counts({ env: process.env, home: userInfo().homedir, now: () => new Date(date) }).preview().body);
 else if (what === "mcp") process.exitCode = await (await from("mcp/server.js")).runMcpServer({ ...deps, env: process.env, stateDir: process.cwd(), counts });
 else {
-  const code = await (await from("app.js")).run({ ...deps, config: { config: deps.config, sources: {}, fileFound: false }, analytics: { counts },
+  const code = await run({ ...deps, config: { config: deps.config, sources: {}, fileFound: false }, analytics: { counts },
     out: { write: s => process.stdout.write(s), error: s => process.stderr.write(s) } }, ["devbox", "turn", id, turnId, "--json"]);
   await counts.flush();
   process.exitCode = code;
@@ -370,14 +371,14 @@ def main():
     made = date.fromisoformat(state()["created"])
     first = json.loads(act_as("day", f"{made}T23:59:59Z").stdout)["id"]
     for useful, last in ((None, 15), (made, 13)):
-        for n, same in ((last, True), (last + 1, False)):
+        for n, kept_id in ((last, True), (last + 1, False)):
             s = json.loads(fresh)
             if useful:
                 s["usefulDay"] = str(useful)
             (STATE / "state.json").write_text(json.dumps(s))
-            body = json.loads(act_as("day", f"{made + timedelta(days=n)}T{'23:59:59' if same else '00:00:00'}Z").stdout)
-            check((body["id"] == first) == same and body["start"] == ("enrollment" if same else "rotation"),
-                  f"{'with a first useful day on day 0' if useful else 'without a useful day'}, day {n} has {'the same identifier' if same else 'another one'}", body)
+            body = json.loads(act_as("day", f"{made + timedelta(days=n)}T{'23:59:59' if kept_id else '00:00:00'}Z").stdout)
+            check((body["id"] == first) == kept_id and body["start"] == ("enrollment" if kept_id else "rotation"),
+                  f"{'with a first useful day on day 0' if useful else 'without a useful day'}, day {n} has {'the same identifier' if kept_id else 'another one'}", body)
     off()
 
     section("A consent counts only where it was given")

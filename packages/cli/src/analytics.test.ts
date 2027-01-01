@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { connect, type AddressInfo } from "node:net";
@@ -640,6 +642,30 @@ describe("sending", () => {
     const again = performance.now();
     await free.flush();
     expect(performance.now() - again).toBeLessThan(550);
+  });
+
+  it("time spent waiting for the lock is taken off what the request may use", async () => {
+    const r = await receiver();
+    const h = await enrolled(r.endpoint);
+    const c = h.counts({ timeoutMs: 5000 });
+    c.note(cli({ did: "ready" }));
+    const lock = join(h.state, "lock");
+    // Waiting blocks this process, so another one lets go.
+    const other = spawn(process.execPath, ["-e", "process.stdin.once('data', () => setTimeout(() => require('fs').rmSync(process.argv[1]), 100)); console.log('ready')", lock]);
+    await once(other.stdout, "data");
+    writeFileSync(lock, "someone");
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    try {
+      other.stdin.write("go");
+      await c.flush();
+      const limits = timers.mock.calls.map(([, ms]) => ms ?? 0).filter((ms) => ms > 4000 && ms <= 5000);
+      expect(r.seen).toHaveLength(1);
+      expect(limits).toHaveLength(1);
+      expect(limits[0]).toBeLessThan(4950);
+    } finally {
+      timers.mockRestore();
+      other.kill();
+    }
   });
 
   it("PYLOT_ANALYTICS_ENDPOINT takes addresses on this machine only, and the published one is refused there", () => {
