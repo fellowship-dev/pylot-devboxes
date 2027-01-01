@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { beforeEach, mock, test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { ADMIN_TOKEN, ORIGIN, READOUT_TOKEN, admin, call, makeEnv, post, readout, runSchedule } from "./test-env.mjs";
 import worker from "./worker.mjs";
 
@@ -275,6 +276,96 @@ test("an answer that was under way when the gate closed is not given, even if it
   }
 });
 
+const gateAnswer = async change => { const r = await admin(env, "/v1/admin/gate", change); return r.status === 200 ? r.json() : r.status; };
+
+test("a restore holds the gate: nobody else can open it, close it or start another restore", async () => {
+  await send(1);
+  const held = { open: false, changes: 1, hold: { for: "restore", ready: false, since: START / 1000 } };
+  assert.deepEqual(await gateAnswer({ hold: "restore" }), held);
+  const refused = [
+    { open: true }, { open: false }, { hold: "restore" }, { hold: "migration" }, // another operator
+    { open: true, generation: 0 }, { ready: true, generation: 0 }, { hold: "restore", generation: 0 }, // one from before
+    { open: true, generation: 1 }, // the owner, before the database confirmed the restore
+    { hold: "restore", generation: 1 }, // nothing says that the restore is over or abandoned
+  ];
+  for (const change of refused) assert.equal(await gateAnswer(change), 409, JSON.stringify(change));
+  assert.deepEqual(await gateAnswer({}), held);
+  assert.deepEqual([await send(1), await readoutStatus()], [503, 503]);
+
+  assert.deepEqual(await gateAnswer({ ready: true, generation: 1 }), { ...held, hold: { ...held.hold, ready: true } });
+  for (const change of refused.slice(0, 7)) assert.equal(await gateAnswer(change), 409, JSON.stringify(change));
+  assert.deepEqual([await send(1), await readoutStatus()], [503, 503]);
+  assert.deepEqual(await gateAnswer({ open: true, generation: 1 }), { open: true, changes: 2 });
+  assert.deepEqual([await send(1), await readoutStatus()], [204, 200]);
+});
+
+test("of several restores that start at once, exactly one gets the gate", async () => {
+  const answers = await Promise.all(Array.from({ length: 5 }, () => gateAnswer({ hold: "restore" })));
+  assert.deepEqual(answers.map(a => a.changes ?? a).sort(), [1, 409, 409, 409, 409]);
+});
+
+test("whoever looked at the gate before a restore cannot open it during or after", async () => {
+  const { changes: seen } = await gateAnswer({ open: false }); // an operator begins to verify
+  const { changes: generation } = await gateAnswer({ hold: "restore" });
+  assert.equal(await gateAnswer({ open: true, generation: seen }), 409);
+  await gateAnswer({ ready: true, generation });
+  assert.equal(await gateAnswer({ open: true, generation: seen }), 409);
+  await gateAnswer({ open: true, generation });
+  const { changes: closed } = await gateAnswer({ open: false });
+  for (const stale of [seen, generation]) assert.equal(await gateAnswer({ open: true, generation: stale }), 409);
+  assert.deepEqual(await gateAnswer({ open: true, generation: closed }), { open: true, changes: closed + 1 });
+  // And without a restore, closing and opening need no number.
+  assert.deepEqual([await gateAnswer({ open: false }), await gateAnswer({ open: true })].map(s => s.open), [false, true]);
+});
+
+test("an abandoned restore can be taken over by its number after ten minutes, by one operator", async () => {
+  await gateAnswer({ hold: "restore" });
+  mock.timers.setTime(START + 599_000);
+  assert.equal(await gateAnswer({ hold: "restore", generation: 1 }), 409);
+  mock.timers.setTime(START + 600_000);
+  assert.equal(await gateAnswer({ hold: "restore" }), 409); // not without the number
+  assert.equal(await gateAnswer({ open: true, generation: 1 }), 409); // and time alone opens nothing
+  const taken = { open: false, changes: 2, hold: { for: "restore", ready: false, since: START / 1000 + 600 } };
+  assert.deepEqual(await gateAnswer({ hold: "restore", generation: 1 }), taken);
+  assert.equal(await gateAnswer({ hold: "restore", generation: 1 }), 409);
+  for (const change of [{ ready: true, generation: 1 }, { open: true, generation: 1 }, { open: true, generation: 2 }]) {
+    assert.equal(await gateAnswer(change), 409, JSON.stringify(change)); // the first owner is out; the new one is not done
+  }
+  await gateAnswer({ ready: true, generation: 2 });
+  assert.deepEqual(await gateAnswer({ hold: "restore", generation: 2 }), { ...taken, changes: 3 }); // confirmed: no wait
+});
+
+test("rows of the earlier tables move into the present ones, and nothing ends earlier than it did", () => {
+  const columns = "id TEXT NOT NULL, day TEXT NOT NULL, start TEXT NOT NULL, install TEXT NOT NULL, route INTEGER NOT NULL, surface INTEGER NOT NULL, create_attempted INTEGER NOT NULL, ready INTEGER NOT NULL, useful_command INTEGER NOT NULL, useful_turn INTEGER NOT NULL, artifact INTEGER NOT NULL, cleanup INTEGER NOT NULL, fail_stage TEXT NOT NULL, mcp_ops INTEGER NOT NULL, ttfu INTEGER NOT NULL, PRIMARY KEY (id, day)";
+  const db = new DatabaseSync(":memory:"), fresh = new DatabaseSync(":memory:");
+  const all = (from, sql) => from.prepare(sql).all().map(row => ({ ...row }));
+  db.exec(`CREATE TABLE days (${columns}) WITHOUT ROWID; CREATE INDEX days_by_day ON days (day);
+    CREATE TABLE deleted (id TEXT PRIMARY KEY, until TEXT NOT NULL) WITHOUT ROWID;
+    CREATE TABLE labels (id TEXT PRIMARY KEY, label TEXT NOT NULL, until TEXT NOT NULL) WITHOUT ROWID;
+    CREATE TABLE counters (day TEXT NOT NULL, name TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (day, name)) WITHOUT ROWID;
+    INSERT INTO days VALUES ('a','2027-03-01','enrollment','unknown',1,1,1,0,0,0,0,0,'boot',0,0), ('a','2027-03-02','enrollment','unknown',1,1,1,1,1,0,0,0,'none',0,2),
+      ('a','2027-03-03','enrollment','unknown',1,1,0,0,0,0,1,0,'none',3,0), ('b','2027-03-03','reset','unknown',2,2,0,0,0,0,0,1,'none',0,0);
+    INSERT INTO deleted VALUES ('c','2027-04-10'), ('d','1807358399');
+    INSERT INTO labels VALUES ('b','internal','2027-06-09');
+    INSERT INTO counters VALUES ('2027-03-03','writes',4);`);
+  const before = all(db, "SELECT * FROM days");
+  db.exec(read("schema.sql")); // over earlier tables it changes nothing, which is why a migration exists
+  assert.equal(all(db, "SELECT typeof(until) AS t FROM deleted")[0].t, "text");
+  assert.equal(all(db, "PRAGMA table_info(days)").some(column => column.name === "first_useful"), false);
+
+  db.exec("DROP INDEX days_by_day;" + TABLES.map(t => `ALTER TABLE ${t} RENAME TO before_${t};`).join(""));
+  db.exec(read("schema.sql") + read("migrate.sql") + TABLES.map(t => `DROP TABLE before_${t};`).join(""));
+  fresh.exec(read("schema.sql"));
+  const made = "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name";
+  assert.deepEqual(all(db, made), all(fresh, made));
+  const first = { a: "2027-03-02", b: null };
+  assert.deepEqual(all(db, "SELECT * FROM days"), before.map(row => ({ ...row, first_useful: first[row.id] })));
+  const endOf = day => Date.parse(day) / 1000 + 86_400;
+  assert.deepEqual(all(db, "SELECT * FROM deleted"), [{ id: "c", until: endOf("2027-04-10") }, { id: "d", until: 1807358399 }]);
+  assert.deepEqual(all(db, "SELECT * FROM labels"), [{ id: "b", label: "internal", until: endOf("2027-06-09") }]);
+  assert.deepEqual(all(db, "SELECT * FROM counters"), [{ day: "2027-03-03", name: "writes", n: 4 }]);
+});
+
 test("nothing is stored or counted when the gate does not answer", async () => {
   env.GATE.failing = true;
   assert.deepEqual([await send(1), await readoutStatus()], [503, 503]);
@@ -497,7 +588,9 @@ test("private operations need their own token", async () => {
   for (const bad of [{ id: [idOf(1)], label: "internal" }, { id: idOf(1), label: "friend" }, { id: idOf(1) }]) {
     assert.equal((await admin(env, "/v1/admin/label", bad)).status, 400);
   }
-  for (const bad of [{ open: "false" }, { open: null }, { open: 0 }, { open: true, id: idOf(1) }, { closed: true }, [], "x"]) {
+  for (const bad of [{ open: "false" }, { open: null }, { open: 0 }, { open: true, id: idOf(1) }, { closed: true }, [], "x", null,
+    { generation: 0 }, { open: true, generation: "0" }, { open: true, generation: null }, { open: false, generation: 0 }, { ready: true },
+    { ready: false, generation: 0 }, { hold: "other" }, { hold: true }, { hold: "restore", generation: 0.5 }, { hold: "restore", open: true }]) {
     assert.equal((await admin(env, "/v1/admin/gate", bad)).status, 400);
   }
   assert.deepEqual(await (await admin(env, "/v1/admin/gate")).json(), { open: true, changes: 0 });

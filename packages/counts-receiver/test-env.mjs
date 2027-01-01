@@ -62,7 +62,7 @@ function gates() {
   const objects = new Map();
   const create = () => {
     const stored = new Map();
-    return new Gate({ storage: { get: async key => stored.get(key), put: async (key, value) => { stored.set(key, value); } } });
+    return new Gate({ storage: { kv: { get: key => stored.get(key), put: (key, value) => { stored.set(key, value); } } } });
   };
   return {
     failing: false,

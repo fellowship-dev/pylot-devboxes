@@ -7,6 +7,7 @@ sources:
   - resource: repo://packages/counts-receiver/payload.mjs
   - resource: repo://packages/counts-receiver/gate.mjs
   - resource: repo://packages/counts-receiver/schema.sql
+  - resource: repo://packages/counts-receiver/migrate.sql
 ---
 # counts-receiver
 
@@ -39,8 +40,8 @@ Every other path answers `404`, and another method on these paths `405`. Errors 
 | One row per identifier and day, with the accepted values and the identifier's first useful day | D1 `days` | Until 35 days after the day |
 | Deleted identifiers, so they stay deleted | KV, and D1 `deleted` | 40 days, to the second, in both |
 | Identifiers the operator marked `internal` or `synthetic` | KV, and D1 `labels` | 100 days |
-| Totals per day for the limits below, and the days the schedule ran. No identifiers | D1 `counters` | 35 days |
-| Whether the gate is open, and how often it was changed. No identifiers | A Durable Object | While the Worker exists |
+| Totals per day for the limits below, the days the schedule ran, and a mark that a restore is about to run. No identifiers | D1 `counters` | 35 days |
+| Whether the gate is open, how often it was changed, and whether a restore or a migration holds it, since when and whether its work is confirmed. No identifiers | A Durable Object | While the Worker exists |
 
 [`schema.sql`](../../../packages/counts-receiver/schema.sql) is the whole database. No total of what installs did is stored, so nothing about an install outlasts its rows. Its first useful day is a date written on each of its rows. It can therefore stay after that day's own row has expired, until the last row goes. There is no column for an IP address, a header, a time of day or free text. The Worker reads four headers: `content-type`, `content-length`, `authorization` and `cookie` (to refuse it). It writes no log, and [`wrangler.json`](../../../packages/counts-receiver/wrangler.json) turns Cloudflare's logs, traces, issue detection and Logpush off by name, with no tail consumer. Cloudflare itself handles the connection, so it sees the IP address, as it does for any site it serves.
 
@@ -52,7 +53,17 @@ During those 30 days the maintainers could restore the database to before a dele
 
 While the gate is closed, `/v1/day`, `/v1/delete` and the readout answer `503` and do nothing. A deletion and the readout look at the gate again before they answer, so what was under way when it closed is not reported as done. A lost report is not sent again, and a deletion can be repeated. The answer is never `410`, which would tell a client that its identifier was deleted.
 
-The maintainers close the gate, wait a minute for writes that had started, copy the deletion records, restore, put back the records from the copy and from KV, and check that no deleted identifier has rows. Only then do they open it.
+A restore holds the gate for itself. The object closes the gate and gives the restore a number, its generation, in one step that nothing can interrupt. Until that restore is finished, another restore is refused, and so is every attempt to open or close the gate without that number. The number opens the gate only after the restore has been confirmed.
+
+The maintainers take the gate, wait a minute for writes that had started, copy the deletion records, and leave a mark in the database. They restore, and the restore is confirmed when that mark is gone. They put back the records from the copy and from KV, and check that no deleted identifier has rows. Only then do they open the gate.
+
+If that operator's computer stops halfway, the gate stays closed. Another operator can take the restore over by naming its generation, at the earliest ten minutes after it began. That gives a new generation, so the first one opens nothing any more, and the same check comes before the gate opens.
+
+### Changing the tables
+
+[`schema.sql`](../../../packages/counts-receiver/schema.sql) makes the tables of an empty database. Running it over existing tables changes nothing, even when they are different. A deploy therefore compares the live tables with that file first, and stops before uploading any code if anything differs.
+
+Rows of earlier tables are moved by a migration, which holds the gate in the same way as a restore. It puts the earlier tables aside, makes the new ones and fills them with [`migrate.sql`](../../../packages/counts-receiver/migrate.sql), all in one transaction. It then compares every day row, label and daily total with the earlier tables, and checks that each deletion record ends at the second KV has for it. A record that only the database has never ends earlier than before. Only after that are the earlier tables removed, the new code uploaded and the gate opened.
 
 ## Private operations
 
@@ -64,7 +75,12 @@ Each needs a bearer token held as a Worker secret. The readout token gives total
 | `POST /v1/admin/label` `{"id","label"}` | `ADMIN_TOKEN` | Marks an identifier `internal` or `synthetic`, also before its first report; `unlabelled` clears it |
 | `POST /v1/admin/purge` `{"label"}` | `ADMIN_TOKEN` | Removes that label's rows, and keeps the labels |
 | `POST /v1/admin/reapply-deletions` | `ADMIN_TOKEN` | Does the daily schedule's work now: deletions, labels, expiry. Also while the gate is closed |
-| `POST /v1/admin/gate` `{"open"}` | `ADMIN_TOKEN` | Opens or closes the gate with `true` or `false`; `{}` only reads it |
+| `POST /v1/admin/gate` `{}` | `ADMIN_TOKEN` | Reads the gate. `changes` goes up with every change |
+| `POST /v1/admin/gate` `{"open"}` | `ADMIN_TOKEN` | Opens or closes the gate with `true` or `false`, while nothing holds it. With `generation`, opens it only if `changes` still has that value |
+| `POST /v1/admin/gate` `{"hold"}` | `ADMIN_TOKEN` | Closes the gate for one `restore` or `migration`. `changes` in the answer is its generation. With the `generation` of a hold that is confirmed or ten minutes old, takes that one over |
+| `POST /v1/admin/gate` `{"ready":true,"generation"}` | `ADMIN_TOKEN` | Says that the work in the database is confirmed. After this, `{"open":true,"generation"}` opens the gate |
+
+The gate answers `409` to a change it refuses, and stays as it was.
 
 How the readout counts:
 

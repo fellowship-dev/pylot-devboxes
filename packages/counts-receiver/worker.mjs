@@ -7,7 +7,8 @@ import { COHORTS, LABELS, deleteId, maintain, purge, readout, setLabel, settle, 
 export { Gate } from "./gate.mjs";
 
 const MAX_BODY = 1024;
-const REASONS = { 400: "invalid", 401: "unauthorized", 404: "not found", 405: "method not allowed", 410: "deleted", 429: "limited", 503: "unavailable" };
+const HOLDS = ["restore", "migration"];
+const REASONS = { 400: "invalid", 401: "unauthorized", 404: "not found", 405: "method not allowed", 409: "conflict", 410: "deleted", 429: "limited", 503: "unavailable" };
 const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
 
 const answer = status => status === 204
@@ -86,11 +87,24 @@ async function read(request, env, query) {
   return whileOpen(env, async () => json(await readout(env, cohorts[0])));
 }
 
+/**
+ * `{}` reads the gate and `{"open"}` opens or closes it. `{"hold"}` closes it for
+ * one restore or migration, and answers with the generation in `changes`. From
+ * then on only that generation is heard: `ready` once the work in the database is
+ * confirmed, and after that `open`.
+ */
 async function setGate(request, env) {
   const body = await readBody(request);
   if (hasExactly(body, [])) return json(await gate(env));
-  if (!hasExactly(body, ["open"]) || typeof body.open !== "boolean") return 400;
-  return json(await gate(env, body.open));
+  const valid = hasExactly(body, ["open"]) && typeof body.open === "boolean"
+    || hasExactly(body, ["hold"]) && HOLDS.includes(body.hold)
+    || Number.isSafeInteger(body?.generation) && (
+      hasExactly(body, ["open", "generation"]) && body.open === true
+      || hasExactly(body, ["ready", "generation"]) && body.ready === true
+      || hasExactly(body, ["hold", "generation"]) && HOLDS.includes(body.hold));
+  if (!valid) return 400;
+  const state = await gate(env, body);
+  return state ? json(state) : 409;
 }
 
 const ROUTES = {

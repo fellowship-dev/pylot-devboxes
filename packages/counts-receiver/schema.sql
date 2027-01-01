@@ -1,6 +1,7 @@
--- Everything the receiver stores in D1. Apply with:
+-- Everything the receiver stores in D1. Apply it to an empty database:
 --   wrangler d1 execute <database> --remote --file schema.sql
--- Repeating it changes nothing.
+-- It never changes a table that exists, so running it over earlier tables leaves
+-- them as they were. Rows of earlier tables are moved with migrate.sql.
 
 -- One row per identifier and UTC day, with only the accepted body's values.
 -- route: cloudflare 1, aws 2, local 4, unknown 0. surface: cli 1, mcp 2.
