@@ -1,0 +1,28 @@
+{
+  "name": "pylot-counts-stage",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-13",
+  "workers_dev": true,
+  "preview_urls": false,
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "rules": [
+    { "type": "ESModule", "globs": ["payload.mjs", "store.mjs"], "fallthrough": false },
+    { "type": "Text", "globs": ["none"], "fallthrough": false }
+  ],
+  "triggers": { "crons": ["17 3 * * *"] },
+  "logpush": false,
+  "tail_consumers": [],
+  "observability": {
+    "enabled": false,
+    "logs": { "enabled": false, "invocation_logs": false },
+    "traces": { "enabled": false },
+    "issues": { "enabled": false }
+  },
+  "d1_databases": [{ "binding": "DB", "database_name": "pylot-counts-stage" }],
+  "kv_namespaces": [{ "binding": "DELETED" }],
+  "ratelimits": [
+    { "name": "LIMIT_ROUTE", "namespace_id": "27101", "simple": { "limit": 600, "period": 60 } },
+    { "name": "LIMIT_ID", "namespace_id": "27102", "simple": { "limit": 30, "period": 60 } }
+  ]
+}

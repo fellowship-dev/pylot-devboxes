@@ -15,7 +15,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - run: node --test packages/providers/cloudflare/*.test.mjs packages/providers/sprites/cli.test.mjs
+      - run: node --test packages/providers/cloudflare/*.test.mjs packages/providers/sprites/cli.test.mjs packages/counts-receiver/*.test.mjs
       - run: npm test
       - run: npm run test:operator
       - run: npm run skill-check

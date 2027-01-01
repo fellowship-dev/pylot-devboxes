@@ -1,0 +1,115 @@
+// Receives Pylot's opt-in daily counts. It reads no IP address and no header
+// beyond the ones named here, logs nothing, and answers with fixed text only.
+import { hasExactly, idOf, isHex, sha256, validDay } from "./payload.mjs";
+import { COHORTS, LABELS, deleteId, maintain, purge, readout, setLabel, storeDay } from "./store.mjs";
+
+const MAX_BODY = 1024;
+const REASONS = { 400: "invalid", 401: "unauthorized", 404: "not found", 405: "method not allowed", 410: "deleted", 429: "limited", 503: "unavailable" };
+const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
+
+const answer = status => status === 204
+  ? new Response(null, { status, headers: HEADERS })
+  : Response.json({ error: REASONS[status] }, { status, headers: HEADERS });
+const json = value => Response.json(value, { headers: HEADERS });
+
+/** The parsed JSON body, or undefined when it is not JSON within the size limit. */
+async function readBody(request) {
+  if (request.headers.get("content-type") !== "application/json" || !request.body) return undefined;
+  if (Number(request.headers.get("content-length")) > MAX_BODY) return undefined;
+  const bytes = new Uint8Array(MAX_BODY);
+  let size = 0;
+  for await (const chunk of request.body) {
+    if (size + chunk.length > MAX_BODY) return undefined; // leaving the loop cancels the rest
+    bytes.set(chunk, size);
+    size += chunk.length;
+  }
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size)));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Compares digests in full, so timing says nothing about the token. */
+async function hasToken(request, token) {
+  const given = request.headers.get("authorization");
+  if (!token || !given) return false;
+  const [a, b] = await Promise.all([sha256(given), sha256("Bearer " + token)]);
+  let difference = 0;
+  for (let i = 0; i < a.length; i++) difference |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return difference === 0;
+}
+
+// The limiter's keys are a route and a random identifier, never an address.
+const within = async (limiter, key) => (await limiter.limit({ key })).success;
+
+// Reports carry no identity of their own, so a cookie or login is a mistake.
+const anonymous = request => !request.headers.has("authorization") && !request.headers.has("cookie");
+
+async function day(request, env) {
+  if (!anonymous(request)) return 400;
+  if (!await within(env.LIMIT_ROUTE, "day")) return 429;
+  const body = await readBody(request);
+  if (!validDay(body)) return 400;
+  if (!await within(env.LIMIT_ID, body.id)) return 429;
+  return { stored: 204, deleted: 410, limited: 429 }[await storeDay(env, body)];
+}
+
+async function remove(request, env) {
+  if (!anonymous(request)) return 400;
+  if (!await within(env.LIMIT_ROUTE, "delete")) return 429;
+  const body = await readBody(request);
+  if (!hasExactly(body, ["secret"]) || !isHex(body.secret, 64)) return 400;
+  return { deleted: 204, limited: 429 }[await deleteId(env, await idOf(body.secret))];
+}
+
+async function label(request, env) {
+  const body = await readBody(request);
+  if (!hasExactly(body, ["id", "label"]) || !isHex(body.id, 32) || !COHORTS.includes(body.label)) return 400;
+  await setLabel(env, body.id, body.label);
+  return 204;
+}
+
+async function purgeLabel(request, env) {
+  const body = await readBody(request);
+  if (!hasExactly(body, ["label"]) || !LABELS.includes(body.label)) return 400;
+  return json(await purge(env, body.label));
+}
+
+async function read(request, env, query) {
+  const cohorts = query.getAll("cohort");
+  if (query.size !== 1 || cohorts.length !== 1 || ![...COHORTS, "all"].includes(cohorts[0])) return 400;
+  return json(await readout(env, cohorts[0]));
+}
+
+const ROUTES = {
+  "/v1/day": { method: "POST", run: day },
+  "/v1/delete": { method: "POST", run: remove },
+  "/v1/readout": { method: "GET", run: read, token: "READOUT_TOKEN" },
+  "/v1/admin/label": { method: "POST", run: label, token: "ADMIN_TOKEN" },
+  "/v1/admin/purge": { method: "POST", run: purgeLabel, token: "ADMIN_TOKEN" },
+  "/v1/admin/reapply-deletions": { method: "POST", run: async (_, env) => json(await maintain(env)), token: "ADMIN_TOKEN" },
+};
+
+async function route(request, env) {
+  const url = new URL(request.url);
+  if (!Object.hasOwn(ROUTES, url.pathname)) return 404;
+  const { method, run, token } = ROUTES[url.pathname];
+  if (request.method !== method) return 405;
+  if (token && !await hasToken(request, env[token])) return 401;
+  if (run !== read && request.url.includes("?")) return 400;
+  return run(request, env, url.searchParams);
+}
+
+export default {
+  async fetch(request, env) {
+    try {
+      const result = await route(request, env);
+      return typeof result === "number" ? answer(result) : result;
+    } catch {
+      // An uncaught error would reach Cloudflare's own exception reports.
+      return answer(503);
+    }
+  },
+  scheduled: (_, env) => maintain(env),
+};
