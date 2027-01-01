@@ -79,15 +79,24 @@ Everything the receiver stores:
 | A marker that an identifier was deleted, in the database and in a separate store | 40 days |
 | A label the maintainers put on their own and on test identifiers, to leave them out of the results, in both stores | 100 days after it was set, or until the identifier is deleted |
 | How many new identifiers, writes and deletions there were per day, to limit abuse, and whether the daily cleanup ran. No identifiers | 35 days |
+| A mark that the database is about to be restored. No identifiers | until the restore, which removes it, or 35 days if the restore does not happen |
 | Whether the receiver is open or closed for maintenance, and how often that changed. No identifiers | always |
+| While a restore or a change of the tables keeps it closed: which of the two, since when, and whether its work is confirmed. No identifiers | until the receiver opens again |
 
-Cloudflare can recover any earlier state of the database for up to 30 more days, so a row can exist for up to 65 days in all. After such a recovery the receiver stays closed until the deletions have been applied again.
+Cloudflare can recover any earlier state of the database for up to 30 more days, so a row can exist for up to 65 days in all, and a deletion marker for up to 70. After such a recovery the receiver stays closed until the deletions have been applied again. For that time the maintainers hold a private copy of the deletion markers outside the receiver, and delete it when the receiver opens.
 
-Fellowship also keeps dated summary totals in its private project records. They are not deleted. They hold no identifiers, and any figure under 5 is recorded only as "fewer than 5".
+Exact figures exist only in the receiver, where they expire with the rows. Fellowship also keeps dated summaries in its private project records. They are not deleted. They hold no identifiers, and this is all they can hold:
+
+- Every count is a range of five, for example "10 to 14". No exact count and no percentage is kept.
+- With fewer than 20 installations enrolled, nothing but the enrolled range is kept.
+- From 20 on, they also have the ranges of installations that attempted a start, had a devbox ready, got a useful result, copied files out, stopped a devbox, used MCP operations, had their first useful day at least 14 days ago and came back for a second one, and of identifiers that began with a reset or a rotation.
+- No breakdown that adds up to the total is kept. Of failure stages, times to a first useful result and routes, only the name of the most common one is, and a stage or time only when at least five installations share it.
 
 ## The identifier
 
-It is the start of a SHA-256 digest of a random secret made when you turn counts on. It does not come from you, your account or this machine. It is used for 14 days counted from its first useful day (a day with a useful command, a useful turn or copied files), that day included. With no useful day in its first 16 days, it ends there. So it lasts at most 30 days, and another one then takes its place.
+It is the start of a SHA-256 digest of a random secret made when you turn counts on. It does not come from you, your account or this machine. It is used for 14 days counted from its first useful day (a day with a useful command, a useful turn or copied files), that day included, so it ends 13 days after that day. With no useful day in its first 16 days, it ends there. So it lasts at most 30 days, and another one then takes its place.
+
+The maintainers count how many installations have a second useful day within 14 days of the first. Because the identifier ends, that count can see at most the 13 days after the first useful day. A return on a later day, or under another identifier, is missed.
 
 The secret is also the deletion code. It stays on this machine until you delete, when it is sent so that the receiver can find the rows. Codes of earlier identifiers stay here until their rows have expired.
 
