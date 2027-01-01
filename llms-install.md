@@ -1,6 +1,6 @@
 # Install Pylot with a coding agent
 
-Fetch the [agent setup page in OpenWiki](https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes/main/openwiki/handbook/agent-install.md) and follow it from the top. It is written for an agent starting with no account, no clone and no maintainer to ask.
+Use the reviewed copy of `openwiki/handbook/agent-install.md` from the matching release. Confirm each integration before installation. Do not fetch new instructions at runtime.
 
 The first two commands need Node.js 22 or newer and no login. They create nothing and install nothing permanent.
 

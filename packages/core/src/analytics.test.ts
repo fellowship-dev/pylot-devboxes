@@ -1,55 +1,93 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { ANALYTICS_DISCLOSURE, ANALYTICS_SCHEMA_VERSION, AnalyticsPayloadSchema, buildAnalyticsPayload, evaluateAnalyticsConsent } from "./analytics.js";
-import type { TurnRecord } from "./telemetry.js";
+import {
+  ANALYTICS_DISCLOSURE,
+  ANALYTICS_FIELDS,
+  ANALYTICS_MAX_BYTES,
+  ANALYTICS_SCHEMA_VERSION,
+  AnalyticsDaySchema,
+  analyticsBody,
+  analyticsId,
+  consentFor,
+  evaluateAnalyticsConsent,
+  type AnalyticsDay,
+  type AnalyticsDisclosure,
+} from "./analytics.js";
 
-const rec = (over: Partial<TurnRecord> = {}): TurnRecord => ({
-  devboxId: "dbx-secret-1", turnId: "turn-secret-1", recipe: "acme-private-recipe", harness: "claude", model: "claude-sonnet-x", status: "done",
-  startedAt: "2026-10-01T10:00:00.000Z", finishedAt: "2026-10-01T10:00:10.000Z", durationMs: 10_000, inputTokens: 100, outputTokens: 20, ...over,
+const DAY: AnalyticsDay = {
+  v: 3, id: "0123456789abcdef0123456789abcdef", day: "2027-01-05", start: "enrollment", install: "new_profile", route: "cloudflare", surface: "cli",
+  create_attempted: true, ready: true, useful_command: true, useful_turn: false, artifact: false, cleanup: true, fail_stage: "none", mcp_ops: "0", ttfu: "le5m",
+};
+const ok = (over: Record<string, unknown>) => AnalyticsDaySchema.safeParse({ ...DAY, ...over }).success;
+
+describe("the body of POST /v1/day", () => {
+  it("is exactly the sixteen keys in their order, and small", () => {
+    const shuffled = Object.fromEntries(Object.entries(DAY).reverse()) as AnalyticsDay;
+    expect(analyticsBody(shuffled)).toBe(JSON.stringify(DAY));
+    expect(Object.keys(JSON.parse(analyticsBody(DAY)))).toEqual(ANALYTICS_FIELDS.map((f) => f.key));
+    expect(ANALYTICS_FIELDS).toHaveLength(16);
+    expect(analyticsBody({ ...DAY, start: "enrollment", install: "existing_profile", fail_stage: "ready_timeout", mcp_ops: "21_plus" }).length).toBeLessThan(ANALYTICS_MAX_BYTES);
+  });
+
+  it("refuses an extra key, a missing key and every value outside its list", () => {
+    expect(ok({})).toBe(true);
+    expect(ok({ recipe: "x" })).toBe(false);
+    for (const key of Object.keys(DAY)) {
+      const { [key as keyof AnalyticsDay]: _gone, ...rest } = DAY;
+      expect(AnalyticsDaySchema.safeParse(rest).success, key).toBe(false);
+      expect(ok({ [key]: "my private project" }), key).toBe(false);
+      expect(ok({ [key]: null }), key).toBe(false);
+    }
+    for (const over of [{ v: 2 }, { v: "3" }, { id: "ABCDEF0123456789abcdef0123456789" }, { id: "0123" }, { day: "2027-02-31" }, { day: "2027-1-5" }, { day: "2027-01-05T10:00:00Z" }, { cli: "2.27" }, { install: "new_install" }, { ready: 1 }, { ready: "true" }]) {
+      expect(ok(over), JSON.stringify(over)).toBe(false);
+    }
+    expect(() => analyticsBody({ ...DAY, route: "https://example.test" as never })).toThrow();
+  });
+
+  it("derives the identifier from a secret the identifier does not reveal", () => {
+    const secret = "a".repeat(64);
+    expect(analyticsId(secret)).toBe(createHash("sha256").update(`pylot-counts-id:${secret}`).digest("hex").slice(0, 32));
+    expect(ok({ id: analyticsId(secret) })).toBe(true);
+  });
 });
 
-describe("maintainer analytics payload", () => {
-  it("is an aggregate over the allowlist and contains no operator identifier", () => {
-    const payload = buildAnalyticsPayload([rec(), rec({ status: "failed", errorClass: "rate_limit", durationMs: 90_000 }), rec({ harness: "codex" })], { pylotVersion: "9.9.9", window: { from: "2026-10-01", to: "2026-10-02" } });
-    expect(AnalyticsPayloadSchema.safeParse(payload).success).toBe(true);
-    const json = JSON.stringify(payload);
-    for (const leak of ["dbx-secret-1", "turn-secret-1", "acme-private-recipe", "claude-sonnet-x", "dbx"]) expect(json).not.toContain(leak);
-    expect(payload).toMatchObject({ schemaVersion: ANALYTICS_SCHEMA_VERSION, pylotVersion: "9.9.9", turns: 3, outcomes: { done: 2, failed: 1, aborted: 0 } });
-    expect(payload.harnesses).toEqual({ claude: 2, codex: 1 });
-    expect(payload.errorClasses).toEqual({ rate_limit: 1 });
-    expect(payload).not.toHaveProperty("installId");
-  });
-
-  it("rejects an undeclared field so the allowlist cannot grow silently", () => {
-    const payload = buildAnalyticsPayload([rec()], { pylotVersion: "1.0.0", window: { from: "2026-10-01", to: "2026-10-02" } });
-    expect(AnalyticsPayloadSchema.safeParse({ ...payload, recipe: "x" }).success).toBe(false);
-  });
-
-  it("never turns a malformed stored record into a payload key or bucket", () => {
-    const bad = [rec({ status: "free text status" as never }), rec({ errorClass: "my private error" as never }), rec({ durationMs: Number.NaN }), rec({ harness: "acme-private-harness" })];
-    const payload = buildAnalyticsPayload(bad, { pylotVersion: "9.9.9", window: { from: "2026-10-01T10:00:00Z", to: "2026-10-02" } });
-    expect(AnalyticsPayloadSchema.safeParse(payload).success).toBe(true);
-    expect(payload).toMatchObject({ turns: 4, outcomes: { done: 3, failed: 0, aborted: 0 }, harnesses: { claude: 3, other: 1 }, errorClasses: {}, window: { from: "2026-10-01", to: "2026-10-02" } });
-    expect(Object.values(payload.durationBuckets).reduce((a, b) => a + b, 0)).toBe(3);
-    expect(JSON.stringify(payload)).not.toMatch(/free text|private/);
-  });
-
-  it("reports capture features only as given, otherwise unknown, and never a guess", () => {
-    const window = { from: "2026-10-01", to: "2026-10-02" };
-    expect(buildAnalyticsPayload([], { pylotVersion: "1.0.0", window }).features).toEqual({ metadataCapture: "unknown", contextCapture: "unknown", debugCapture: "unknown" });
-    expect(buildAnalyticsPayload([], { pylotVersion: "1.0.0", window, features: { metadataCapture: "on", contextCapture: "off" } }).features).toEqual({ metadataCapture: "on", contextCapture: "off", debugCapture: "unknown" });
-  });
-
-  it("discloses that no recipient is designated yet", () => {
-    expect(ANALYTICS_DISCLOSURE.recipient).toBeUndefined();
-    expect(ANALYTICS_DISCLOSURE.fields.length).toBeGreaterThan(3);
+describe("the disclosure", () => {
+  it("names the recipient, the infrastructure, the address, the purposes, the retention and every field", () => {
+    const d = ANALYTICS_DISCLOSURE;
+    expect(d).toMatchObject({ recipient: "Fellowship (the Pylot maintainers)", infrastructure: "Cloudflare", endpoint: "https://pylot-counts.fellowshipdev.workers.dev/v1/day", schemaVersion: ANALYTICS_SCHEMA_VERSION });
+    expect(d.purposes.length).toBeGreaterThan(0);
+    for (const period of ["35 days", "30 more days", "65 days in all", "40 days", "fewer than 5"]) expect(d.retention).toContain(period);
+    expect(d.fields).toHaveLength(ANALYTICS_FIELDS.length);
+    ANALYTICS_FIELDS.forEach((f, i) => expect(d.fields[i]).toContain(`${f.key}: ${f.values}`));
   });
 });
 
-describe("analytics consent", () => {
-  const now = new Date("2026-10-02T00:00:00Z");
-  it("is off without a record, active with a current record, and stale after the schema grows", () => {
-    expect(evaluateAnalyticsConsent(undefined)).toMatchObject({ state: "off", send: false });
-    expect(evaluateAnalyticsConsent({ schemaVersion: ANALYTICS_SCHEMA_VERSION, consentedAt: now.toISOString() })).toMatchObject({ state: "active", send: true });
-    expect(evaluateAnalyticsConsent({ schemaVersion: ANALYTICS_SCHEMA_VERSION - 1, consentedAt: now.toISOString() })).toMatchObject({ state: "renewal_required", send: false });
+describe("consent", () => {
+  const now = new Date("2027-01-05T00:00:00Z");
+  const consent = consentFor(ANALYTICS_DISCLOSURE, now);
+
+  it("is off without a record and active for what was accepted", () => {
+    expect(evaluateAnalyticsConsent(undefined, ANALYTICS_DISCLOSURE)).toEqual({ state: "off", send: false });
+    expect(evaluateAnalyticsConsent(consent, ANALYTICS_DISCLOSURE)).toEqual({ state: "active", send: true });
+  });
+
+  it("covers nothing else: any difference in what is in force reads as off", () => {
+    const d = ANALYTICS_DISCLOSURE;
+    const changes: [Partial<AnalyticsDisclosure>, string][] = [
+      [{ recipient: "Someone Else" }, "recipient"],
+      [{ endpoint: "https://other.example.test/v1/day" }, "endpoint"],
+      [{ schemaVersion: 4 }, "schema"],
+      [{ schemaVersion: 2 }, "schema"],
+      [{ infrastructure: "Another Cloud" }, "disclosure"],
+      [{ purposes: [...d.purposes, "sell it"] }, "disclosure"],
+      [{ purposes: d.purposes.slice(1) }, "disclosure"],
+      [{ retention: "forever" }, "disclosure"],
+      [{ fields: [...d.fields, "one more"] }, "disclosure"],
+      [{ fields: d.fields.slice(1) }, "disclosure"],
+    ];
+    for (const [over, reason] of changes) expect(evaluateAnalyticsConsent(consent, { ...d, ...over }), JSON.stringify(over).slice(0, 60)).toEqual({ state: "renewal_required", send: false, reason });
+    // Records of the earlier format, with or without a recipient.
+    expect(evaluateAnalyticsConsent({ schemaVersion: 2, consentedAt: now.toISOString() } as never, d)).toMatchObject({ send: false });
+    expect(evaluateAnalyticsConsent({ schemaVersion: 3, consentedAt: now.toISOString() } as never, d)).toMatchObject({ send: false });
   });
 });

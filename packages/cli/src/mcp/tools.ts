@@ -82,6 +82,8 @@ export interface ToolOutcome {
   text: string;
   structured: Record<string, unknown>;
   isError: boolean;
+  /** The call found everything as it asked for and did nothing, for the opt-in counts (observe.ts). Not part of the answer. */
+  idle?: true;
 }
 
 type JsonSchema = Record<string, unknown>;
@@ -290,6 +292,8 @@ function result(text: string, fields: Fields, isError = false): ToolOutcome {
   Object.assign(structured, fields);
   return { text, structured, isError };
 }
+
+const idle = (out: ToolOutcome): ToolOutcome => ({ ...out, idle: true });
 
 /** A next step followed by what this session does while it waits (L1/L2), on hosts that have either. */
 function withWake(step: string, host: Host | undefined): string {
@@ -1076,7 +1080,7 @@ export function toolDefs(): ToolDef[] {
         const provider = await env.provider();
         if (!provider.capabilities.suspendResume || !provider.suspend) throw new CapabilityError(provider.name, "suspend");
         if (!info || !isLiveDevbox(info.state)) throw new DevboxUnavailable(id, info?.state ?? "unknown", `devbox ${id} is ${info?.state ?? "unknown"}`);
-        if (info.state === "suspended" || info.state === "suspending") return result(`devbox ${id} is already ${info.state}`, { devbox: id, region, status: info.state, exit: EXIT.DONE, next_step: `call resume with devbox ${id} to continue` });
+        if (info.state === "suspended" || info.state === "suspending") return idle(result(`devbox ${id} is already ${info.state}`, { devbox: id, region, status: info.state, exit: EXIT.DONE, next_step: `call resume with devbox ${id} to continue` }));
         await provider.suspend(id);
         return result(`suspending ${id}`, { devbox: id, region, status: "suspending", exit: EXIT.DONE, next_step: `call resume with devbox ${id} to continue` });
       },
@@ -1094,7 +1098,7 @@ export function toolDefs(): ToolDef[] {
         const provider = await env.provider();
         const state = info?.state ?? "unknown";
         if (state === "ready" || state === "booting" || state === "resuming")
-          return result(`devbox ${id} is already ${state}`, { devbox: id, region, status: state, exit: EXIT.DONE, next_step: state === "ready" ? null : `call wait with devbox ${id} and target "ready"` });
+          return idle(result(`devbox ${id} is already ${state}`, { devbox: id, region, status: state, exit: EXIT.DONE, next_step: state === "ready" ? null : `call wait with devbox ${id} and target "ready"` }));
         if (state !== "suspended" && state !== "suspending") throw new DevboxUnavailable(id, state, `devbox ${id} is ${state}; only a suspended devbox resumes in place`);
         if (!provider.capabilities.suspendResume || !provider.resume) throw new CapabilityError(provider.name, "resume");
         await provider.resume(id);
@@ -1143,7 +1147,7 @@ export function toolDefs(): ToolDef[] {
         const { id, info } = await mutateTarget(env, a.devbox as string, { allowUnknown: true });
         if (!info || info.state === "terminated") {
           await env.ops.observeTerminated(info);
-          return result(`devbox ${id} is already gone`, { devbox: id, region, status: "terminated", exit: EXIT.DONE, checkpoint: "none", verified: true, state_reason: displayStateReason(info?.stateReason) ?? null });
+          return idle(result(`devbox ${id} is already gone`, { devbox: id, region, status: "terminated", exit: EXIT.DONE, checkpoint: "none", verified: true, state_reason: displayStateReason(info?.stateReason) ?? null }));
         }
         let checkpoint = "none";
         let note: string | null = null;

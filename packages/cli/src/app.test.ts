@@ -511,9 +511,8 @@ describe("up", () => {
       harnessAccess: "direct",
       codexBackend: "chatgpt",
       source: "clone",
-      // Ordinary metadata capture is on by default; private context and debug are not requested.
-      capture: { v: 1, metadata: true, context: false, namespace: "pylot-devboxes" },
-      telemetry: true,
+      // Ordinary metadata capture is off by default; private context and debug are not requested.
+      capture: { v: 1, metadata: false, context: false, namespace: "pylot-devboxes" },
     });
     expect(c.tags![TAGS.model]).toBe("gpt-5-codex");
     expect(JSON.stringify(c.tags)).not.toContain(payload.runtimeControlToken);
@@ -604,7 +603,7 @@ describe("up", () => {
     expect(t.provider.created[0]!.harness).toBe("codex");
   });
 
-  it("asks for metadata capture by default; context and debug capture only when the operator chose them", async () => {
+  it("skips metadata capture by default; context and debug capture only when the operator chose them", async () => {
     const boot = async (config: Record<string, unknown>, ...flags: string[]) => {
       const t = setup({ config });
       t.provider.builds = [succeeded("b1", ago(10))];
@@ -612,13 +611,14 @@ describe("up", () => {
       return JSON.parse(t.provider.created[0]!.bootPayload) as BootPayload;
     };
     const def = await boot({});
-    expect(def.capture).toEqual({ v: 1, metadata: true, context: false, namespace: "pylot-devboxes" });
-    expect(def.telemetry).toBe(true);
+    expect(def.capture).toEqual({ v: 1, metadata: false, context: false, namespace: "pylot-devboxes" });
+    expect(def).not.toHaveProperty("telemetry");
+    expect(await boot({ telemetry: true })).toMatchObject({ telemetry: true, capture: { metadata: true, context: false } });
     const off = await boot({ telemetry: false });
     expect(off.capture).toEqual({ v: 1, metadata: false, context: false, namespace: "pylot-devboxes" });
     expect(off).not.toHaveProperty("telemetry");
-    expect((await boot({ captureContext: true })).capture).toEqual({ v: 1, metadata: true, context: true, namespace: "pylot-devboxes" });
-    const debug = await boot({}, "--capture-debug", "Bash,Read", "--capture-debug-hours", "2");
+    expect((await boot({ telemetry: true, captureContext: true })).capture).toEqual({ v: 1, metadata: true, context: true, namespace: "pylot-devboxes" });
+    const debug = await boot({ telemetry: true }, "--capture-debug", "Bash,Read", "--capture-debug-hours", "2");
     expect(debug.capture).toMatchObject({ context: false, debug: { tools: ["Bash", "Read"], until: expect.any(String) } });
     // Neither setting is analytics: the boot payload has no analytics field at all.
     expect(JSON.stringify(debug)).not.toMatch(/analytics/i);
@@ -631,15 +631,15 @@ describe("up", () => {
       expect(await t.run("devbox", "up", "web", ...flags)).toBe(0);
       return t.sessions[0]!.capture as { context: boolean; debug: boolean; debugUntil?: number; debugTools?: string[] };
     };
-    expect(await mint({ captureContext: true })).toEqual({ context: true, debug: false });
+    expect(await mint({ telemetry: true, captureContext: true })).toEqual({ context: true, debug: false });
     expect(await mint({ telemetry: false, captureContext: true })).toEqual({ context: false, debug: false });
-    const d = await mint({}, "--capture-debug", "Bash", "--capture-debug-hours", "2");
+    const d = await mint({ telemetry: true }, "--capture-debug", "Bash", "--capture-debug-hours", "2");
     expect(d).toMatchObject({ context: false, debug: true, debugTools: ["Bash"] });
     expect(d.debugUntil).toBe(Math.floor(NOW.getTime() / 1000) + 2 * 3600);
   });
 
-  it("warns when metadata is on by default but the image's runtime predates capture settings (it writes the older traces)", async () => {
-    const t = setup();
+  it("warns when metadata is enabled but the image's runtime predates capture settings (it writes the older traces)", async () => {
+    const t = setup({ config: { telemetry: true } });
     t.provider.builds = [succeeded("b1", ago(10))];
     t.runtime.statuses = [{ runtime: { version: "2.6.0", capabilities: ["status.runtime", "turn.sse.resume", "stream", "telemetry.trace"] } }];
     expect(await t.run("devbox", "up", "web", "--wait")).toBe(0);
@@ -647,12 +647,12 @@ describe("up", () => {
   });
 
   it("warns when context capture is on and the deployed broker does not serve the context route", async () => {
-    const t = setup({ config: { captureContext: true } });
+    const t = setup({ config: { telemetry: true, captureContext: true } });
     t.provider.builds = [succeeded("b1", ago(10))];
     (t.deps.broker as BrokerClient).version = async () => ({ kind: "ok", info: { apiVersion: 3, features: ["version", "native-direct", "workload-secrets", "workload-secret-declarations"], minClientApi: 1 } });
     expect(await t.run("devbox", "up", "web")).toBe(0);
     expect(t.stderr()).toMatch(/context capture is on, but the deployed broker does not serve it.*cdk deploy/);
-    const current = setup({ config: { captureContext: true } });
+    const current = setup({ config: { telemetry: true, captureContext: true } });
     current.provider.builds = [succeeded("b1", ago(10))];
     (current.deps.broker as BrokerClient).version = async () => ({ kind: "ok", info: { apiVersion: 3, features: ["version", "native-direct", "telemetry-context", "workload-secrets", "workload-secret-declarations"], minClientApi: 1 } });
     expect(await current.run("devbox", "up", "web")).toBe(0);
@@ -664,6 +664,8 @@ describe("up", () => {
     t.provider.builds = [succeeded("b1", ago(10))];
     expect(await t.run("devbox", "up", "web", "--capture-debug", "Bash")).toBe(2);
     expect(await t.run("devbox", "up", "web", "--capture-debug", "Bash", "--capture-debug-hours", "99")).toBe(2);
+    expect(await t.run("devbox", "up", "web", "--capture-debug", "Bash", "--capture-debug-hours", "2")).toBe(2);
+    expect(t.stderr()).toContain("config set telemetry true");
     expect(t.sessions).toEqual([]);
   });
 
@@ -679,12 +681,12 @@ describe("up", () => {
     expect(await cur.run("devbox", "up", "web", "--wait")).toBe(0);
     expect(cur.stderr()).not.toMatch(/predates agent traces/);
     // Context capture was requested but the runtime only writes the older traces: say that no context will be captured.
-    const ctx = setup({ config: { captureContext: true } });
+    const ctx = setup({ config: { telemetry: true, captureContext: true } });
     ctx.provider.builds = [succeeded("b1", ago(10))];
     ctx.runtime.statuses = [{ runtime: { version: "2.6.0", capabilities: ["status.runtime", "turn.sse.resume", "stream", "telemetry.trace"] } }];
     expect(await ctx.run("devbox", "up", "web", "--wait")).toBe(0);
     expect(ctx.stderr()).toMatch(/predates capture settings, so no private context will be captured/);
-    const capable = setup({ config: { captureContext: true } });
+    const capable = setup({ config: { telemetry: true, captureContext: true } });
     capable.provider.builds = [succeeded("b1", ago(10))];
     capable.runtime.statuses = [{ runtime: { version: "2.7.0", capabilities: ["status.runtime", "turn.sse.resume", "stream", "telemetry.trace", "telemetry.capture"] } }];
     expect(await capable.run("devbox", "up", "web", "--wait")).toBe(0);
@@ -2091,15 +2093,15 @@ describe("misc", () => {
     expect(t.stdout()).toMatch(/bucket\s+my-bucket/);
   });
 
-  it("config shows telemetry on by default and captureContext off", async () => {
+  it("config shows telemetry off by default and captureContext off", async () => {
     const t = setup();
     await t.run("devbox", "config");
-    expect(t.stdout()).toMatch(/telemetry\s+true\s+default/);
+    expect(t.stdout()).toMatch(/telemetry\s+false\s+default/);
     expect(t.stdout()).toMatch(/captureContext\s+false\s+default/);
     const j = setup();
     await j.run("devbox", "config", "--json");
     const values = (JSON.parse(j.stdout()) as { values: Record<string, unknown> }).values;
-    expect(values.telemetry).toEqual({ value: true, source: "default" });
+    expect(values.telemetry).toEqual({ value: false, source: "default" });
     expect(values.captureContext).toEqual({ value: false, source: "default" });
     const off = setup({ config: { telemetry: false } });
     await off.run("devbox", "config");
@@ -4097,5 +4099,69 @@ describe("offline profile fit", () => {
       ["lambda", "--require", "guest-claude", "guest-codex"],
       ["lambda", "--require", "invented"], ["lambda"], ["other", "--require", "files"],
     ]) expect(await setup().run("fit", ...args)).toBe(2);
+  });
+});
+
+describe("what each command reports to the opt-in counts", () => {
+  /** The events of one command line, as analytics.ts would receive them. */
+  async function events(t: ReturnType<typeof setup>, ...args: string[]) {
+    const notes: Record<string, unknown>[] = [];
+    t.deps.analytics = { counts: { note: (e: Record<string, unknown>) => void notes.push(e) } as never, io: () => { throw new Error("unused"); } };
+    const code = await t.run(...args);
+    return { code, notes: notes.map(({ surface, route, ...e }) => { expect([surface, route]).toEqual(["cli", "local"]); return e; }) };
+  }
+  const boot = expect.stringMatching(/^boot:./);
+  const withBuild = () => { const t = setup(); t.provider.builds = [succeeded("b1", ago(3600))]; return t; };
+
+  it("up: attempted, created, ready", async () => {
+    const t = withBuild();
+    expect(await events(t, "devbox", "up", "web", "--wait")).toEqual({ code: 0, notes: [{ did: "create_attempted" }, { did: "created", began: boot }, { did: "ready", key: boot }] });
+  });
+
+  it("up: the stage that failed, and never the error", async () => {
+    const cases: [string, (t: ReturnType<typeof setup>) => void, Record<string, unknown>[]][] = [
+      ["setup", (t) => { t.provider.builds = []; }, [{ did: "create_attempted" }, { failed: "setup" }]],
+      ["setup", (t) => { t.deps.provider = async () => { throw new Error("no such module: private detail"); }; }, [{ did: "create_attempted" }, { failed: "setup" }]],
+      ["auth", (t) => { t.provider.createErrors = [new DevboxProviderError("AccessDeniedException: not authorized", "permanent", { cause: Object.assign(new Error("x"), { name: "AccessDeniedException" }) } as never)]; }, [{ did: "create_attempted" }, { failed: "auth" }]],
+      ["quota", (t) => { t.provider.createErrors = [new QuotaExceededError("no memory left: private detail")]; }, [{ did: "create_attempted" }, { failed: "quota" }]],
+      ["create", (t) => { t.provider.createErrors = [new DevboxProviderError("private detail", "permanent")]; }, [{ did: "create_attempted" }, { failed: "create" }]],
+      ["boot", (t) => { t.runtime.statuses = [{ phase: "failed", error: "private detail" }]; }, [{ did: "create_attempted" }, { did: "created", began: boot }, { failed: "boot", key: boot }, { did: "cleanup" }]], // up stops a box that did not boot.
+    ];
+    for (const [name, arrange, notes] of cases) {
+      const t = withBuild();
+      arrange(t);
+      const r = await events(t, "devbox", "up", "web", "--wait");
+      expect(r.code, name).not.toBe(0);
+      expect(r.notes, name).toEqual(notes);
+      expect(JSON.stringify(r.notes)).not.toContain("private");
+    }
+  });
+
+  it("exec, prompt and wait: how the turn ended", async () => {
+    const t = setup();
+    t.provider.boxes = [box(ID_A)];
+    t.runtime.turnList = [turn("x-new", { kind: "exec", exec: { exitCode: 0 } as never }), turn("t-new"), turn("t-bad", { status: "failed", error: "private detail" })];
+    t.runtime.streams = { "t-new": [{ type: "done", exitCode: 0 }], "x-new": [{ type: "done", exitCode: 0 }] };
+    expect((await events(t, "devbox", "prompt", ID_A, "private words", "--wait")).notes).toEqual([{ began: "t-new" }, { did: "useful_turn", key: "t-new" }]);
+    expect((await events(t, "devbox", "wait", ID_A, "t-bad")).notes).toEqual([{ failed: "turn", key: "t-bad" }]);
+    expect((await events(t, "devbox", "prompt", ID_A, "private words")).notes).toEqual([{ began: "t-new" }]);
+  });
+
+  it("down: confirmed or not, and a mistyped id is nothing", async () => {
+    const t = setup();
+    t.provider.boxes = [box(ID_A)];
+    t.provider.terminateResults = [{ verified: true, state: "terminated", stateReason: "Success." }];
+    expect((await events(t, "devbox", "down", ID_A)).notes).toEqual([{ did: "cleanup" }]);
+    expect(await events(t, "devbox", "down", "zzzz")).toMatchObject({ code: expect.any(Number), notes: [] });
+    const u = setup();
+    u.provider.boxes = [box(ID_A)];
+    u.provider.terminateResults = [{ verified: false, state: "terminating" } as TerminateResult];
+    expect((await events(u, "devbox", "down", ID_A)).notes).toEqual([{ failed: "cleanup" }]);
+  });
+
+  it("reading and looking report nothing", async () => {
+    const t = withBuild();
+    t.provider.boxes = [box(ID_A)];
+    for (const args of [["ls"], ["status", ID_A], ["recipe", "ls"], ["builds"], ["capture"], ["turns", ID_A]]) expect((await events(t, "devbox", ...args)).notes, args.join(" ")).toEqual([]);
   });
 });

@@ -31,6 +31,8 @@ import {
   type TurnStatus,
   TURN_STREAM_END_EVENT,
 } from "@pylot-devboxes/core";
+import type { Counts, Reached } from "../analytics.js";
+import { observeResult } from "./observe.js";
 import { UNMANAGED_TAG } from "../app.js";
 import type { CliConfig, RegionProfile } from "../config.js";
 import { memoryRegionCache } from "../regions.js";
@@ -360,7 +362,7 @@ const recipes: RecipeStore = {
   },
 };
 
-async function connect(s: Shared, opts: { client?: string; env?: Record<string, string>; runtimeClient?: RuntimeClientFactory; clock?: Clock; regions?: McpRegions } = {}) {
+async function connect(s: Shared, opts: { client?: string; env?: Record<string, string>; runtimeClient?: RuntimeClientFactory; clock?: Clock; regions?: McpRegions; counts?: Counts } = {}) {
   const config: CliConfig = { provider: "lambda-microvm", recipesDir: "/r", region: "us-east-1", brokerDevboxUrl: "https://broker.example" };
   const handle = createMcpServer({
     version: "9.9.9",
@@ -374,6 +376,7 @@ async function connect(s: Shared, opts: { client?: string; env?: Record<string, 
     stateDir: s.stateDir,
     newId: () => NEW_ID,
     ...(opts.regions ? { regions: opts.regions } : {}),
+    ...(opts.counts ? { counts: opts.counts } : {}),
   });
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
   await handle.server.connect(serverSide);
@@ -1850,5 +1853,89 @@ describe("pylot mcp region profiles (U11)", () => {
     expect(r.structuredContent.region).toBeNull();
     const one = await t.call("ls", { region: "us-east-2" });
     expect((one.structuredContent.devboxes as unknown[]).length).toBe(1);
+  });
+});
+
+describe("opt-in counts", () => {
+  async function counting(over: Partial<Counts> = {}) {
+    const s = await shared();
+    const notes: Omit<Reached, "surface" | "route">[] = [];
+    let flushes = 0;
+    const counts = {
+      note: ({ surface, route, ...e }: Reached) => { expect([surface, route]).toEqual(["mcp", "aws"]); notes.push(e); },
+      flush: async () => void flushes++,
+      ...over,
+    } as unknown as Counts;
+    const c = await connect(s, { counts });
+    /** One call, then what it recorded. */
+    const seen = async (name: string, args: Record<string, unknown>) => {
+      const r = await c.call(name, args);
+      await flush();
+      return { exit: r.structuredContent.exit, notes: notes.splice(0) };
+    };
+    return { ...s, ...c, seen, flushes: () => flushes };
+  }
+
+  it("no tool, argument or description lets an agent see or change the choice", async () => {
+    const { tools } = await counting();
+    expect(tools.length).toBeGreaterThan(10);
+    expect(JSON.stringify(tools)).not.toMatch(/analytics|usage counts|opt[- ]?in|consent|enroll/i);
+  });
+
+  it("records what a call reached and ignores the ones that only look", async () => {
+    const t = await counting();
+    t.provider.set(ID_A, { runtime: { version: "2.1.0", capabilities: ["status.runtime", "turn.sse.resume", "exec"] } });
+    for (const [name, args] of [["ls", {}], ["status", { devbox: ID_A }], ["turns", { devbox: ID_A }]] as const) expect((await t.seen(name, args)).notes, name).toEqual([]);
+    expect(await t.seen("up", { recipe: "web" })).toEqual({ exit: 0, notes: [{ did: "create_attempted" }, { did: "created", began: `boot:${NEW_ID}`, op: `up:${NEW_ID}` }] });
+    expect((await t.seen("prompt", { devbox: ID_A, text: "private words" })).notes).toEqual([{ began: TURN }]);
+    t.runtime.finish(TURN, "done");
+    expect((await t.seen("turn", { devbox: ID_A, turn: TURN })).notes).toEqual([{ did: "useful_turn", key: TURN }]);
+    expect(await t.seen("exec", { devbox: ID_A, argv: ["private", "command"] })).toEqual({ exit: 0, notes: [{ began: EXEC_ID }] });
+    t.runtime.finish(EXEC_ID, "done", { exec: { exitCode: 2 } as never });
+    expect((await t.seen("turn", { devbox: ID_A, turn: EXEC_ID })).notes).toEqual([{ failed: "command", key: EXEC_ID }]);
+    expect((await t.seen("down", { devbox: ID_A })).notes).toEqual([{ did: "cleanup", op: `down:${ID_A}` }]);
+    // Repeating it finds it gone: confirmed, and no second operation under any name.
+    expect((await t.seen("down", { devbox: ID_A })).notes).toEqual([{ did: "cleanup" }]);
+    expect(t.flushes()).toBeGreaterThan(5);
+  });
+
+  it("knows every tool: which are operations, which only start one and which only look", async () => {
+    const { tools } = await counting();
+    const box = { devbox: ID_A, exit: 0 };
+    const good: Record<string, Record<string, unknown>> = {
+      up: box, prompt: { ...box, turn: TURN }, exec: { ...box, exec: EXEC_ID }, wait: { ...box, turn: TURN, status: "done" }, turn: { ...box, turn: TURN, status: "done" },
+      down: { ...box, verified: true }, abort: { ...box, turn: TURN, status: "aborted" }, secrets_set: { exit: 0, operation_id: "o1" }, recipe_sync: { exit: 0, results: [{ unchanged: false }] },
+    };
+    const kind = (name: string, idle?: true) => {
+      const o = observeResult(name, undefined, { structured: good[name] ?? { ...box, status: "done" }, ...(idle ? { idle } : {}) });
+      return o?.op ? "operation" : o?.began ? "starts one" : o ? "sees an end" : "looks";
+    };
+    expect(Object.fromEntries(tools.map((t) => [t.name, kind(t.name)]))).toEqual({
+      up: "operation", down: "operation", suspend: "operation", resume: "operation", persist: "operation", rerun: "operation", abort: "operation", secrets_set: "operation", recipe_sync: "operation",
+      prompt: "starts one", exec: "starts one", wait: "sees an end", turn: "sees an end",
+      ls: "looks", status: "looks", turns: "looks", logs: "looks", secrets_list: "looks", wake_check: "looks",
+    });
+    // A call that changed nothing is none, and neither is one that failed.
+    for (const name of ["suspend", "resume", "down"]) expect(kind(name, true), name).not.toBe("operation");
+    expect(observeResult("recipe_sync", undefined, { structured: { exit: 0, results: [{ unchanged: true }] } })).toBeUndefined();
+    for (const name of ["suspend", "resume", "persist", "rerun", "abort", "secrets_set", "recipe_sync"]) expect(observeResult(name, undefined, { structured: { ...good[name], ...box, exit: 1 } }), name).toBeUndefined();
+    expect(observeResult("abort", undefined, { structured: { ...box, exit: 1, turn: TURN, status: "done" } })).toBeUndefined();
+  });
+
+  it("names the stage of a failure and not a mistaken call", async () => {
+    const t = await counting();
+    t.provider.createErrors = [new DevboxProviderError("private detail", "permanent")];
+    expect((await t.seen("up", { recipe: "web" })).notes).toEqual([{ did: "create_attempted" }, { failed: "create" }]);
+    expect((await t.seen("up", { recipe: "nope" })).notes).toEqual([{ did: "create_attempted" }, { failed: "setup" }]);
+    expect((await t.seen("up", { recipe: 7 })).notes).toEqual([]);
+    expect((await t.seen("down", { devbox: "zzzz" })).notes).toEqual([]);
+    expect((await t.seen("no_such_tool", {})).notes).toEqual([]);
+  });
+
+  it("gives the same result, without waiting, when sending hangs", async () => {
+    const plain = await (await connect(await shared())).call("ls", {});
+    const t = await counting({ flush: () => new Promise(() => undefined) });
+    const r = await t.call("ls", {});
+    expect(r).toEqual(plain);
   });
 });

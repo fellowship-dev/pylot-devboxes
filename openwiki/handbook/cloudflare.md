@@ -389,7 +389,9 @@ deploy.
 
 ## Private skill telemetry
 
-For a deployment with a digest-pinned compatible runtime, set
+For client and selector removal see [local removal](agent-install.md#update-and-remove-local-integrations).
+
+Skill reporting is off without an activation time. This is a Worker-wide operator choice, independent of the AWS CLI telemetry flag. Tell users before enabling it. For a deployment with a digest-pinned compatible runtime, set
 `PYLOT_SKILL_TELEMETRY_SINCE` to the UTC activation instant with milliseconds.
 New Claude and Codex boxes report skill observations and trace summaries to
 the existing private registry. Export with the existing operator access:
@@ -402,9 +404,19 @@ pylot-cloudflare devbox export --all --format json --limit 1000 \
 The export reports the pre-activation gap and missing finished-turn summaries.
 It excludes prompts, responses, tool arguments, results, and private context.
 A failed load contributes no use. The registry retains observations after the
-box terminates, and retrying a report keeps the same records. To roll back
-capture, restore the prior Worker version. Carry forward the activation instant
-on later deployments so the existing coverage boundary stays visible.
+box terminates, and retrying a report keeps the same records. To stop, remove
+`PYLOT_SKILL_TELEMETRY_SINCE` and redeploy the Worker. This closes report and
+export routes. Replace existing boxes to stop attempts from old runtimes.
+The operator's registry stores skill names, IDs, outcomes, timestamps and
+turn summaries. The 90-day stopped-box inventory limit does not purge these
+rows. Skill and usage ledgers have no automatic expiry or per-user erase
+command. Arrange deletion with the registry owner before opting in if you
+require a deadline. Retiring registry storage affects other users and accounting.
+Stopping skill reporting leaves service-side turn accounting in place.
+Removing a client neither deletes these records nor stops running boxes.
+The client sends requested operations to the configured Worker. The guest
+reports to its broker. Nothing goes to the Pylot maintainers unless a person
+turns on [usage counts](../reference/usage-counts.md) at a terminal.
 
 ## Use it
 

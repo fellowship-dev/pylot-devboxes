@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -10,6 +9,9 @@ import { findProfile, profileSupports, type CliConfig, type RegionProfile } from
 import { chooseRegion, locateDevbox, noRegionError, providerHeadroom, RegionUnreadable, type HeadroomCheck, type RegionCache, type RegionSkip } from "../regions.js";
 import { EXIT } from "../exit-codes.js";
 import { createOps, DevboxUnavailable, NoHeadroom, UsageError, UserError, type Clock, type Ops, type OpsDeps, type UpOptions } from "../ops/index.js";
+import type { Counts, Reached } from "../analytics.js";
+import { routeOf, setupFailure } from "../analytics-stage.js";
+import { observeFailure, observeResult } from "./observe.js";
 import type { RecipeStore } from "../recipes.js";
 import type { RuntimeClientFactory } from "../runtime-client.js";
 import { syncTargets } from "../secrets.js";
@@ -52,6 +54,8 @@ export interface McpDeps {
   /** PYLOT_MCP_TOOLS and PYLOT_MCP_WAIT_MAX_S are read from here. */
   env: Record<string, string | undefined>;
   stateDir: string;
+  /** Opt-in counts (analytics.ts): what each call reached, when a person turned them on. No tool can. */
+  counts?: Counts;
   /** Diagnostics (stderr). */
   log?: (line: string) => void;
   newId?: () => string;
@@ -72,12 +76,6 @@ export interface McpRegions {
   broker(p: RegionProfile): Promise<BrokerClient>;
   cache?: RegionCache;
   headroom?: HeadroomCheck;
-}
-
-/** Where turn files go: PYLOT_DEVBOXES_STATE_DIR, else $XDG_STATE_HOME/pylot-devboxes, else ~/.local/state/pylot-devboxes. */
-export function defaultStateDir(env: Record<string, string | undefined>, home: string): string {
-  if (env.PYLOT_DEVBOXES_STATE_DIR) return env.PYLOT_DEVBOXES_STATE_DIR;
-  return join(env.XDG_STATE_HOME || join(home, ".local", "state"), "pylot-devboxes");
 }
 
 /**
@@ -150,13 +148,18 @@ export function createMcpServer(deps: McpDeps): McpServerHandle {
       .notification({ method: CHANNEL_METHOD, params: { content: `pylot devbox ${devboxId} turn ${turnId} ${status}`, meta: { devbox_id: devboxId, turn_id: turnId, status } } })
       .catch((err: unknown) => log(`channel push failed: ${(err as Error).message}`));
   };
+  const count = (config: CliConfig, e: Omit<Reached, "surface" | "route"> | undefined) => {
+    if (e) deps.counts?.note({ surface: "mcp", route: routeOf(config), ...e });
+  };
+  const tagged = <A extends unknown[], T>(f: (...a: A) => Promise<T>) => (...a: A) => f(...a).catch((err: unknown) => { throw setupFailure(err); });
   /** One tool env, ops and endpoint cache per region; the turn watchers are shared. */
-  const makeEnv = (config: CliConfig, provider: () => Promise<DevboxProvider>, broker: () => Promise<BrokerClient>, peers?: OpsDeps["peers"], profile?: string): ToolEnv => {
+  const makeEnv = (config: CliConfig, openProvider: () => Promise<DevboxProvider>, openBroker: () => Promise<BrokerClient>, peers?: OpsDeps["peers"], profile?: string): ToolEnv => {
+    const [provider, broker] = [tagged(openProvider), tagged(openBroker)];
     const ops: Ops = createOps({ provider, broker, runtimeClient: deps.runtimeClient, clock: deps.clock, config, newId: deps.newId ?? newDevboxId, ...(peers ? { peers } : {}) });
     return {
       ops,
       provider,
-      recipes: deps.recipes,
+      recipes: { ...deps.recipes, load: tagged((name: string) => deps.recipes.load(name)) },
       ...(profile ? { profile } : {}),
       ...(deps.version ? { clientVersion: deps.version } : {}),
       ...(deps.logs ? { logs: deps.logs } : {}),
@@ -279,11 +282,16 @@ export function createMcpServer(deps: McpDeps): McpServerHandle {
     const devbox = typeof args.devbox === "string" ? args.devbox : null;
     let region = (regions ? regions.default.region : deps.config.region) ?? null;
     let out: ToolOutcome;
+    let config = deps.config;
+    let reached: ReturnType<typeof observeResult>;
+    let started = false;
     const ticker = new AbortController();
     try {
       if (!entry) throw new UsageError(`unknown tool "${req.params.name}"${deps.env.PYLOT_MCP_TOOLS === "read" ? " (PYLOT_MCP_TOOLS=read exposes the read-only tools only)" : ""}`);
       const valid = entry.check(args);
       if (!valid.valid) throw new UsageError(`invalid arguments for ${entry.def.name}: ${valid.errorMessage}`);
+      started = true;
+      if (entry.def.name === "up") count(config, { did: "create_attempted" });
       const token = extra._meta?.progressToken;
       if (entry.def.blocking && token !== undefined) void progress(token, ticker.signal, (n) => extra.sendNotification({ method: "notifications/progress", params: { progressToken: token, progress: n, message: `${entry.def.name}: still waiting` } }));
       if (regions && entry.def.name === "ls" && args.region === undefined) {
@@ -296,7 +304,8 @@ export function createMcpServer(deps: McpDeps): McpServerHandle {
         let routed: Awaited<ReturnType<typeof route>>;
         for (;;) {
           routed = await route(entry.def.name, args, tried);
-          region = routed.env.config.region ?? null;
+          config = routed.env.config;
+          region = config.region ?? null;
           try {
             out = await entry.def.run(routed.args, routed.env, { signal: extra.signal, ...(routed.resolved ? { resolved: routed.resolved } : {}) });
             break;
@@ -309,13 +318,22 @@ export function createMcpServer(deps: McpDeps): McpServerHandle {
         }
         if (routed.profile && entry.def.name === "up" && typeof out.structured.devbox === "string") regions?.cache?.set({ [out.structured.devbox]: routed.profile.name });
       }
+      reached = observeResult(entry.def.name, args.target, out);
     } catch (err) {
+      if (started) reached = observeFailure(req.params.name, args.target, err);
       if (err instanceof RegionUnreadable) region = err.profile.region ?? err.profile.name;
       out = fromError(err, devbox, region);
       // Unexpected failures (not a refusal or a box state) leave a trace on stderr.
       if (out.structured.exit === EXIT.FAILED && !(err instanceof UserError)) log(`${req.params.name}: ${(err as Error)?.stack ?? String(err)}`);
     } finally {
       ticker.abort();
+    }
+    // After the result is on its way: counting never delays or changes it.
+    if (deps.counts) {
+      setImmediate(() => {
+        count(config, reached);
+        void deps.counts!.flush();
+      });
     }
     return { content: [{ type: "text", text: out.text }], structuredContent: out.structured, ...(out.isError ? { isError: true } : {}) };
   });

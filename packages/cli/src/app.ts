@@ -29,6 +29,7 @@ import {
   type DevboxProvider,
   type DiskUsage,
   type HarnessId,
+  type AnalyticsFailStage,
   type BootFailure,
   type Recipe,
   type WorkloadDeclarationsSyncResponse,
@@ -60,10 +61,11 @@ import type { RuntimeClient, RuntimeClientFactory } from "./runtime-client.js";
 import { BUILD_FLAGS, coneArchive, parseSourceDirs, splitBuildFlags, type SourceFetcherFactory } from "./sources.js";
 import { describeTier, diskCell, diskWarning, PRICE_LABEL, recipeTier, tierCell, tierJson, gib, usd, type Tier } from "./pricing.js";
 import { applyLogRetention, buildRetentionTarget } from "./retention.js";
-import { describeCapture, renderCapture } from "./capture.js";
-import { sendAnalytics, type AnalyticsStore } from "./analytics.js";
+import { captureFlags, describeCapture, renderCapture } from "./capture.js";
+import { bootOf, turnReached, type Counts, type EnrollIo, type Reached } from "./analytics.js";
+import { registerAnalytics } from "./analytics-command.js";
+import { failStage, readyReached, routeOf, setupFailure } from "./analytics-stage.js";
 import { exportAll, exportPage, ExportRequestError, EXPORT_MAX_LIMIT, isHealthy, type ExportPage, type ExportSource } from "./export.js";
-import { ANALYTICS_DISCLOSURE, ANALYTICS_SCHEMA_VERSION, buildAnalyticsPayload, consentFor, evaluateAnalyticsConsent, type AnalyticsDisclosure } from "@pylot-devboxes/core";
 import { aggregateUsage, compactNumber, costCell, exportUsageTurns, loadTurnRecords, parseSince, USAGE_GROUPS, type UsageGroupBy, type UsageObjects } from "./usage.js";
 
 export interface Output {
@@ -128,8 +130,8 @@ export interface Deps {
   usage?: () => Promise<UsageObjects>;
   /** Log and bucket readers per region profile for `export`; they use the operator's identity and never contact a devbox. */
   exportSources?: (profiles: RegionProfile[]) => Promise<ExportSource[]>;
-  /** Maintainer analytics (separate consent): the consent record, the published disclosure, and an injectable fetch. */
-  analytics?: { store: AnalyticsStore; disclosure?: AnalyticsDisclosure; fetch?: typeof fetch };
+  /** Opt-in counts for the maintainers (analytics.ts) and the terminal `analytics enable` needs. bin.ts sends after the command. */
+  analytics?: { counts: Counts; io: () => EnrollIo };
   /** Resolves when the operator stops `forward` or `logs --follow` (Ctrl-C). */
   untilInterrupted?: () => Promise<void>;
   runtimeClient: RuntimeClientFactory;
@@ -200,7 +202,7 @@ const BUILD_POLL_MAX_MS = 15_000;
 const BUILD_TIMEOUT_MS = 60 * 60_000;
 const LOG_POLL_MS = 2_000;
 
-export function createProgram(deps: Deps): { program: Command; exitCode(): number } {
+export function createProgram(deps: Deps): { program: Command; exitCode(): number; failed(err: unknown): void } {
   const { out, clock, recipes } = deps;
   /** Lambda MicroVM list prices apply (U13); other providers show no tier or cost. */
   const priced = deps.config.config.provider === "lambda-microvm";
@@ -208,6 +210,17 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
   const newId = deps.newId ?? newDevboxId;
   const st = style(out.color);
   let code: number = EXIT.DONE;
+
+  // ---- opt-in counts: what this command reached (analytics.ts; a no-op unless a person turned them on) ----
+  const reached = (e: Omit<Reached, "surface" | "route"> | undefined) => {
+    if (e) deps.analytics?.counts.note({ surface: "cli", route: routeOf(deps.config.config), ...e });
+  };
+  /** What the command is doing, for a failure it throws. */
+  let during: AnalyticsFailStage | undefined;
+  const failed = (err: unknown) => {
+    const stage = failStage(err, during);
+    if (stage) reached({ failed: stage });
+  };
 
   // ---- regions (KTD11) -------------------------------------------------
   const loaded = deps.config;
@@ -220,12 +233,13 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
   let active: RegionProfile | undefined;
   const current = (): RegionProfile => active ?? selected().profile;
   function perRegion<T>(make: ((p: RegionProfile) => Promise<T>) | undefined, single: Lazy<T>): (p: RegionProfile) => Promise<T> {
-    const one = lazy(single);
+    const built = <V>(f: () => Promise<V>) => () => f().catch((err: unknown) => { throw setupFailure(err); });
+    const one = built(lazy(single));
     const memo = new Map<string, () => Promise<T>>();
     return (p) => {
       if (!make) return one();
       let f = memo.get(p.name);
-      if (!f) memo.set(p.name, (f = lazy(() => make(p))));
+      if (!f) memo.set(p.name, (f = built(lazy(() => make(p)))));
       return f();
     };
   }
@@ -410,12 +424,12 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     out.error(pointer);
   }
 
-  async function resolveTurn(rc: RuntimeClient, prefix: string | undefined): Promise<string> {
+  async function resolveTurn(rc: RuntimeClient, prefix: string | undefined): Promise<TurnSummary> {
     const turns = await rc.turns();
     if (!turns.length) throw new UserError("this devbox has no turns yet");
-    if (!prefix) return newest(turns)[0]!.id;
+    if (!prefix) return newest(turns)[0]!;
     const matches = turns.filter((t) => t.id.startsWith(prefix));
-    if (matches.length === 1) return matches[0]!.id;
+    if (matches.length === 1) return matches[0]!;
     if (matches.length === 0) throw new UserError(`no turn matches "${prefix}"`);
     throw new UserError(`turn "${prefix}" is ambiguous`);
   }
@@ -469,6 +483,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
   };
 
   function readyCode(id: string, r: ReadyResult): number {
+    reached(readyReached(id, r));
     if (r.status === "ready") return EXIT.DONE;
     if (r.status === "not-live") {
       // A provider/VM boot failure: the provider's own reason, never a promised shell (#17).
@@ -495,12 +510,18 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
   }
 
   /** Stream a turn to its end and return its KTD2 exit code; exit 3 (DevboxUnavailable) if the box goes away. */
-  async function streamTurn(id: string, info: DevboxInfo, turnId: string, timeoutSeconds?: number, quiet = false): Promise<number> {
-    const sink: EventSink = quiet ? (e) => void (e.type !== "turn.event" && render(e)) : render;
+  async function streamTurn(id: string, info: DevboxInfo, turnId: string, kind: TurnSummary["kind"], timeoutSeconds?: number, quiet = false): Promise<number> {
+    let exitCode: number | undefined;
+    const show: EventSink = quiet ? (e) => void (e.type !== "turn.event" && render(e)) : render;
+    const sink: EventSink = (e) => {
+      if (e.type === "turn.event" && e.event.type === "done") exitCode = e.event.exitCode;
+      show(e);
+    };
     const r = await ops.streamTurn(id, turnId, sink, { info, ...(timeoutSeconds !== undefined ? { timeoutMs: timeoutSeconds * 1000 } : {}) });
     if (r.result === "timeout") out.error(`turn ${turnId} is still running after ${timeoutSeconds}s; it was left running. Keep waiting: pylot devbox wait ${shortId(id)} ${turnId}\n`);
     else if (r.result === "unreachable") out.error(st.red(`error: runtime unreachable; the outcome of turn ${turnId} is unknown: ${r.error}`) + "\n");
     else if (r.error) out.error(st.red(`error: ${r.error}`) + "\n");
+    reached(turnReached({ id: turnId, kind, status: r.result, exitCode }));
     return r.exitCode;
   }
 
@@ -508,8 +529,8 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
    * Wait for a turn; with --out, print no events, write the stored turn to
    * the file (also when still running at --timeout) and print its summary line.
    */
-  async function waitTurn(id: string, info: DevboxInfo, turnId: string, opts: TurnOutOptions & { timeout?: number }): Promise<number> {
-    const code = await streamTurn(id, info, turnId, opts.timeout, opts.out !== undefined);
+  async function waitTurn(id: string, info: DevboxInfo, turnId: string, kind: TurnSummary["kind"], opts: TurnOutOptions & { timeout?: number }): Promise<number> {
+    const code = await streamTurn(id, info, turnId, kind, opts.timeout, opts.out !== undefined);
     if (opts.out === undefined) return code;
     if (code === EXIT.UNREACHABLE) {
       out.error(`no turn file written: ${opts.out}\n`);
@@ -543,6 +564,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         out.error(`region auto: ${profile.name} ${why}; trying the next region\n`);
       }
     }
+    reached({ did: "created", began: bootOf(r.devboxId) });
     if (multi) deps.regionCache?.set({ [r.devboxId]: profile.name });
     await retainLogs(await providerFor(profile), r.buildId);
     if (!r.ready) return EXIT.DONE;
@@ -577,6 +599,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     }
     try {
       const d = await ops.down(id, { timeoutMs: DOWN_DEFAULT_TIMEOUT_MS });
+      if (d.verified) reached({ did: "cleanup" });
       if (d.verified) out.error(`boot failed; terminated devbox ${shortId(id)} (its logs stay readable: pylot devbox logs ${id}; pass --keep-failed to keep a failed box)\n`);
       else out.error(st.red(`boot failed; termination of ${shortId(id)} requested, not verified (last ${d.state ?? "unknown"}); rerun pylot devbox down ${id}`) + "\n");
     } catch (err) {
@@ -607,7 +630,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
   const report = (text: string, status: number) => { out.write(text); code = status; };
   fitCommand(program, report);
   registerDoctor(program, report);
-  registerTrial(program, report);
+  registerTrial(program, report, deps.analytics?.counts);
 
   const mcp = program
     .command("mcp")
@@ -797,6 +820,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     .option("--regions <list>", 'build in several regions: "all" or comma-separated profile names; prints <region>/<buildId> per region')
     .action(
       action(async (name: string, opts: { wait?: boolean; sourceDir?: string[]; regions?: string }) => {
+        during = "setup";
         const targets = buildTargets(opts.regions);
         const recipe = await recipes.load(name);
         const tier = priced ? recipeTier(recipe.resources) : undefined;
@@ -864,6 +888,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           const code = opts.wait ? await waitBuild(provider, ref.buildId) : EXIT.DONE;
           // Without --wait the group may not exist yet; then the next up sets it.
           await retainLogs(provider, ref.buildId);
+          if (opts.wait) reached(code === EXIT.DONE ? { did: "setup" } : { failed: "setup" });
           return code;
         }
         // Each region builds independently (its own bucket, role and image), and reports on its own;
@@ -884,7 +909,9 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         for (const b of started) if (b.ref) out.write(`${b.p.name}/${b.ref.buildId}\n`);
         const codes = await Promise.all(started.map((b) => (!b.ref ? EXIT.FAILED : opts.wait ? waitBuild(b.provider!, b.ref.buildId, `${b.p.name}/`) : EXIT.DONE)));
         await Promise.all(started.map((b) => (b.ref ? retainLogs(b.provider!, b.ref.buildId) : undefined)));
-        return codes.find((c) => c !== EXIT.DONE) ?? EXIT.DONE;
+        const result = codes.find((c) => c !== EXIT.DONE) ?? EXIT.DONE;
+        if (opts.wait || result !== EXIT.DONE) reached(result === EXIT.DONE ? { did: "setup" } : { failed: "setup" });
+        return result;
       }),
     );
 
@@ -1047,8 +1074,12 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         if (opts.terminateFailed && !opts.wait) throw new UsageError("--terminate-failed applies to up --wait: without --wait, up never terminates the box");
         if (opts.terminateFailed && opts.keepFailed) throw new UsageError("give --keep-failed or --terminate-failed, not both");
         const { profile, config } = selected();
+        during = "setup";
+        reached({ did: "create_attempted" });
         if (name !== LOCAL_WORKSPACE_RECIPE.name || config.provider !== "microsandbox" || config.brokerOperatorUrl || config.brokerDevboxUrl) {
-          return up(await recipes.load(name), opts);
+          const recipe = await recipes.load(name);
+          during = "create";
+          return up(recipe, opts);
         }
         if (opts.harness || opts.model || opts.codexBackend || opts.restoreFrom || opts.captureDebug || opts.captureDebugHours || opts.direct !== undefined || opts.build !== "latest") {
           throw new UsageError("local-workspace supports command execution only. Remove the build, agent, restore or capture option.");
@@ -1070,6 +1101,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           });
           if (build.status !== "succeeded") throw new UserError(build.error ?? "local workspace image build failed");
         }
+        during = "create";
         return up(recipe, { ...opts, resolved: { build } }, profile);
       }),
     );
@@ -1090,14 +1122,16 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
       action(async (prefix: string, text: string[], opts: TurnOutOptions & { model?: string; cwd?: string; wait?: boolean; timeout?: number; resume?: boolean }) => {
         if (opts.out !== undefined) refuseExisting(opts.out, opts.force);
         const { id, info } = await resolveDevbox(prefix);
+        during = "turn";
         const { rc, info: awakeInfo } = await awake(id, info, { resume: opts.resume, resumable: true });
         const res = await rc.prompt({
           prompt: text.join(" "),
           ...(opts.model ? { model: opts.model } : {}),
           ...(opts.cwd ? { cwd: opts.cwd } : {}),
         });
+        reached({ began: res.turnId });
         out.write(res.turnId + "\n");
-        return opts.wait || opts.out !== undefined ? waitTurn(id, awakeInfo, res.turnId, opts) : EXIT.DONE;
+        return opts.wait || opts.out !== undefined ? waitTurn(id, awakeInfo, res.turnId, undefined, opts) : EXIT.DONE;
       }),
     );
 
@@ -1117,7 +1151,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         const { rc, info: awakeInfo } = await awake(id, info);
         const res = await rc.renewAuth();
         out.write(res.turnId + "\n");
-        return opts.wait ? streamTurn(id, awakeInfo, res.turnId) : EXIT.DONE;
+        return opts.wait ? streamTurn(id, awakeInfo, res.turnId, "auth-renew") : EXIT.DONE;
       }),
     );
 
@@ -1142,7 +1176,9 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     .action(
       action(async (prefix: string, argv: string[], opts: { cwd?: string; timeout: number; json?: boolean }) => {
         const { id, info } = await resolveDevbox(prefix);
+        during = "command";
         const { execId } = await ops.startExec(id, { argv, ...(opts.cwd ? { cwd: opts.cwd } : {}), timeoutSeconds: opts.timeout }, { ...(info ? { info } : {}), onEvent: render });
+        reached({ began: execId });
         const live: EventSink = (e) => {
           if (e.type !== "turn.event") return render(e);
           const ev = e.event;
@@ -1151,6 +1187,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           else if (ev.type === "warning") out.error(st.dim(`warning: ${ev.message}`) + "\n");
         };
         const r = await ops.awaitExec(id, execId, opts.json ? (e) => void (e.type !== "turn.event" && render(e)) : live);
+        reached(turnReached({ id: execId, kind: "exec", status: r.result, exitCode: r.command_exit }));
         if (opts.json) writeJson({ exit: r.exit, command_exit: r.command_exit, stdout: r.stdout, stderr: r.stderr, truncated: r.truncated, durationMs: r.durationMs, execId, devbox: id, region: regionNow() });
         if (r.result === "unreachable") out.error(st.red(`error: runtime unreachable; the outcome of exec ${execId} is unknown: ${r.error}`) + "\n" + `see it later: pylot devbox turn ${shortId(id)} ${execId}\n`);
         else if (r.result !== "done" && r.error) out.error(st.red(`error: ${r.error}`) + "\n");
@@ -1169,12 +1206,14 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         if ((await getProvider()).name !== "microsandbox") throw new UsageError(`${direction} requires a local workspace`);
         const { id, info } = await resolveDevbox(prefix);
         if (info?.tags[TAGS.localWorkspace] !== "true") throw new UsageError(`${direction} requires a local workspace`);
+        if (direction === "pull") during = "artifact";
         const receipt = await localTransfer(direction, { source, dest, replace: Boolean(opts.replace) }, async () => {
           const awakeInfo = await ops.ensureAwake(id, { info });
           const lease = Math.floor((Date.parse(awakeInfo.expiresAt ?? "") - clock.now().getTime()) / 1000);
           if (!(lease > 0)) throw new UserError("The workspace has no time left for a transfer");
           return { lease, connect: (fetchImpl) => ops.client(id, { info: awakeInfo, ...(fetchImpl ? { fetchImpl } : {}) }) };
         });
+        if (direction === "pull") reached({ did: "artifact" });
         out.write(receipt.summary + "\n");
         if (receipt.note) out.error(receipt.note + "\n");
       }));
@@ -1192,6 +1231,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
       action(async (prefix: string, stage: RerunStage, opts: { wait?: boolean }) => {
         const { id, info } = await resolveDevbox(prefix);
         await ops.rerun(id, stage, info ? { info } : {});
+        reached({ began: bootOf(id) });
         out.error(`rerun of ${stage} started on devbox ${shortId(id)}${opts.wait ? "" : `; follow it: pylot devbox status ${shortId(id)}`}\n`);
         if (!opts.wait) return EXIT.DONE;
         return readyCode(id, await ops.waitReady(id, render, { wake: false }));
@@ -1235,7 +1275,9 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         if (opts.out !== undefined) refuseExisting(opts.out, opts.force);
         const { id, info } = await resolveDevbox(prefix);
         const { rc, info: awakeInfo } = await awake(id, info, { resume: opts.resume, resumable: true, observe: true });
-        return waitTurn(id, awakeInfo, await resolveTurn(rc, turnPrefix), opts);
+        const turn = await resolveTurn(rc, turnPrefix);
+        if (turn.kind !== "auth-renew") during = turn.kind === "exec" ? "command" : "turn";
+        return waitTurn(id, awakeInfo, turn.id, turn.kind, opts);
       }),
     );
 
@@ -1408,13 +1450,16 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         }
         const { id, info } = await resolveDevbox(prefix);
         const { rc } = await awake(id, info);
-        const turnId = await resolveTurn(rc, turnPrefix);
+        const turnId = (await resolveTurn(rc, turnPrefix)).id;
+        const ended = (t: Pick<TurnSummary, "kind" | "status" | "exec">) => reached(turnReached({ id: turnId, kind: t.kind, status: t.status, exitCode: t.exec?.exitCode }));
         if (opts.out !== undefined) {
           const s = await ops.saveTurn(id, turnId, opts.out, { force: opts.force });
+          ended(s.turn);
           out.write(summaryLine(s) + "\n");
           return s.status === "done" || s.status === "running" || s.status === "queued" ? EXIT.DONE : EXIT.FAILED;
         }
         const t = await rc.turn(turnId);
+        ended(t);
         // turn keeps its historical codes (release pin): failed and aborted both exit FAILED.
         if (opts.json) { writeJson(t); return t.status === "failed" || t.status === "aborted" ? EXIT.FAILED : EXIT.DONE; }
         const now = clock.now();
@@ -1663,6 +1708,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         }
         if (strategy === "native") {
           await provider.resume!(id);
+          reached({ began: bootOf(id) });
           out.write(id + "\n");
           out.error(`resumed ${shortId(id)}\n`);
           return opts.wait ? waitReady(id) : EXIT.DONE;
@@ -1740,6 +1786,8 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           if (err instanceof UserError || err instanceof RegionUnreadable) throw err;
           // The lookup itself failed (throttling, network, denied): the box may still be
           // running, so never report success. Exit 4 when retries ran out, else 1.
+          during = "cleanup";
+          failed(err);
           const transient = err instanceof ResolutionReadExhausted || (err instanceof DevboxProviderError && err.kind === "transient");
           out.error(
             st.red(`down: could not look up devbox ${prefix}: ${(err as Error).message}. Nothing was terminated and its state is unknown; it may still be running (and billing). Retry: pylot devbox down ${prefix}`) + "\n",
@@ -1747,7 +1795,9 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           return transient ? EXIT.UNREACHABLE : EXIT.FAILED;
         }
         const { id, info } = resolved;
+        during = "cleanup";
         if (!info || info.state === "terminated") {
+          if (info) reached({ did: "cleanup" });
           await ops.observeTerminated(info);
           out.error(`devbox ${shortId(id)} is already gone\n`);
           return;
@@ -1755,6 +1805,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         // KTD5: confirm within the deadline, counted from the start of the command.
         const r = await ops.down(id, { timeoutMs: Math.max(0, started + timeoutMs - clock.now().getTime()) });
         const reason = displayStateReason(r.stateReason);
+        reached(r.verified ? { did: "cleanup" } : { failed: "cleanup" });
         if (!r.verified) {
           out.error(
             st.red(`termination requested, not verified within ${timeoutMs / 1000}s (last ${r.state ?? "unknown"}${reason ? `: ${reason}` : ""}); rerun pylot devbox down ${id}`) + "\n",
@@ -1826,9 +1877,9 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           selectionError = (err as Error).message;
         }
         const profileRows = deps.config.profiles?.map((p) => ({ ...p, default: p.name === (deps.config.defaultRegion ?? profiles[0]!.name) }));
-        // telemetry (metadata capture) is on unless set to false; captureContext is off unless set.
+        // telemetry (metadata capture) is off unless set to true; captureContext is off unless set.
         // logRetentionDays shows its default (30) when unset.
-        const shown = (k: (typeof CONFIG_KEYS)[number]) => (k === "telemetry" ? (config.telemetry ?? true) : k === "captureContext" ? (config.captureContext ?? false) : k === "logRetentionDays" ? (config.logRetentionDays ?? DEFAULT_LOG_RETENTION_DAYS) : config[k]);
+        const shown = (k: (typeof CONFIG_KEYS)[number]) => (k === "telemetry" ? (config.telemetry ?? false) : k === "captureContext" ? (config.captureContext ?? false) : k === "logRetentionDays" ? (config.logRetentionDays ?? DEFAULT_LOG_RETENTION_DAYS) : config[k]);
         if (opts.json) {
           // The config holds no secrets by design, and AWS credential sources are never part of it.
           const values = Object.fromEntries(CONFIG_KEYS.map((k) => [k, shown(k) === undefined ? { value: null, source: null } : { value: shown(k), source: sources[k] ?? "default" }]));
@@ -1888,101 +1939,23 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     .option("--json", "print the settings as JSON")
     .action(
       action(async (opts: { json?: boolean }) => {
-        const rows = describeCapture(deps.config, { now: clock.now(), ...(deps.analytics ? { analyticsConsent: deps.analytics.store.read(), analyticsDisclosure: disclosureOf() } : {}) });
+        const rows = describeCapture(deps.config, { now: clock.now(), ...(deps.analytics ? { analytics: deps.analytics.counts.status() } : {}) });
         if (opts.json) {
           writeJson({ settings: rows });
           return;
         }
         out.write(renderCapture(rows));
-        out.error(st.dim("metadata and context stay in your AWS account; maintainer analytics is a separate choice that is off, and nothing is sent to the Pylot maintainers\n"));
+        const on = rows.some((r) => r.setting === "analytics" && r.value);
+        out.error(st.dim(`metadata and context stay in your AWS account; ${on ? "usage counts for the Pylot maintainers are on, a separate choice made with pylot devbox analytics enable" : "usage counts for the Pylot maintainers are a separate choice that is off, and nothing is sent to them"}\n`));
       }),
     );
 
-  // ---- maintainer analytics (separate consent; docs/adr/0008-telemetry.md) ----
-  const analyticsCmd = dev.command("analytics").description("optional aggregate analytics for the Pylot maintainers: separate consent, inspectable payload (no recipient is designated in this release)");
-  const disclosureOf = () => ({ ...ANALYTICS_DISCLOSURE, ...(deps.analytics?.disclosure ?? {}) });
-  const noRecipient = (d: AnalyticsDisclosure) => !d.recipient || !d.endpoint;
-  const payloadFor = async (sinceArg: string) => {
-    if (!deps.usage) throw new UserError("this CLI has no usage reader configured");
-    const now = clock.now();
-    let since: Date;
-    try {
-      since = parseSince(sinceArg, now);
-    } catch (err) {
-      throw new UsageError((err as Error).message);
-    }
-    const records = await loadTurnRecords(deps.regional?.usage ? await deps.regional.usage(current()) : await deps.usage(), since, now, { warn: (m) => out.error(`warning: ${m}\n`) });
-    const cfg = deps.config.config;
-    const metadata = cfg.telemetry !== false;
-    const flag = (v: boolean): "on" | "off" => (v ? "on" : "off");
-    return buildAnalyticsPayload(records, { pylotVersion: deps.version ?? "unknown", window: { from: since.toISOString(), to: now.toISOString() }, features: { metadataCapture: flag(metadata), contextCapture: flag(metadata && cfg.captureContext === true), debugCapture: "unknown" } });
+  // ---- opt-in counts for the maintainers (openwiki/reference/usage-counts.md) ----
+  const analytics = () => {
+    if (!deps.analytics) throw new UserError("usage counts are not available in this CLI");
+    return deps.analytics;
   };
-  analyticsCmd
-    .command("status")
-    .description("consent state, recipient and whether anything can be delivered")
-    .action(
-      action(async () => {
-        const d = disclosureOf();
-        const consent = deps.analytics?.store.read();
-        const state = evaluateAnalyticsConsent(consent, d);
-        out.write(`consent: ${state.state === "off" ? "off" : state.state === "active" ? `active (since ${consent!.consentedAt})` : state.reason === "schema" ? `renewal required: the payload schema grew from ${consent!.schemaVersion} to ${ANALYTICS_SCHEMA_VERSION}; nothing is sent until you accept again` : `renewal required: the ${state.reason} you consented to is not the one now in force; nothing is sent until you accept again`}\n`);
-        out.write(`recipient: ${d.recipient ?? "none designated"}\n`);
-        out.write(noRecipient(d) ? "delivery: not active: no recipient is designated in this release, so nothing can be sent even with consent\n" : `delivery: on request only (pylot devbox analytics send) to ${d.endpoint}\n`);
-        out.write(`purpose: ${d.purpose}\ninstallation identifier: ${d.installIdentifier}\nunsent records: ${d.buffering}\n`);
-      }),
-    );
-  analyticsCmd
-    .command("preview")
-    .description("print the exact payload that would be sent, built from your own turn records; nothing is sent")
-    .option("--since <age>", "how far back: 7d, 12h, 30m or a date", "7d")
-    .option("--json", "the payload is always JSON; accepted for symmetry")
-    .action(
-      action(async (opts: { since: string }) => {
-        const payload = await payloadFor(opts.since);
-        out.write(JSON.stringify(payload, null, 2) + "\n");
-        out.error("this payload was not sent; it is exactly what `analytics send` would send, and only if you consented and a recipient exists\n");
-      }),
-    );
-  analyticsCmd
-    .command("enable")
-    .description("consent to send the previewed aggregate to the designated recipient (refused while none exists)")
-    .option("--accept", "accept the disclosure shown")
-    .action(
-      action(async (opts: { accept?: boolean }) => {
-        const d = disclosureOf();
-        if (noRecipient(d)) throw new UsageError("cannot enable maintainer analytics: no recipient is designated in this release, so consent to nothing is not recorded. Check the release notes for a published recipient");
-        out.write(`recipient: ${d.recipient}\nendpoint: ${d.endpoint}\npurpose: ${d.purpose}\nretention at the recipient: ${d.retention ?? "not stated"}\nfields: ${d.fields.join("; ")}\nnever sent: ${d.excludes.join("; ")}\ninstallation identifier: ${d.installIdentifier}\nunsent records: ${d.buffering}\nopting out: ${d.optOut}\n`);
-        if (!opts.accept) throw new UsageError("re-run with --accept to consent to exactly this; content and metadata capture do not imply it");
-        if (!deps.analytics) throw new UserError("this CLI has nowhere to store consent");
-        deps.analytics.store.write(consentFor(d, clock.now()));
-        out.write("analytics enabled; nothing is sent until you run: pylot devbox analytics send\n");
-      }),
-    );
-  analyticsCmd
-    .command("disable")
-    .description("withdraw consent: future sends stop")
-    .action(
-      action(async () => {
-        deps.analytics?.store.write(undefined);
-        out.write("analytics disabled: nothing further will be sent. Data already received is not deleted by disabling; ask the recipient to delete it. There are no unsent records to discard.\n");
-      }),
-    );
-  analyticsCmd
-    .command("send")
-    .description("send the aggregate now, when consent is current and a recipient exists; failure never affects anything else")
-    .option("--since <age>", "how far back: 7d, 12h, 30m or a date", "7d")
-    .action(
-      action(async (opts: { since: string }) => {
-        const payload = await payloadFor(opts.since);
-        const result = await sendAnalytics(payload, { consent: deps.analytics?.store.read(), disclosure: disclosureOf(), ...(deps.analytics?.fetch ? { fetch: deps.analytics.fetch } : {}) });
-        if (result.delivered) {
-          out.write("delivered\n");
-          return EXIT.DONE;
-        }
-        out.error(`not delivered: ${result.reason}${result.detail ? ` (${result.detail})` : ""}\n`);
-        return EXIT.FAILED;
-      }),
-    );
+  registerAnalytics(dev, { counts: () => analytics().counts, io: () => analytics().io(), out, action });
 
   // ---- durable export (docs/adr/0008-telemetry.md) ----
   const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$/;
@@ -2055,7 +2028,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         } catch (err) {
           throw new UserError((err as Error).message);
         }
-        const request = { from, to, limit, captureNow: { metadata: deps.config.config.telemetry !== false, context: deps.config.config.telemetry !== false && deps.config.config.captureContext === true }, includeContext: opts.includeContext === true, includeDebug: opts.includeDebug === true, ...(opts.allowPartial ? { allowPartial: true } : {}), ...(opts.cursor ? { cursor: opts.cursor } : {}), ...(timeoutS ? { timeoutMs: Math.round(timeoutS * 1000) } : {}), ...(maxCalls ? { maxCalls } : {}), ...(maxRecords ? { maxRecords } : {}), now: clock.now() };
+        const request = { from, to, limit, captureNow: captureFlags(deps.config.config), includeContext: opts.includeContext === true, includeDebug: opts.includeDebug === true, ...(opts.allowPartial ? { allowPartial: true } : {}), ...(opts.cursor ? { cursor: opts.cursor } : {}), ...(timeoutS ? { timeoutMs: Math.round(timeoutS * 1000) } : {}), ...(maxCalls ? { maxCalls } : {}), ...(maxRecords ? { maxRecords } : {}), now: clock.now() };
         let page: ExportPage;
         try {
           page = opts.all ? await exportAll(sources, request) : await exportPage(sources, request);
@@ -2188,9 +2161,11 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
       }),
     );
 
-  registerInit(dev, deps);
+  registerInit(dev, deps)
+    .hook("preAction", () => void (during = "setup"))
+    .hook("postAction", () => reached({ did: "setup" }));
 
-  return { program, exitCode: () => code };
+  return { program, exitCode: () => code, failed };
 }
 
 /** The build's harness install set (KTD12), naming what `up --harness` will refuse. */
@@ -2267,12 +2242,14 @@ function expiresIn(d: DevboxInfo, provider: DevboxProvider, now: Date): string {
 
 /** Run the CLI with the given args (excluding node and script). Returns the exit code. */
 export async function run(deps: Deps, args: string[]): Promise<number> {
-  const { program, exitCode } = createProgram(deps);
+  const { program, exitCode, failed } = createProgram(deps);
   try {
     await program.parseAsync(args, { from: "user" });
     return exitCode();
   } catch (err) {
     if (err instanceof Exit) return err.code;
+    // Commander's own errors are typing mistakes; init reports a failed setup as one of them.
+    if (!(err instanceof CommanderError) || (err.code === "pylot.init" && err.exitCode === EXIT.FAILED)) failed(err);
     // The Cloudflare selector handles --provider before this CLI runs, so here it is not installed.
     if (err instanceof CommanderError && err.code === "commander.unknownOption" && args.some((a) => /^(--provider=)?cloudflare$/.test(a)))
       deps.out.error(`--provider cloudflare needs the Cloudflare selector first on PATH: ${CLOUDFLARE_SETUP_URL}\n`);

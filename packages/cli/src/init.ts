@@ -724,10 +724,10 @@ function finish(checks: Check[], out: Output): number {
     out.write(
       [
         "",
-        "What is captured (see `pylot devbox capture` for each setting's destination, readers and retention):",
-        "  - execution metadata (tool and skill names, ids, outcomes, timings) goes to your own CloudWatch logs; no task text. Turn it off: pylot devbox config set telemetry false",
-        "  - private task context (requests, responses, skill descriptions) is OFF. It would go to your own bucket, readable only with the optional context policy. Turn it on: pylot devbox config set captureContext true",
-        "  - nothing is sent to the Pylot maintainers. Analytics for them is a separate opt-in (pylot devbox analytics status) and no recipient is designated in this release",
+        "Capture defaults only. Run `pylot devbox capture` for effective settings, overrides, destinations, readers and retention.",
+        "  - execution metadata (tool and skill names, ids, outcomes, timings) defaults to off. To send it to your own CloudWatch logs, run pylot devbox config set telemetry true",
+        "  - private task context (requests, responses, skill descriptions) defaults to off. It requires metadata and would go to your own bucket, readable only with the optional context policy. With metadata enabled, run pylot devbox config set captureContext true",
+        "  - usage counts for the Pylot maintainers are off, and nothing is sent to them. To see what they would hold, run pylot devbox analytics preview. Only a person at a terminal can turn them on, with pylot devbox analytics enable",
         "",
       ].join("\n"),
     );

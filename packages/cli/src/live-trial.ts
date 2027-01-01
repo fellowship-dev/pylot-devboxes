@@ -62,7 +62,9 @@ console.log(label);
 type Run = (args: string[], timeout: number, signal?: AbortSignal) => Promise<{ ok: boolean; stdout: string; stderr: string }>;
 const cli = fileURLToPath(new URL("../cloudflare/cli.mjs", import.meta.url));
 const companion: Run = (args, timeout, signal) => new Promise(resolve => {
-  execFile(process.execPath, [cli, "devbox", ...args], { timeout, signal, maxBuffer: 2 ** 20 },
+  // If usage counts are on, this command sends them once, at its end. Its own checks in the box are not anyone's command.
+  const env = { ...process.env, PYLOT_ANALYTICS: args[0] === "exec" || process.env.PYLOT_ANALYTICS === "off" ? "off" : "hold" };
+  execFile(process.execPath, [cli, "devbox", ...args], { timeout, signal, env, maxBuffer: 2 ** 20 },
     (error, stdout, stderr) => resolve({ ok: !error, stdout: stdout.trim(), stderr }));
 });
 

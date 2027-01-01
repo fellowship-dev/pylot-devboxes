@@ -1,0 +1,169 @@
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { Counts } from "../../cli/dist/analytics.js";
+
+// The real command, with pylot-cli's own recorder and a receiver on this
+// machine. Only the Worker and the runtime client are scripted.
+const id = "12345678-1234-4321-8123-123456789abc";
+const home = realpathSync(mkdtempSync(join(tmpdir(), "pylot-cf-counts-")));
+const file = name => join(home, name);
+mkdirSync(file("dist"));
+writeFileSync(file("profile.json"), JSON.stringify({ origin: "https://fixture.invalid", bindingsFile: file("operator.json"), pylotCliDir: home }));
+writeFileSync(file("operator.json"), JSON.stringify({ DEVBOX_ACCESS: "a".repeat(64) }), { mode: 0o600 });
+writeFileSync(file("package.json"), '{"type":"module"}');
+writeFileSync(file("dist/analytics.js"), `process.stderr.write(process.env.SAY_LOADED ?? "");
+export * from ${JSON.stringify(new URL("../../cli/dist/analytics.js", import.meta.url).href)};`);
+writeFileSync(file("dist/bin.js"), `console.log("pylot " + process.argv.slice(2).join(" ")); process.exitCode = 2;`);
+writeFileSync(file("dist/runtime-client.js"), `const { kind = "exec", status = "done", exitCode = 0 } = JSON.parse(process.env.TURN ?? "{}");
+export const httpRuntimeClient = () => ({
+  exec: async () => ({ turnId: "one" }), prompt: async () => ({ turnId: "one" }), turns: async () => [{ turnId: "one" }],
+  turn: async () => ({ id: "one", status, ...(kind === "exec" ? { kind, exec: { exitCode } } : {}) }),
+  async *events() { yield { kind: "end", end: { status } }; } });`);
+writeFileSync(file("control.mjs"), `
+import os from "node:os";
+import { syncBuiltinESMExports } from "node:module";
+// The state is in the account's home directory, which no variable moves. This test must not touch the real one.
+const account = os.userInfo();
+os.userInfo = () => ({ ...account, homedir: process.env.HOME });
+syncBuiltinESMExports();
+const { up = 202, down = 200, state = "ready", stranger } = JSON.parse(process.env.SCRIPT);
+const real = globalThis.fetch;
+globalThis.fetch = async (url, init) => {
+  const { pathname, searchParams, hostname } = new URL(url);
+  if (hostname !== "fixture.invalid") return real(url, init);
+  if (stranger) return new Response(null, { status: 404 }); // An operator token the Worker does not know.
+  const route = pathname.split("/").at(-1), payload = init.body && JSON.parse(init.body);
+  const box = { id: searchParams.get("id") ?? "${id}", recipe: "web", profile: "claude", port: 8080, state, remainingSeconds: 600, expiresAt: new Date(Date.now() + 600000).toISOString() };
+  if (route === "status") return Response.json(searchParams.has("id") ? { devbox: box } : { devboxes: [box] });
+  if (route === "up") return up === 202 ? Response.json({ id: payload.id, running: true, label: payload.label }) : Response.json({ error: up === 409 ? "The configured concurrent devbox limit has been reached" : "private detail" }, { status: up });
+  if (route === "down") return down === 200 ? Response.json({ id: payload.id, running: false }) : new Response(null, { status: down });
+  return Response.json({ recipes: {} });
+};`);
+
+const bodies = [];
+let answer = res => res.writeHead(204).end();
+const receiver = createServer((req, res) => {
+  let body = "";
+  req.on("data", chunk => { body += chunk; }).on("end", () => { bodies.push(body); answer(res); });
+});
+await new Promise(done => receiver.listen(0, "127.0.0.1", done));
+after(() => { receiver.closeAllConnections(); receiver.close(); });
+const endpoint = "http://127.0.0.1:" + receiver.address().port + "/v1/day";
+const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
+const baseEnv = { PATH: process.env.PATH, HOME: home, PYLOT_CLOUDFLARE_CONFIG: file("profile.json"), PYLOT_ANALYTICS_ENDPOINT: endpoint };
+
+async function run(args, { script = {}, turn, env = {} } = {}) {
+  const begun = Date.now();
+  const child = spawn(process.execPath, ["--import", pathToFileURL(file("control.mjs")).href, cli, "devbox", ...args],
+    { env: { ...baseEnv, SCRIPT: JSON.stringify(script), ...(turn && { TURN: JSON.stringify(turn) }), ...env }, stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "", stderr = "";
+  child.stdout.on("data", chunk => { stdout += chunk; });
+  child.stderr.on("data", chunk => { stderr += chunk; });
+  const status = await new Promise(done => child.once("close", done));
+  return { status, stdout, stderr, ms: Date.now() - begun, sent: bodies.splice(0).map(body => JSON.parse(body)) };
+}
+const state = file(".local/state/pylot-devboxes/analytics/state.json");
+// What a person at a terminal does.
+async function enable() {
+  let screen = "";
+  const counts = new Counts({ env: baseEnv, home });
+  await counts.enroll({ stdinIsTTY: true, stdoutIsTTY: true, write: text => { screen += text; }, readLine: async () => /type (\w{6}) and/.exec(screen)[1] }, () => "");
+}
+
+test("until a person turns counts on, no command records, sends or even loads the recorder", async () => {
+  for (const [args, options] of [[["up", "web", "--wait"]], [["exec", id, "--", "true"]], [["down", id]], [["up", "web"], { script: { up: 500 } }]]) {
+    const result = await run(args, { ...options, env: { SAY_LOADED: "recorder loaded" } });
+    assert.deepEqual(result.sent, []);
+    assert.doesNotMatch(result.stderr, /recorder loaded/);
+  }
+  assert.equal(existsSync(file(".local")), false);
+});
+
+test("analytics is the command of pylot-cli, with its exit code", async () => {
+  const result = await run(["analytics", "enable"]);
+  assert.deepEqual([result.status, result.stdout], [2, "pylot devbox analytics enable\n"], result.stderr);
+});
+
+test("each command reports the step it reached, or the stage that failed", async () => {
+  const steps = [
+    [["up", "web", "--wait"], {}, { create_attempted: true, ready: true, route: "cloudflare", surface: "cli", fail_stage: "none" }],
+    [["exec", id, "--", "true"], {}, { useful_command: true, ttfu: "none" }],
+    [["exec", id, "--", "false"], { turn: { exitCode: 3 } }, { fail_stage: "command" }],
+    [["prompt", id, "private words"], { turn: { kind: "prompt" } }, { useful_turn: true }],
+    [["prompt", id, "private words"], { turn: { kind: "prompt", status: "failed" } }, { fail_stage: "turn" }],
+    [["down", id], {}, { cleanup: true }],
+    [["down", id], { script: { down: 500 } }, { fail_stage: "cleanup" }],
+    [["up", "web", "--wait"], { script: { up: 500 } }, { fail_stage: "create" }],
+    [["up", "web", "--no-wait-for-slot"], { script: { up: 409 } }, { fail_stage: "quota" }],
+    [["up", "web"], { script: { stranger: true } }, { fail_stage: "auth" }],
+  ];
+  for (const [args, options, expected] of steps) {
+    await enable();
+    const result = await run(args, options);
+    assert.equal(result.sent.length, 1, args.join(" ") + ": " + result.stderr);
+    for (const [key, value] of Object.entries(expected)) {
+      assert.equal(result.sent[0][key], value, args.join(" ") + " " + key + ": " + JSON.stringify(result.sent[0]));
+    }
+    assert.doesNotMatch(JSON.stringify(result.sent) + readFileSync(state, "utf8"), /private|12345678/);
+  }
+  await enable();
+  await run(["up", "web", "--wait"]);
+  const first = await run(["exec", id, "--", "true"]);
+  assert.equal(first.sent[0].ttfu, "le2m");
+});
+
+test("a pylot-cli from before the counts changes nothing", async () => {
+  await enable();
+  const recorder = readFileSync(file("dist/analytics.js"));
+  const plain = await run(["exec", id, "--", "true"], { env: { PYLOT_ANALYTICS: "off" } });
+  writeFileSync(file("dist/analytics.js"), "export const sendAnalytics = () => {};");
+  const older = await run(["exec", id, "--", "true"]);
+  writeFileSync(file("dist/analytics.js"), recorder);
+  assert.deepEqual([older.status, older.stdout, older.stderr, older.sent], [plain.status, plain.stdout, plain.stderr, []]);
+});
+
+test("nothing is lost when several processes record at the same moment", async () => {
+  await enable();
+  const source = `const { Counts } = await import(process.argv[1]);
+    const counts = new Counts({ env: process.env, home: process.argv[2] });
+    for (let i = 0; i < 10; i++) counts.note({ surface: "mcp", route: "aws", op: process.argv[3] + ":" + i });`;
+  await Promise.all(["a", "b", "c"].map(name => new Promise((done, fail) => spawn(process.execPath,
+    ["--input-type=module", "-e", source, new URL("../../cli/dist/analytics.js", import.meta.url).href, home, name], { env: baseEnv, stdio: "inherit" })
+    .once("error", fail).once("exit", done))));
+  assert.equal(JSON.parse(readFileSync(state, "utf8")).ops, 30);
+});
+
+test("a command that is started and waited for later counts once, and one that was not started here never", async () => {
+  await enable();
+  assert.deepEqual((await run(["wait", id, "one"])).sent, []);
+  assert.deepEqual((await run(["submit-exec", id, "60", "--", "true"])).sent, []);
+  const first = await run(["wait", id, "one"]);
+  assert.equal(first.sent[0]?.useful_command, true, first.stderr);
+  assert.deepEqual((await run(["wait", id, "one"])).sent, []);
+});
+
+test("looking and mistyping send nothing", async () => {
+  await enable();
+  for (const args of [["ls"], ["status", id], ["recipes", "--names"], ["version"], ["exec", "ffffffff", "--", "true"]]) assert.deepEqual((await run(args)).sent, [], args.join(" "));
+});
+
+test("a receiver that hangs or refuses changes neither output nor exit code, and holds up the end for at most 1.5 seconds", async () => {
+  await enable();
+  const plain = await run(["down", id], { env: { PYLOT_ANALYTICS: "off" } });
+  assert.deepEqual(plain.sent, []);
+  for (const [name, how, limit] of [["hang", () => {}, 1500], ["500", res => res.writeHead(500).end(), 0]]) {
+    await enable();
+    answer = how;
+    const result = await run(["down", id]);
+    answer = res => res.writeHead(204).end();
+    assert.deepEqual([result.status, result.stdout, result.stderr], [plain.status, plain.stdout, plain.stderr], name);
+    assert.equal(result.sent.length, 1);
+    assert.ok(result.ms < plain.ms + limit + 1000, name + " took " + result.ms + " ms, " + plain.ms + " without");
+  }
+});
