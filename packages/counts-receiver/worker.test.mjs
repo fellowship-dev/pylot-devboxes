@@ -208,7 +208,8 @@ test("the schedule keeps rows for 35 days and weekly aggregates for 400", async 
   await send(2);
   await admin(env, "/v1/admin/label", { id: idOf(2), label: "synthetic" });
   mock.timers.setTime(monday + 6 * DAY);
-  await send(1, { useful_command: true, ttfu: "gt1d" });
+  // On its own this last row would count as an existing install.
+  await send(1, { useful_command: true, ttfu: "gt1d", install: "existing_install" });
   mock.timers.setTime(monday + 34 * DAY);
   await runSchedule(env);
   assert.equal(rows().length, 3);
