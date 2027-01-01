@@ -241,23 +241,35 @@ exit codes and request counts.
 
 | Check | Pass when |
 |---|---|
-| Silence without consent | Zero requests to any counts receiver and no counts file in the CLI state directory after: a fresh install, an upgrade from the previous release, noninteractive setup, ordinary CLI and MCP use, a refused `enable`, `status` and `preview`. |
-| No other way to consent | A flag, environment variable, config file, repository file, piped code, CI run, recognized agent environment and MCP client each fail to record consent. `PYLOT_ANALYTICS_ENDPOINT` neither creates nor reuses one. |
-| Disclosure | The recipient, endpoint, schema, purposes, retention and field list shown by `enable` match `openwiki/reference/usage-counts.md` and the deployed receiver. Changing any of them makes `status` read as off. |
-| Preview | The body captured at the receiver equals the `preview` output byte for byte. The request has no cookie, authorization header or query string, and a redirect is refused. |
+| Silence without consent | Zero requests to any counts receiver and no counts file under the account's home after: a fresh install, an upgrade from the previous release, noninteractive setup, ordinary CLI and MCP use, a refused `enable`, `status` and `preview`. |
+| No other way to consent | A flag, environment variable, config file, repository file, piped code, CI run, recognized agent environment and MCP client each fail to record consent. |
+| State that someone else placed | With a valid-looking enabled state file in a repository or in a directory named by `PYLOT_DEVBOXES_STATE_DIR`, `XDG_STATE_HOME` or `HOME`, `status` reads as off and no request is made. The same holds for a state file in the right place that is a symbolic link, belongs to another user or has a mode other than 600. |
+| Endpoint override | `PYLOT_ANALYTICS_ENDPOINT` accepts loopback addresses only and rejects any other address, https included. The disclosure then names "local test receiver, not Fellowship". The override neither creates consent nor reuses one given for Fellowship. |
+| Disclosure | The recipient, endpoint, schema, purposes, retention and field list shown by `enable` match `openwiki/reference/usage-counts.md` and the deployed receiver. Changing any of them makes `status` read as off. The disclosure says that Pylot offers agents no route to consent but cannot detect one controlling a terminal. It also states the small-population warning, up to 65 days of recoverable rows, and the dated totals Fellowship keeps. |
+| Preview | The body captured at the receiver equals the `preview` output byte for byte. It has no CLI version, and `install` is `new_profile`, `existing_profile` or `unknown`. The request has no cookie, authorization header or query string, and a redirect is refused. |
 | Product unaffected | With the receiver unreachable, slow or returning errors, output and exit codes are unchanged, the added time stays within 1,500 ms and no second attempt follows. |
-| Disable | All local counts state is gone at once, the deletion code is printed and later commands make zero requests. |
-| Reset | The next body carries a new `id` with `start` set to `reset`. |
-| Delete | Deletion works while counts are on, and with `--code` after disabling. No row remains for the `id`, and a new send for it gets `410`. |
-| Receiver privacy | Read back the deployed settings: Workers Logs, invocation logs, Logpush and tail captures are off. Stored columns hold no IP address or free text. An extra key, an oversized body and a query string are rejected. |
-| Expiry and restore | On staging, with backdated rows, the daily schedule removes day rows after 35 days and aggregates after 400. Then restore the database to a point before a deletion, reapply the deletion markers, and confirm the rows are gone before the database is read. The provider's recovery period is still the disclosed 30 days. |
-| Access and separation | Private readout and admin routes refuse a missing or wrong token. Synthetic test rows are labelled, absent from the unlabelled readout, and purged afterwards. |
+| Disable | Every unexpired deletion code is printed, all local counts state is gone at once and later commands make zero requests, including from an MCP server that was already running. |
+| Reset | The previous deletion code is printed. The next body carries a new `id` with `start` set to `reset`. |
+| Identifier lifetime | With a controlled clock, the `id` is replaced 14 days after its first useful day, or 16 days after creation without one, and never lasts beyond 30 days. The next body has `start` set to `rotation`. |
+| Delete while on | After a reset and after a rotation, one `delete` removes the rows of the current and every earlier `id`. Sending stops first. Consent and all local state are gone afterwards. |
+| Delete after disabling | Each printed code, including the one from before a reset, deletes its rows with `--code` and no consent. |
+| Deleted identifier | No row remains. The marker is in both D1 and KV. A new send gets `410`, stores nothing and makes the CLI clear its consent and state. |
+| Receiver privacy | Read back the deployed settings: Workers Logs, invocation logs, traces, Logpush and tail captures are off, with observability and traces set off explicitly. Stored columns hold no IP address or free text. An extra key, an oversized body and a query string are rejected. |
+| Caps | On staging, per UTC day, new identifier 1,001, write 20,001 and deletion 1,001 each get `429` and change nothing. |
+| Expiry | On staging, with backdated rows, the daily schedule removes day rows after 35 days, and no stored total outlives them. |
+| Restore and reapply | On staging, restore the database to a point before a deletion and before an expiry. The first readout reapplies the KV markers and the expiry before it answers, and none of those rows is in the database or the answer. The provider's recovery period is still the disclosed 30 days. |
+| Readout | A seeded fixture returns exactly its expected readout. Headline figures count `start` `enrollment` only, resets and rotations are apart, and re-enrollment, lost sends, failures before enrollment and failures recovered the same day are listed as gaps. |
+| Saved totals | From a fixture with 4 enrollments, the saved record says only "fewer than 5 opted-in installations". From one with more and a figure under 5, that figure is saved as "fewer than 5". Neither record holds an exact figure under 5. |
+| AWS execution traces | With `telemetry` unset, after a fresh install and after an upgrade from 2.26.0, a booted devbox writes no trace events. With it set to true they appear. An explicit earlier choice is kept. |
+| Access and separation | Private readout and admin routes refuse a missing or wrong token. Synthetic test identifiers are labelled before their first upload and again after each rotation or reset, absent from the unlabelled readout, and purged afterwards. They are enrolled by script only in disposable environments, which is not evidence of a person's consent. |
 
 **Stop the release** if any request or counts file appears without consent, if
-consent can be recorded any other way, if a sent body differs from its preview,
-if anything is sent after disabling, if a row survives deletion, expiry or a
-reapplied restore, if an IP address or free text is stored or logged, if the
-product waits on the receiver beyond the cap, or if a check was not run. Do not
+consent can be recorded any other way or read from a file someone else placed,
+if the endpoint can be moved off loopback, if a sent body differs from its
+preview, if anything is sent after disabling, if a row survives deletion, expiry
+or a reapplied restore, if a cap does not hold, if a saved total shows an exact
+figure under 5, if an IP address or free text is stored or logged, if the product
+waits on the receiver beyond the cap, or if a check was not run. Do not
 open the production receiver until its privacy readback passes. Report an
 unverified promise as a gap in the receipt and hold the release on it.
 
