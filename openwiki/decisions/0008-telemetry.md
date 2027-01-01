@@ -4,7 +4,7 @@ title: "ADR 0008: Telemetry"
 ---
 # ADR 0008: Telemetry
 
-Status: accepted (2026-10-12); amended 2026-10-20 (content-free turn records, opt-in agent traces; per-call `llm.call` and explicit log retention); amended 2026-10-24 (named operator metadata on by default, opt-in private context, durable export, separate maintainer analytics; issue #39); superseded in part by the 2026-10-17 amendment to [ADR 0003](0003-broker-trust-model.md#amendment-2026-10-17-signed-access-mode): the AWS broker answers 403 on `/v1/llm/*`, so no model call passes through its proxy and the per-call broker meter below ("The broker is the meter") records nothing in the shipped direct mode. Usage comes from runtime turn records and opt-in traces; for what holds today see [Telemetry, private context and export](../guides/telemetry-capture.md). Note added 2026-12-23; the record below is unchanged.
+Status: accepted (2026-10-12); amended 2026-10-20 (content-free turn records, opt-in agent traces; per-call `llm.call` and explicit log retention); amended 2026-10-24 (named operator metadata on by default, opt-in private context, durable export, separate maintainer analytics; issue #39); [amended 2027-01-01](#amendment-2027-01-01-opt-in-daily-counts-for-the-maintainers) (opt-in daily counts for the maintainers from `pylot-cli` 2.27.0, replacing the maintainer analytics design of 2026-10-24); superseded in part by the 2026-10-17 amendment to [ADR 0003](0003-broker-trust-model.md#amendment-2026-10-17-signed-access-mode): the AWS broker answers 403 on `/v1/llm/*`, so no model call passes through its proxy and the per-call broker meter below ("The broker is the meter") records nothing in the shipped direct mode. Usage comes from runtime turn records and opt-in traces; for what holds today see [Telemetry, private context and export](../guides/telemetry-capture.md). Note added 2026-12-23; the record below is unchanged.
 
 ## Context
 Operators want to know what their devboxes consume: tokens per model call, turns per recipe, and cost where it can be known. Harnesses differ. Claude Code reports usage and a cost per turn; Codex reports tokens and no cost; a new harness may report nothing useful. Every model call already passes through the broker's LLM proxy (ADR 0003). The project has no database and should not gain one for this.
@@ -69,6 +69,8 @@ The boot payload carries `capture: {v, metadata, context, debug?, region?}`. The
 
 **Alternatives rejected.** A new analytics database or hosted service (non-goal; CloudWatch and S3 suffice). Putting content in the CloudWatch stream (no permission or retention separation; operators could not reason about it). Counting skill uses in the exporter (page boundaries, replays and late events make a stateless exporter wrong; the runtime already sees the whole turn). Recording `counted` from the tool invocation alone (it would count failed loads). Deriving a grounding label in Pylot (a consumer concern; also non-goal).
 
+*The next paragraph is the record of 2026-10-24. The [2027-01-01 amendment](#amendment-2027-01-01-opt-in-daily-counts-for-the-maintainers) replaces it.*
+
 **Maintainer analytics.** A separate, independently consented setting with a documented allowlist (version, UTC day window, turn count, outcome counts, harness type counts, failure categories, a five-bucket duration distribution), an on-demand preview, no installation identifier, no queue, and a schema version that forces renewed consent when the payload grows. **No recipient exists, so transmission is disabled and `enable` is refused.** The consent, payload preview and sender are prepared and tested against a local receiver; no destination is activated, and inventing one, or standing up a service to receive it, would misstate consent and is out of scope. The owner decision is to prepare all three and transmit nothing until an approved destination exists. The sender is hardened for that day: consent records the recipient, endpoint and a digest of the disclosure (retention and field list included), so a different destination is a different consent; the outgoing payload is validated against the strict allowlist schema and only the validated copy is sent; endpoints must be https (plain http only to this machine) without URL credentials; a redirect is never followed. The payload's only feature observations are the on/off/unknown settings of the three captures: nothing is estimated. Designating the recipient, publishing its endpoint, retention and deletion path in a release, and the live opt-in/opt-out acceptance remain open.
 
 **Consequences.**
@@ -76,6 +78,55 @@ The boot payload carries `capture: {v, metadata, context, debug?, region?}`. The
 - Context capture needs a stack redeploy (new route, prefix, lifecycle rule and policy) and a rebuilt image. Until then it fails visibly, not silently. Existing stacks' retention rules are untouched; `context/` is a new prefix.
 - Older runtimes keep writing v1; export marks it legacy and counts from it are lower bounds.
 - Live behaviour (a real turn, a terminated devbox, a multi-page range, both harnesses) is **not** established by the tests. The [acceptance procedure](../maintainers/validation/telemetry-capture-acceptance.md) lists what must be run against a released runtime and export path before this is called accepted.
+
+## Amendment (2027-01-01): opt-in daily counts for the maintainers
+
+Decided by the project owner on 2027-01-01: amend this decision and ship maintainer counts, opt in only. It takes effect with `pylot-cli` 2.27.0. Release 2.26.0 and every earlier release in this repository refuse `pylot devbox analytics enable`, name no recipient and have no address to send to. Upgrading does not turn counts on.
+
+Context: the maintainers cannot see where a first use fails, how long the first useful result takes or whether anyone comes back. Downloads and stars do not answer that. The 2026-10-24 design waited for a recipient, and its aggregate of turn totals would not have answered it either.
+
+**What this replaces.** In the 2026-10-24 maintainer analytics: no designated recipient, `enable` always refused, no receiving service, consent by `--accept`, an aggregate built on demand from turn records, no installation identifier, and sending only through `analytics send`. The alternatives rejected on that date included a new analytics database or hosted service. That now has one exception, the receiver described here. These rules stay: consent separate from every capture setting, an exact preview, consent bound to a digest of the disclosure, strict validation, https only and no redirects. Operator telemetry (execution metadata, private context, debug capture and turn records) keeps its own settings and destinations and is never forwarded to the maintainers.
+
+**Recipient.** Fellowship (the Pylot maintainers), at `https://pylot-counts.fellowshipdev.workers.dev`. The receiver is first-party code run by Fellowship. Cloudflare is its infrastructure provider. No other party receives the counts.
+
+**Consent is a person's act in a terminal.** `pylot devbox analytics enable` is the only way in. It needs an interactive terminal on both stdin and stdout, and it refuses under CI and in agent environments it recognizes. It shows the recipient, endpoint, schema, purposes, retention, full field list and a sample body, then asks the person to type a random code it displays. No flag, environment variable, config file, repository file, MCP tool or noninteractive path records consent. There is no prompt inviting people to enroll and no marker that they saw one; the invitation is static text in help, `try` output and the docs.
+
+**The limit of that check.** An agent that controls a real terminal can read the code and type it, and Pylot cannot reliably detect one that does. An enrollment shows that the terminal step was completed. It does not prove that a person completed it.
+
+**Consent covers exactly what was shown.** The record is bound to a digest of the recipient, endpoint, schema version, purposes, retention and field list. If any of them changes, counts read as off until someone enables them again. `PYLOT_ANALYTICS_ENDPOINT` can point to a test receiver (https, or http on loopback). It changes the disclosure, so it can neither reuse an existing consent nor create one.
+
+**Local state exists only while counts are on.** It holds the consent record, a 32-byte random secret, how and on which day that secret was created, today's milestones, and timestamps that stay on the machine to work out the time to first useful output. Default, upgraded, noninteractive, refused, preview-only and disabled use writes none of it and sends nothing.
+
+**A temporary pseudonym.** `id` is the first 32 hex characters of the SHA-256 of `pylot-counts-id:` followed by the secret. It comes from that random secret alone, never from the machine, an account or a repository. It links the days of one enrollment so that returning use can be counted. It is replaced 30 days after creation, or at once with `analytics reset`.
+
+**What is sent: schema version 3, daily milestones.** One JSON body of at most 1 KiB describes one UTC day. The keys are `v`, `id`, `day`, `cli`, `start`, `install`, `route`, `surface`, `create_attempted`, `ready`, `useful_command`, `useful_turn`, `artifact`, `cleanup`, `fail_stage`, `mcp_ops` and `ttfu`. Apart from `id`, `day` and the major and minor CLI version, every value is a boolean or comes from a short fixed list. The data dictionary, `openwiki/reference/usage-counts.md`, defines each one. Any other key is rejected. `analytics preview` prints the exact body and makes no request.
+
+**When it is sent.** After a command or MCP operation changes today's milestones, Pylot prints its output and then makes one `POST /v1/day` with the whole state of that day. The request is capped at 1,500 ms and never changes the output or exit code. There is no retry, queue, backlog or background service. A lost send is repaired only by a later change on the same day, and earlier days are never sent. This replaces sending on request.
+
+**What the receiver keeps.** It stores one row per identifier and day, merged so that a repeated send changes nothing.
+
+| Data | Kept for |
+|---|---|
+| Day rows | 35 days after the day they describe |
+| Weekly aggregates, with no identifier | 400 days |
+| A deletion marker for a deleted identifier, outside the database | 40 days |
+| Cloudflare D1 Time Travel, the database's recovery history | 30 days |
+
+The recovery history cannot be switched off. A row that was deleted or has expired stays recoverable by the receiver's operators for up to 30 more days. Deletion markers outlast that history, and they are reapplied after any restore before the database is read. The receiver does not store IP addresses, and its request logs, log exports and live captures stay off. Cloudflare still handles the IP address of each connection, as it does for any request. Abuse limits use Cloudflare's in-memory rate limit and a global daily cap.
+
+**Leaving.** `analytics disable` stops sending, removes all local state at once and prints a deletion code. `analytics delete` removes every day row of the identifier, and the receiver refuses new sends for it while the deletion marker lasts. It works while counts are on, or later with `--code`, and it needs no consent. The secret is the credential: the receiver derives the identifier from it. Two limits apply. Rows under an earlier identifier, from before a reset or a 30-day replacement, need that identifier's own code; without it they expire on the schedule above. A weekly aggregate holds no identifier, so a later deletion cannot find or subtract one person's part of it.
+
+**Still forbidden.** Prompts, replies, commands, arguments, output, error text, paths, repository, branch, recipe or custom tool names, code, credentials, account names, devbox or session ids, free text, machine or hardware identifiers, fingerprints, third-party analytics, and automatic enrollment of anyone, including the maintainers' own machines. MCP has no tool to enroll, reset or delete.
+
+**What the counts cannot show.** They cover only people who chose to enroll, so they give no total of users and no failure rate for everyone. Origin is unknown, and a reset or a replaced identifier looks like another enrollment. Rows the maintainers label as internal or synthetic are reported apart from the rest.
+
+**Alternatives rejected.** Counts on by default with an opt-out (silence is not consent). A hosted analytics SDK (a third party would receive the data). Individual events (daily milestones answer the questions with far less). No identifier at all (returning use could not be counted).
+
+**Consequences.**
+- The maintainers now operate a service that holds pseudonymous data, with expiry, deletion and restore duties.
+- Changing a field, a purpose, the recipient, the endpoint or a retention period means asking everyone again.
+- This settles the [recipient dependency](../maintainers/validation/telemetry-capture-acceptance.md#owner-dependency-maintainer-analytics-recipient) recorded in the telemetry acceptance procedure. The [release checks](../maintainers/releasing.md#check-the-opt-in-counts) take the place of its live opt-in and opt-out step.
+- A release that cannot demonstrate one of these promises does not ship, and the production receiver does not open.
 
 ## Usage interchange v1
 

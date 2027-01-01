@@ -230,6 +230,37 @@ step 6 ties the npm tarball to that source. The
 [tag dispatch](#procedure) remains available for ordinary releases, with
 provenance tied to the tag's commit.
 
+### Check the opt-in counts
+
+These checks apply to 2.27.0 and every later release. They cover the promises
+in the [2027-01-01 telemetry amendment](../decisions/0008-telemetry.md#amendment-2027-01-01-opt-in-daily-counts-for-the-maintainers).
+Run them on the exact release tarball, installed in a clean home, with all
+outgoing traffic recorded. Use fictional data and a test receiver until the
+production readback. Keep a receipt with the version, tarball digest, commands,
+exit codes and request counts.
+
+| Check | Pass when |
+|---|---|
+| Silence without consent | Zero requests to any counts receiver and no counts file in the CLI state directory after: a fresh install, an upgrade from the previous release, noninteractive setup, ordinary CLI and MCP use, a refused `enable`, `status` and `preview`. |
+| No other way to consent | A flag, environment variable, config file, repository file, piped code, CI run, recognized agent environment and MCP client each fail to record consent. `PYLOT_ANALYTICS_ENDPOINT` neither creates nor reuses one. |
+| Disclosure | The recipient, endpoint, schema, purposes, retention and field list shown by `enable` match `openwiki/reference/usage-counts.md` and the deployed receiver. Changing any of them makes `status` read as off. |
+| Preview | The body captured at the receiver equals the `preview` output byte for byte. The request has no cookie, authorization header or query string, and a redirect is refused. |
+| Product unaffected | With the receiver unreachable, slow or returning errors, output and exit codes are unchanged, the added time stays within 1,500 ms and no second attempt follows. |
+| Disable | All local counts state is gone at once, the deletion code is printed and later commands make zero requests. |
+| Reset | The next body carries a new `id` with `start` set to `reset`. |
+| Delete | Deletion works while counts are on, and with `--code` after disabling. No row remains for the `id`, and a new send for it gets `410`. |
+| Receiver privacy | Read back the deployed settings: Workers Logs, invocation logs, Logpush and tail captures are off. Stored columns hold no IP address or free text. An extra key, an oversized body and a query string are rejected. |
+| Expiry and restore | On staging, with backdated rows, the daily schedule removes day rows after 35 days and aggregates after 400. Then restore the database to a point before a deletion, reapply the deletion markers, and confirm the rows are gone before the database is read. The provider's recovery period is still the disclosed 30 days. |
+| Access and separation | Private readout and admin routes refuse a missing or wrong token. Synthetic test rows are labelled, absent from the unlabelled readout, and purged afterwards. |
+
+**Stop the release** if any request or counts file appears without consent, if
+consent can be recorded any other way, if a sent body differs from its preview,
+if anything is sent after disabling, if a row survives deletion, expiry or a
+reapplied restore, if an IP address or free text is stored or logged, if the
+product waits on the receiver beyond the cap, or if a check was not run. Do not
+open the production receiver until its privacy readback passes. Report an
+unverified promise as a gap in the receipt and hold the release on it.
+
 ### Check a bundled Cloudflare candidate
 
 Use a clean user account on Linux or macOS with Node 22 or newer.
@@ -328,7 +359,7 @@ Implementation is tracked in issue 2. The manual `publish` workflow publishes a 
 - A temporary administrator for deploys and platform credentials (an IAM user key that `init --retire-bootstrap-key` deactivates in the same run; no standing administrator, no recipe holding one) and the `<ns>-operator` identity, approved existing or isolated AWS stack, scoped fixture GitHub access and bounded spend/cleanup custody. No AWS operator or release authority inside the agent devbox.
 - Both harnesses make actual model/tool calls, run this repository's real checks in its recipe, continue conversation and create an independently checked fixture PR.
 - Two complete short trials per harness with real native suspend/resume, actual configured short expiry, A→B unchanged→C restoration and file/session/auth continuity. The generic self-test uses 1800 seconds. Same-day usable deployment is distinct from qualified stable publication; the provider maximum lifetime remains unchanged.
-- The telemetry, private context and export path (issue 39) has a receipt from the [live acceptance procedure](validation/telemetry-capture-acceptance.md): both harnesses, a terminated devbox, a multi-page range, and the redeployed stack (context route, prefix and `OperatorContextPolicy`). Tests alone do not satisfy this. Maintainer analytics is not releasable as a delivery feature until its recipient exists (owner dependency in that document); the release notes must say so.
+- The telemetry, private context and export path (issue 39) has a receipt from the [live acceptance procedure](validation/telemetry-capture-acceptance.md): both harnesses, a terminated devbox, a multi-page range, and the redeployed stack (context route, prefix and `OperatorContextPolicy`). Tests alone do not satisfy this. Maintainer counts have a recipient from 2.27.0 and their own [release checks](#check-the-opt-in-counts).
 - Workload secret management (`pylot secrets`, recipe sync and its namespace boundary) has a receipt from the [live workload secret procedure](validation/workload-secrets-acceptance.md): `live: passed` for every check against the redeployed stack, with existing sentinels. Its default `not_run` receipt, source tests and a green CI are not acceptance. Its held gates (delivery and restore inside a devbox, the bake read, deployed IAM readback, bootstrap retirement) each need their own receipt; a held gate keeps the feature from being called accepted.
 - Independent assertions and small named broken controls detect missing model work, denied credential access and lost inherited WIP. Retain all attempts, exact artifact/deployment identities, actual cash versus quota and verified cleanup. Missing evidence blocks release.
 
