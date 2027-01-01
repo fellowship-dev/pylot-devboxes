@@ -1,4 +1,5 @@
-import { ANALYTICS_DISCLOSURE, CaptureSettingsSchema, DEBUG_MAX_HOURS, evaluateAnalyticsConsent, NAMESPACE_PATTERN, type AnalyticsConsent, type AnalyticsDisclosure, type CaptureSettings } from "@pylot-devboxes/core";
+import { ANALYTICS_DISCLOSURE, CaptureSettingsSchema, DEBUG_MAX_HOURS, NAMESPACE_PATTERN, type CaptureSettings } from "@pylot-devboxes/core";
+import type { CountsStatus } from "./analytics.js";
 import { DEFAULT_LOG_RETENTION_DAYS, type CliConfig, type ConfigSource, type LoadedConfig } from "./config.js";
 import { UsageError } from "./ops/context.js";
 
@@ -73,10 +74,9 @@ export const CONTEXT_RETENTION_DEFAULT_DAYS = 30;
 /** Retention of turn records is the stack's `usageRetentionDays` (default 90), set at deploy time. */
 export const USAGE_RETENTION_DEFAULT_DAYS = 90;
 
-export function describeCapture(loaded: LoadedConfig, opts: { now: Date; debug?: CaptureSettings["debug"]; analyticsConsent?: AnalyticsConsent; analyticsDisclosure?: AnalyticsDisclosure }): CaptureRow[] {
-  const disclosure = opts.analyticsDisclosure ?? ANALYTICS_DISCLOSURE;
-  const consentState = evaluateAnalyticsConsent(opts.analyticsConsent, disclosure);
-  const recipient = disclosure.recipient && disclosure.endpoint ? { name: disclosure.recipient, endpoint: disclosure.endpoint } : undefined;
+export function describeCapture(loaded: LoadedConfig, opts: { now: Date; debug?: CaptureSettings["debug"]; analytics?: CountsStatus }): CaptureRow[] {
+  const disclosure = opts.analytics?.disclosure ?? ANALYTICS_DISCLOSURE;
+  const consent = opts.analytics?.consent ?? { state: "off" as const };
   const { config, sources } = loaded;
   const effective = captureSettingsFor(config, opts);
   const logDays = config.logRetentionDays === undefined ? `${DEFAULT_LOG_RETENTION_DAYS} days, applied only to a log group with no retention yet` : config.logRetentionDays === 0 ? "unmanaged: whatever the log group has" : `${config.logRetentionDays} days (logRetentionDays)`;
@@ -113,13 +113,13 @@ export function describeCapture(loaded: LoadedConfig, opts: { now: Date; debug?:
     },
     {
       setting: "analytics",
-      value: consentState.state === "active",
-      source: opts.analyticsConsent ? "file" : "default",
+      value: consent.state === "active" && !opts.analytics?.problem,
+      source: opts.analytics?.enrolled ? "file" : "default",
       control: "pylot devbox analytics enable",
-      destination: recipient ? `${recipient.name} (${recipient.endpoint}): only when you run \`pylot devbox analytics send\`, never automatically` : "none: no recipient is designated in this release, so nothing can be sent",
-      scope: "an allowlisted aggregate (version, harness kind, outcome and duration counts, which captures are switched on); no names, ids, paths or text; see `pylot devbox analytics preview`",
-      retention: recipient ? (disclosure.retention ?? "not stated by the recipient") : "not applicable until a recipient states one",
-      ...(consentState.state === "renewal_required" ? { note: `consent must be renewed (${consentState.reason} changed); nothing is sent until you accept again` } : {}),
+      destination: `${disclosure.recipient}, on ${disclosure.infrastructure} (${disclosure.endpoint}), only after a person turned it on in a terminal`,
+      scope: "one summary of the day: which steps worked, the stage of the last failure, ranges, and a random identifier; no names, commands, paths or text; see `pylot devbox analytics preview`",
+      retention: disclosure.retention,
+      ...(consent.state === "renewal_required" ? { note: `what was accepted has changed (${consent.reason}); nothing is recorded or sent until a person enables it again` } : {}),
     },
   ];
 }

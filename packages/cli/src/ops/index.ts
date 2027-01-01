@@ -21,7 +21,7 @@ export { ABORT_SETTLE_MS, type AbortKind, type AbortOptions, type AbortResult } 
 export { failureClass, rerunStageFor } from "./rerun.js";
 
 export * from "./context.js";
-export { consumerTable, headroomSummary, lifetime, NoHeadroom, QUOTA_RETRY_DELAY_MS, QUOTA_RETRY_WINDOW_MS, resolveBuild, retryableBootFailure, unsupportedHooksWarning, type ReadyResult, type UpOptions, type UpResult, type WaitReadyOptions } from "./up.js";
+export { consumerTable, headroomSummary, lifetime, NoHeadroom, QUOTA_RETRY_DELAY_MS, QUOTA_RETRY_WINDOW_MS, resolveBuild, retryableBootFailure, TooManyLive, unsupportedHooksWarning, type ReadyResult, type UpOptions, type UpResult, type WaitReadyOptions } from "./up.js";
 export type { ResolvedDevbox } from "./devbox.js";
 export { applyPrune, planPrune, PRUNE_MIN_AGE_MS, readPrunePlan, type PruneAction, type PruneOutcome, type PruneRow } from "./prune.js";
 export { DOWN_DEFAULT_TIMEOUT_MS, displayStateReason, type DownOptions, type DownResult } from "./down.js";

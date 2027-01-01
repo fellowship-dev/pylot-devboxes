@@ -4101,3 +4101,65 @@ describe("offline profile fit", () => {
     ]) expect(await setup().run("fit", ...args)).toBe(2);
   });
 });
+
+describe("what each command reports to the opt-in counts", () => {
+  /** The events of one command line, as analytics.ts would receive them. */
+  async function events(t: ReturnType<typeof setup>, ...args: string[]) {
+    const notes: Record<string, unknown>[] = [];
+    t.deps.analytics = { counts: { note: (e: Record<string, unknown>) => void notes.push(e) } as never, io: () => { throw new Error("unused"); } };
+    const code = await t.run(...args);
+    return { code, notes: notes.map(({ surface, route, ...e }) => { expect([surface, route]).toEqual(["cli", "local"]); return e; }) };
+  }
+  const withBuild = () => { const t = setup(); t.provider.builds = [succeeded("b1", ago(3600))]; return t; };
+
+  it("up: attempted, created, ready", async () => {
+    const t = withBuild();
+    expect(await events(t, "devbox", "up", "web", "--wait")).toEqual({ code: 0, notes: [{ did: "create_attempted" }, { did: "created" }, { did: "ready" }] });
+  });
+
+  it("up: the stage that failed, and never the error", async () => {
+    const cases: [string, (t: ReturnType<typeof setup>) => void, Record<string, unknown>[]][] = [
+      ["setup", (t) => { t.provider.builds = []; }, [{ did: "create_attempted" }, { failed: "setup" }]],
+      ["setup", (t) => { t.deps.provider = async () => { throw new Error("no such module: private detail"); }; }, [{ did: "create_attempted" }, { failed: "setup" }]],
+      ["auth", (t) => { t.provider.createErrors = [new DevboxProviderError("AccessDeniedException: not authorized", "permanent", { cause: Object.assign(new Error("x"), { name: "AccessDeniedException" }) } as never)]; }, [{ did: "create_attempted" }, { failed: "auth" }]],
+      ["quota", (t) => { t.provider.createErrors = [new QuotaExceededError("no memory left: private detail")]; }, [{ did: "create_attempted" }, { failed: "quota" }]],
+      ["create", (t) => { t.provider.createErrors = [new DevboxProviderError("private detail", "permanent")]; }, [{ did: "create_attempted" }, { failed: "create" }]],
+      ["boot", (t) => { t.runtime.statuses = [{ phase: "failed", error: "private detail" }]; }, [{ did: "create_attempted" }, { did: "created" }, { failed: "boot" }, { did: "cleanup" }]], // up stops a box that did not boot.
+    ];
+    for (const [name, arrange, notes] of cases) {
+      const t = withBuild();
+      arrange(t);
+      const r = await events(t, "devbox", "up", "web", "--wait");
+      expect(r.code, name).not.toBe(0);
+      expect(r.notes, name).toEqual(notes);
+      expect(JSON.stringify(r.notes)).not.toContain("private");
+    }
+  });
+
+  it("exec, prompt and wait: how the turn ended", async () => {
+    const t = setup();
+    t.provider.boxes = [box(ID_A)];
+    t.runtime.turnList = [turn("x-new", { kind: "exec", exec: { exitCode: 0 } as never }), turn("t-new"), turn("t-bad", { status: "failed", error: "private detail" })];
+    t.runtime.streams = { "t-new": [{ type: "done", exitCode: 0 }], "x-new": [{ type: "done", exitCode: 0 }] };
+    expect((await events(t, "devbox", "prompt", ID_A, "private words", "--wait")).notes).toEqual([{ did: "useful_turn", key: "t-new" }]);
+    expect((await events(t, "devbox", "wait", ID_A, "t-bad")).notes).toEqual([{ failed: "turn", key: "t-bad" }]);
+  });
+
+  it("down: confirmed or not, and a mistyped id is nothing", async () => {
+    const t = setup();
+    t.provider.boxes = [box(ID_A)];
+    t.provider.terminateResults = [{ verified: true, state: "terminated", stateReason: "Success." }];
+    expect((await events(t, "devbox", "down", ID_A)).notes).toEqual([{ did: "cleanup" }]);
+    expect(await events(t, "devbox", "down", "zzzz")).toMatchObject({ code: expect.any(Number), notes: [] });
+    const u = setup();
+    u.provider.boxes = [box(ID_A)];
+    u.provider.terminateResults = [{ verified: false, state: "terminating" } as TerminateResult];
+    expect((await events(u, "devbox", "down", ID_A)).notes).toEqual([{ failed: "cleanup" }]);
+  });
+
+  it("reading and looking report nothing", async () => {
+    const t = withBuild();
+    t.provider.boxes = [box(ID_A)];
+    for (const args of [["ls"], ["status", ID_A], ["recipe", "ls"], ["builds"], ["capture"], ["turns", ID_A]]) expect((await events(t, "devbox", ...args)).notes, args.join(" ")).toEqual([]);
+  });
+});

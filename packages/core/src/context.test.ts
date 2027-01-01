@@ -49,6 +49,6 @@ describe("maintainer analytics stays structurally apart from operator telemetry"
   it("the builder imports neither trace nor context nor export code", () => {
     const src = readFileSync(new URL("./analytics.ts", import.meta.url), "utf8");
     const imports = [...src.matchAll(/^import .* from "(.*)";$/gm)].map((m) => m[1]);
-    expect(imports.sort()).toEqual(["./telemetry.js", "node:crypto", "zod"]);
+    expect(imports.sort()).toEqual(["node:crypto", "zod"]);
   });
 });

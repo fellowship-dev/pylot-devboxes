@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
-import { statSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { existsSync, statSync } from "node:fs";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
-import { homedir } from "node:os";
-import { join, posix, resolve as absolute, sep } from "node:path";
+import { homedir, userInfo } from "node:os";
+import { dirname, join, posix, resolve as absolute, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkLabel, execRequest, failedBuild, parseBuildCommand, runBuildCommand, verifyReleases } from "./build-cli.mjs";
 import { operatorAccess } from "./operators.mjs";
 import { CloudflareProvider, DEFAULT_WAIT_SECONDS, protectForward } from "./provider.mjs";
@@ -58,6 +59,10 @@ const usage = `pylot-cloudflare devbox <command>
   recipes --names            One line per recipe: name, profile, lease, browser
   recipes --secrets NAME     Check declared recipe bindings by name without launching
   version                    Print the versions of this client and of the Worker
+  analytics status|preview|enable|disable|reset|delete
+                             Usage counts for the Pylot maintainers, off unless
+                             a person turns them on at a terminal. Same command
+                             and setting as pylot devbox analytics
   status <id>                Check Cloudflare state and service readiness
   push <id> SOURCE DEST [--ref REF] [--commit] [--replace]
                              Copy a local file or directory into the devbox.
@@ -133,10 +138,48 @@ function asksHelp(command, args) {
   return !["prompt", "submit", "submit-once"].includes(command) && args.slice(0, end < 0 ? undefined : end).some(isHelp);
 }
 
+const profilePath = () => process.env.PYLOT_CLOUDFLARE_CONFIG ??
+  join(homedir(), ".config", "pylot-cloudflare", "profile.json");
+
+// The installed pylot-cli that has `file`: the profile's, the package this client is in, or the launcher's.
+async function pylotCli(file) {
+  const profile = await readFile(profilePath(), "utf8").then(JSON.parse).catch(() => null);
+  const upstream = await realpath(join(homedir(), ".local", "share", "pylot-cloudflare", "upstream-pylot")).catch(() => null);
+  return [profile?.pylotCliDir, fileURLToPath(new URL("..", import.meta.url)), upstream && dirname(dirname(upstream))]
+    .filter(dir => typeof dir === "string").map(dir => join(dir, "dist", file)).find(path => existsSync(path));
+}
+
+// Opt-in usage counts. The recorder is pylot-cli's and is loaded only after a person turned counts on there.
+// Otherwise this client looks whether the file exists and does nothing else.
+let analytics, counts;
+// What the command is doing, for a failure that does not name its own stage. An error with a null stage is none.
+let stage;
+const reached = event => { if (event) counts?.note({ route: "cloudflare", surface: "cli", ...event }); };
+const ended = turn => reached(analytics?.turnReached({ id: turn.id, kind: turn.kind, status: turn.status, exitCode: turn.exec?.exitCode }));
+const failedAt = error => { const at = error.stage === undefined ? stage : error.stage; if (at) reached({ failed: at }); };
+
+async function openCounts() {
+  try {
+    if (!existsSync(join(userInfo().homedir, ".local", "state", "pylot-devboxes", "analytics", "state.json"))) return;
+    const recorder = await import(pathToFileURL(await pylotCli("analytics.js")).href);
+    counts = recorder.accountCounts(process.env);
+    analytics = recorder;
+  } catch {} // An older pylot-cli, or an account without a home directory. Counting never affects the command.
+}
+
+async function runAnalytics(args) {
+  const entry = await pylotCli("bin.js");
+  if (!entry) throw new Error("No pylot-cli found. Run pylot devbox analytics from an installed pylot-cli");
+  const child = spawn(process.execPath, [entry, "devbox", "analytics", ...args], { stdio: "inherit" });
+  process.exitCode = await new Promise((done, fail) => child.once("error", fail).once("exit", (code, signal) => done(signal ? 1 : code)));
+}
+
 async function openProvider(operator = false) {
-  const configPath = process.env.PYLOT_CLOUDFLARE_CONFIG ??
-    join(homedir(), ".config", "pylot-cloudflare", "profile.json");
-  const config = JSON.parse(await readFile(configPath, "utf8"));
+  return readProfile(operator).catch(error => { throw Object.assign(error, { stage: "setup" }); });
+}
+
+async function readProfile(operator) {
+  const config = JSON.parse(await readFile(profilePath(), "utf8"));
   const metadata = await stat(config.bindingsFile);
   if (!metadata.isFile() || (metadata.mode & 0o077)) {
     throw new Error("The fixture bindings file must have owner-only permissions");
@@ -211,6 +254,7 @@ async function runPull(config, provider, box, args, say = console.log) {
   const connect = await runtimeClients(config, provider, box.id, seen => { box = seen; });
   const begun = Date.now();
   const { files, bytes, dest, left } = await pull(connect, { ...args, lease: remainingLease(box) });
+  reached({ did: "artifact" });
   say("Received " + files + (files === 1 ? " file, " : " files, ") + bytes + " bytes in " + ((Date.now() - begun) / 1000).toFixed(1) + " s to " + dest);
   if (left) console.error("Left out " + left + " .git: use a git bundle or a patch to bring commits back.");
 }
@@ -228,11 +272,11 @@ async function runTurn(config, provider, box, command, args) {
   // whose start is not recorded yet has no profile.
   const check = seen => {
     if (prompt && (seen.profile || seen.state === "ready") && !["claude", "codex"].includes(seen.profile)) {
-      throw new Error("Model turns require a Claude or Codex runtime with configured model access");
+      throw Object.assign(new Error("Model turns require a Claude or Codex runtime with configured model access"), { stage: null });
     }
     if (command !== "submit-exec") return;
     if (!/^[1-9][0-9]{0,3}$/.test(args[0]) || !(Number(args[0]) <= Math.min(3600, remainingLease(seen)))) {
-      throw new Error("Choose a whole number of seconds within the remaining lease (maximum 3600)");
+      throw Object.assign(new Error("Choose a whole number of seconds within the remaining lease (maximum 3600)"), { stage: null });
     }
   };
   if (command === "submit-once") {
@@ -288,7 +332,7 @@ async function runTurn(config, provider, box, command, args) {
     console.error("The turn goes on in the box. Follow it: pylot-cloudflare devbox wait" + rest + "\nEnd it: pylot-cloudflare devbox cancel" + rest);
     process.exit(exitCode);
   });
-  const { exec } = await follow(client, box, turnId, AbortSignal.timeout(Math.max(1, Date.parse(box.expiresAt) - Date.now()))).catch(error => {
+  const turn = await follow(client, box, turnId, AbortSignal.timeout(Math.max(1, Date.parse(box.expiresAt) - Date.now()))).catch(error => {
     if (error.status === 404 && error.path?.startsWith("/v1/turns/")) {
       throw new Error(error.message + ". The turn may have run even if it is not listed: a stopped box lists only turns that had ended, and a running box drops old ones." +
         " Check the box: pylot-cloudflare devbox status " + box.id +
@@ -296,8 +340,9 @@ async function runTurn(config, provider, box, command, args) {
     }
     throw error;
   });
+  ended(turn);
   // The runtime's own error, printed before this, names the limit.
-  if (command === "exec" && exec?.timedOut) {
+  if (command === "exec" && turn.exec?.timedOut) {
     console.error("For a longer command: pylot-cloudflare devbox submit-exec " + box.id + " <seconds> -- <argv...>, then wait");
   }
 }
@@ -374,6 +419,7 @@ async function stopAfter(provider, id) {
     const box = await provider.get(id).catch(() => null); // An unreadable box still gets a stop.
     if (box === undefined || box?.state === "terminated") return "";
     await provider.terminate(id);
+    reached({ did: "cleanup" });
     return " It has now been stopped.";
   } catch {
     return " Stopping it was not confirmed. Check it with: pylot-cloudflare devbox status " + id;
@@ -390,8 +436,8 @@ async function startInFreeSlot(provider, request, stopHint) {
   try {
     const started = await provider.createInFreeSlot(request, { say: line => console.error(line), signal: stop.signal });
     if (!stop.signal.aborted) return started;
-    throw new Error("Interrupted, but the Cloudflare devbox " + request.devboxId + " had just started. It runs until its lease ends at " +
-      started.box.expiresAt + "." + (stopHint ? " Stop it with: pylot-cloudflare devbox down " + request.devboxId : ""));
+    throw Object.assign(new Error("Interrupted, but the Cloudflare devbox " + request.devboxId + " had just started. It runs until its lease ends at " +
+      started.box.expiresAt + "." + (stopHint ? " Stop it with: pylot-cloudflare devbox down " + request.devboxId : "")), { stage: null });
   } finally {
     process.off("SIGINT", interrupt).off("SIGTERM", interrupt);
   }
@@ -456,7 +502,11 @@ async function runProject(config, provider, { recipe, label, seconds, keep, pull
     // before the start has arrived would find no box.
     const { bootSeconds } = await provider.createInFreeSlot({ devboxId: id, recipe, label },
       { say: line => console.error(line), signal: stop.signal });
+    reached({ did: "created" });
+    stage = "boot";
     let box = await unlessStopped(provider.waitUntilReady(id, { started: true, stopHint: false, seconds: bootSeconds }));
+    reached({ did: "ready" });
+    stage = "command";
     // Beside the checkout, so that git in the project does not find the checkout's repository.
     const send = dest => unlessStopped(runPush(config, provider, box, { ...args, dest }, { packed, say: console.error }));
     const tryElsewhere = (error, dest) => {
@@ -472,7 +522,10 @@ async function runProject(config, provider, { recipe, label, seconds, keep, pull
     if (allowed < seconds) console.error("The lease leaves " + allowed + " seconds for the command, not " + seconds);
     const { turnId } = await unlessStopped(client.exec({ argv: ["sh", "-c", 'cd "$1" && shift && exec "$@"', "run", dest, ...argv],
       timeoutSeconds: allowed }));
-    const { exec } = await unlessStopped(follow(client, box, turnId, stop.signal));
+    const turn = await unlessStopped(follow(client, box, turnId, stop.signal));
+    const { exec } = turn;
+    ended(turn);
+    stage = "artifact";
     let missed = false;
     for (const { source, dest: to } of pulls) {
       try {
@@ -481,6 +534,7 @@ async function runProject(config, provider, { recipe, label, seconds, keep, pull
         stop.signal.throwIfAborted();
         // The command's own exit code says more than that of a copy.
         missed = true;
+        reached({ failed: "artifact" });
         process.exitCode ||= 1;
         console.error("error: " + source + " was not copied: " + error.message);
       }
@@ -504,8 +558,10 @@ async function runProject(config, provider, { recipe, label, seconds, keep, pull
   } catch (error) {
     if (error.refused) throw Object.assign(error, { exitCode: code }); // Nothing started, so there is no box to stop.
     failure = error;
+    if (!stop.signal.aborted) failedAt(error);
   }
   const outcome = await stopAfter(provider, id);
+  if (/not confirmed/.test(outcome)) reached({ failed: "cleanup" });
   if (stop.signal.aborted) failure ??= stop.signal.reason; // It may also come while the box stops.
   if (failure && code !== 141) console.error("error: " + failure.message.replace(/\.?$/, "") + (failure.cause?.code ? " (" + failure.cause.code + ")." : ".") +
     (failure.message.includes(id) ? "" : " Devbox ID: " + id + ".") + outcome);
@@ -514,12 +570,14 @@ async function runProject(config, provider, { recipe, label, seconds, keep, pull
   // Let a slow reader have the output that is still here, but not wait for one that has stopped reading.
   const taken = [process.stdout, process.stderr].map(stream => new Promise(done => stream.write("", done)));
   await Promise.race([Promise.all(taken), sleep(2000)]);
+  await counts?.flush();
   process.exit(code ?? 1); // The work that was given up may still hold connections.
 }
 
 async function main([group, command, ...args]) {
   if (group === "--version") return console.log(await version());
   if (command === "list") command = "ls";
+  if (group === "devbox" && command === "analytics") return runAnalytics(args);
   // A command is one the usage text lists. Any other gets the error below.
   const known = usage.includes("\n  " + command + " ");
   if (!group || isHelp(group) || (group === "devbox" && (!command || isHelp(command) || (known && asksHelp(command, args))))) {
@@ -610,6 +668,11 @@ async function main([group, command, ...args]) {
   if (!valid && !buildArgs && !pushArgs && !pullArgs && !runArgs) {
     throw new Error("Unsupported command or arguments. Run pylot-cloudflare devbox --help");
   }
+  await openCounts();
+  if (runArgs || command === "up") {
+    reached({ did: "create_attempted" });
+    stage = "create";
+  }
   const { config, provider } = await openProvider();
   if (command === "inference-receipt") {
     console.log(JSON.stringify(await provider.inferenceReceipt(args[0])));
@@ -640,15 +703,20 @@ async function main([group, command, ...args]) {
       const { box, bootSeconds } = noWaitForSlot
         ? { box: await provider.create(request) }
         : await startInFreeSlot(provider, request, !downOnFailure);
+      reached({ did: "created" });
+      stage = "boot";
       if (box.label !== label) console.error("The Worker did not record the label. It needs a Worker at 2.12.0 or newer.");
-      if (wait) await provider.waitUntilReady(id, { started: true, stopHint: !downOnFailure, seconds: bootSeconds });
+      if (wait) {
+        await provider.waitUntilReady(id, { started: true, stopHint: !downOnFailure, seconds: bootSeconds });
+        reached({ did: "ready" });
+      }
     } catch (error) {
       if (error.full) error.message += " Remove --no-wait-for-slot to wait for a free slot.";
       if (error.refused) throw error; // Nothing started, so there is no box to check or stop.
       const stopped = downOnFailure ? await stopAfter(provider, id) : "";
       const message = error.message.includes(id) ? error.message : error.message.replace(/\.?$/, ".") + " Devbox ID: " + id + "." +
         (stopped ? "" : " If it started, it runs until its lease ends. Check it with: pylot-cloudflare devbox status " + id);
-      throw new Error(message + stopped);
+      throw Object.assign(new Error(message + stopped), { stage: error.stage });
     }
     console.log(id);
     return;
@@ -668,8 +736,11 @@ async function main([group, command, ...args]) {
     console.log(JSON.stringify(await provider.revokeInference(boxes[0].id)));
     return;
   }
+  // An id that matches nothing, above, is a typing mistake and no failed step.
+  stage = { down: "cleanup", pull: "artifact", exec: "command", "submit-exec": "command", prompt: "turn", submit: "turn", "submit-once": "turn" }[command];
   if (command === "down") {
     await provider.terminate(boxes[0].id);
+    reached({ did: "cleanup" });
     console.log(boxes[0].id + " terminated");
     return;
   }
@@ -698,4 +769,5 @@ async function main([group, command, ...args]) {
 main(process.argv.slice(2)).catch((error) => {
   console.error("error: " + error.message);
   process.exitCode = error.exitCode ?? 1;
-});
+  failedAt(error);
+}).then(() => counts?.flush()); // After the output. At most one short request.

@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""Shows what the packed CLI sends and keeps for the opt-in usage counts, and when it does neither.
+
+    python3 scripts/analytics-silence-check.py --disposable [--tarball pylot-cli-X.tgz] [--strace PATH]
+
+It installs the candidate, and the published 2.26.0 for the upgrade, into clean
+prefixes and homes. A receiver on this machine records requests, and strace
+records every connection and datagram of the silent cases, so a request to
+another address is seen too. Enabling goes through a real pseudo-terminal.
+
+The state is in the home directory of the operating system account, which no
+variable moves, so this runs only in a disposable Linux box or CI account.
+Without --tarball it packs this checkout first (run `npm run build` before).
+"""
+
+import argparse
+import atexit
+import http.server
+import json
+import os
+import pty
+import pwd
+import re
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+STATE = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/pylot-devboxes/analytics"
+CAP = 1.5
+STARTED = time.monotonic()
+failures = []
+
+
+def check(ok, what, detail=""):
+    print(("ok    " if ok else "FAIL  ") + what + ("" if ok else f"\n      {detail}"), flush=True)
+    if not ok:
+        failures.append(what)
+
+
+def section(title):
+    print(f"\n# {title} ({time.monotonic() - STARTED:.0f} s)", flush=True)
+
+
+class Receiver:
+    """Records requests. `mode` is an HTTP status, or "hang"."""
+
+    def __init__(self):
+        self.seen, self.mode, self.server = [], 204, None
+        self.port = self.start(0)
+
+    def start(self, port):
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["content-length"]))
+                outer.seen.append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
+                if outer.mode == "hang":
+                    time.sleep(4)
+                    self.close_connection = True
+                    return
+                self.send_response(outer.mode)
+                self.send_header("content-length", "0")
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return self.server.server_address[1]
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def take(self):
+        taken, self.seen = self.seen, []
+        return taken
+
+
+class Home:
+    """A clean home with an installed CLI."""
+
+    def __init__(self, work, name, prefix):
+        self.dir = work / name
+        (self.dir / "project").mkdir(parents=True)
+        self.prefix = prefix
+        self.work = work
+        # No variable of the caller gets in: a CI or agent variable would refuse for the wrong reason.
+        self.env = {"HOME": str(self.dir), "PATH": f"{prefix}/bin:{Path(shutil.which('node')).parent}:/usr/local/bin:/usr/bin:/bin",
+                    "TERM": "xterm", "AWS_EC2_METADATA_DISABLED": "true"}
+
+    def run(self, args, env=None, stdin=None, strace=None):
+        trace = self.work / f"trace-{threading.get_ident()}"
+        trace.unlink(missing_ok=True)
+        before = [strace, "-f", "-s", "400", "-o", str(trace), "-e", "trace=connect,sendto,sendmsg,sendmmsg,?mkdir,mkdirat"] if strace else []
+        begun = time.monotonic()
+        r = subprocess.run(before + ["pylot", *args], cwd=self.dir / "project", env={**self.env, **(env or {})}, capture_output=True,
+                           **({"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}), timeout=60)
+        r.seconds = time.monotonic() - begun
+        r.trace = trace.read_text(errors="replace") if strace else ""
+        return r
+
+    def terminal(self, args, answer, env=None):
+        """Runs a command on a pseudo-terminal. `answer` gets the screen and returns what to type."""
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(self.dir / "project")
+            full = {**self.env, **(env or {})}
+            os.execve(f"{self.prefix}/bin/pylot", ["pylot", *args], full)
+        screen, typed, until = b"", False, time.monotonic() + 40
+        while time.monotonic() < until:
+            if select.select([fd], [], [], 0.2)[0]:
+                try:
+                    chunk = os.read(fd, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                screen += chunk
+            if not typed and b"and press Enter" in screen:
+                typed = True
+                os.write(fd, answer(screen.decode()).encode() + b"\n")
+        os.close(fd)
+        return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), screen.decode(errors="replace")
+
+
+def code_on(screen):
+    return re.search(r"type ([A-Z0-9]{6}) and press Enter", screen)[1]
+
+
+def install(prefix, what):
+    subprocess.run(["npm", "install", "-g", "--prefix", str(prefix), "--omit=optional", "--no-audit", "--no-fund", "--loglevel=error", str(what)],
+                   check=True, capture_output=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--disposable", action="store_true", help="this account may be written to")
+    parser.add_argument("--tarball")
+    parser.add_argument("--strace", default=shutil.which("strace"))
+    parser.add_argument("--published", default="pylot-cli@2.26.0")
+    args = parser.parse_args()
+    if not args.disposable or sys.platform != "linux" or not args.strace:
+        sys.exit("needs a disposable Linux account (--disposable) and strace (--strace PATH)")
+    if STATE.exists():
+        sys.exit(f"{STATE} exists: this is not a clean account")
+    work = Path(tempfile.mkdtemp(prefix="pylot-silence-"))
+    atexit.register(shutil.rmtree, STATE, ignore_errors=True)  # From here on it can only be this check's own.
+    tarball = args.tarball
+    if not tarball:
+        subprocess.run(["node", str(ROOT / "scripts/pack-check.mjs"), "--no-build", "--out", str(work / "pack")], check=True)
+        tarball = next((work / "pack").glob("pylot-cli-*.tgz"))
+    new, old = work / "new", work / "old"
+    installs = [threading.Thread(target=install, args=a) for a in ((new, Path(tarball).resolve()), (old, args.published))]
+    [t.start() for t in installs]
+    [t.join() for t in installs]
+    receiver = Receiver()
+    endpoint = {"PYLOT_ANALYTICS_ENDPOINT": f"http://127.0.0.1:{receiver.port}/v1/day"}
+
+    def silent(home, command, what, env=None, stdin=None, offline=True, show=True):
+        """One command, once as a user has it and once pointed at the receiver: no request, no file."""
+        for where in ({}, endpoint):
+            r = home.run(command, env={**(env or {}), **where}, stdin=stdin, strace=args.strace)
+            inet = [line for line in r.trace.splitlines() if "AF_INET" in line and "sin_port=htons(0)" not in line]
+            ours = [line for line in r.trace.splitlines() if "pylot-counts" in line or f"htons({receiver.port})" in line or "pylot-devboxes/analytics" in line]
+            sent = receiver.take()
+            ok = not ours and not sent and not STATE.exists() and not list(home.dir.rglob("analytics*")) and not (offline and inet)
+            if not ok:
+                break
+        r.silent = ok, f"silent: {what}", f"exit {r.returncode}, sent {sent}, traced {(ours or inet)[:3]}, state {STATE.exists()}"
+        if show:
+            check(*r.silent)
+        return r
+
+    def all_silent(home, commands, what=lambda c: "pylot " + " ".join(c), **options):
+        """Side by side: each has its own trace, and none may send or write anything."""
+        with ThreadPoolExecutor(6) as pool:
+            for r in list(pool.map(lambda c: silent(home, c, what(c), show=False, **options), commands)):
+                check(*r.silent)
+
+    section("The trace sees what it should")
+    probe = subprocess.run([args.strace, "-f", "-s", "400", "-e", "trace=connect,sendto,sendmsg,sendmmsg", "node", "-e",
+                            f"require('http').request('http://127.0.0.1:{receiver.port}/v1/day',{{method:'POST',headers:{{'content-length':0}}}}).on('response',()=>process.exit()).end()"],
+                           capture_output=True, text=True)
+    check(f"htons({receiver.port})" in probe.stderr and len(receiver.take()) == 1, "a deliberate request is both recorded and traced", probe.stderr[-300:])
+
+    section("Nobody enabled anything")
+    user = Home(work, "default", new)
+    all_silent(user, (["--version"], ["--help"], ["try"], ["fit", "lambda", "--require", "fresh"], ["devbox", "capture"], ["devbox", "config"], ["devbox", "up", "web"],
+                      ["devbox", "analytics", "--help"], ["devbox", "analytics", "status"], ["devbox", "analytics", "preview"], ["devbox", "analytics", "disable"],
+                      ["devbox", "analytics", "reset"], ["devbox", "analytics", "delete"]))
+    requests = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "check", "version": "1"}}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"}, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "up", "arguments": {"recipe": "web"}}}]
+    mcp_in = "".join(json.dumps(m) + "\n" for m in requests).encode()
+    r = silent(user, ["mcp"], "pylot mcp: initialize, tools/list and an up call", stdin=mcp_in)
+    replies = {m.get("id"): m for m in map(json.loads, r.stdout.decode().splitlines())}
+    tools = replies[2]["result"]["tools"]
+    check(len(tools) > 10 and not re.search(r"analytics|usage counts|consent", json.dumps(tools), re.I), "no MCP tool mentions usage counts")
+
+    section("Setup without a person")
+    setup = Home(work, "setup", new)
+    all_silent(setup, (["skills", "install", "--target", "claude"], ["mcp", "install", "claude-code"], ["devbox", "config", "set", "telemetry", "true"]))
+    silent(setup, ["devbox", "init"], "pylot devbox init", offline=False)
+
+    section("Upgrade from the published release")
+    upgraded = Home(work, "upgraded", old)
+    for command in (["skills", "install", "--target", "claude"], ["mcp", "install", "claude-code"], ["devbox", "capture"], ["devbox", "analytics", "enable", "--accept"]):
+        upgraded.run(command)
+    can_reset = lambda: b"reset" in upgraded.run(["devbox", "analytics", "--help"]).stdout
+    was = can_reset()
+    install(old, Path(tarball).resolve())
+    check(not was and can_reset(), f"the candidate replaced {args.published}")
+    all_silent(upgraded, (["--version"], ["devbox", "capture"], ["devbox", "up", "web"], ["devbox", "analytics", "status"], ["skills", "install", "--target", "claude", "--force"]),
+               lambda c: "after the upgrade: pylot " + " ".join(c))
+
+    section("Refused")
+    enable = ["devbox", "analytics", "enable"]
+    for what, kw in (("no input", {}), ("a pipe", {"stdin": b"ABCDEF\n"}), ("yes |", {"stdin": b"y\n" * 5000}), ("a variable", {"env": {"PYLOT_ANALYTICS": "on"}})):
+        r = silent(user, enable, f"enable with {what}", **kw)
+        check(r.returncode == 2, f"enable with {what} exits 2", r.stderr)
+    for extra in ("--accept", "--yes", "--force"):
+        check(silent(user, [*enable, extra], f"enable {extra}").returncode == 2, f"enable {extra} exits 2")
+    for what, env, answer, status in (("CI", {"CI": "true"}, code_on, 2), ("an agent variable", {"CLAUDECODE": "1"}, code_on, 2), ("another agent variable", {"CODEX_THREAD_ID": "x"}, code_on, 2),
+                                      ("a wrong code", {}, lambda _: "AAAAAA", 1), ("yes", {}, lambda _: "yes", 1), ("nothing typed", {}, lambda _: "", 1)):
+        got, screen = user.terminal(enable, answer, {**env, **endpoint})
+        check(got == status and not STATE.exists() and not receiver.take(), f"enable on a terminal with {what}: exit {status}, no file, no request", f"exit {got}: {screen[-300:]}")
+
+    section("Enabled on a terminal")
+    act = ["devbox", "up", "web"]
+    plain = user.run(act, endpoint)
+    fastest = min(user.run(act, endpoint).seconds for _ in range(3))
+    state = lambda: json.loads((STATE / "state.json").read_text())
+
+    def turn_on():
+        got, screen = user.terminal(enable, code_on, endpoint)
+        check(got == 0 and STATE.exists() and not receiver.take(), "a person who types the code turns it on, and that sends nothing", screen[-300:])
+        return screen
+
+    screen = turn_on()
+    check(all(text in screen for text in ("local test receiver, not Fellowship", "fail_stage", "Cloudflare account administrators can read rows", "cannot detect one that controls a terminal")),
+          "the screen shows the recipient, the fields and the limits first", screen)
+    check(oct((STATE / "state.json").stat().st_mode & 0o777) == "0o600", "the file is private")
+    for command in (["--version"], ["devbox", "capture"], ["devbox", "analytics", "status"], ["devbox", "analytics", "preview"]):
+        user.run(command, endpoint)
+    check(receiver.take() == [], "commands that reach no step send nothing")
+    r = user.run(act, endpoint)
+    sent = receiver.take()
+    preview = user.run(["devbox", "analytics", "preview"], endpoint)
+    check(len(sent) == 1 and preview.stdout == sent[0]["body"] + b"\n", "the recorded body equals preview byte for byte", f"{sent}\n{preview.stdout}")
+    print("      " + sent[0]["body"].decode())
+    check(receiver.take() == [], "preview itself sends nothing")
+    check(sorted(sent[0]["headers"]) == ["connection", "content-length", "content-type", "host", "user-agent"] and sent[0]["headers"]["user-agent"] == "pylot-counts",
+          "the headers hold nothing else: no cookie, authorization or version", sent[0]["headers"])
+    same = lambda r: (r.returncode, r.stdout, r.stderr) == (plain.returncode, plain.stdout, plain.stderr)
+    check(same(r), "output and exit code are those of a run without counts", r.stderr)
+
+    section("The MCP server shares the state")
+    user.run(["mcp"], endpoint, stdin=mcp_in)
+    sent = receiver.take()
+    check(len(sent) == 1 and json.loads(sent[0]["body"])["surface"] == "both", "an MCP call widens the same day to both", sent)
+
+    section("A receiver that does not answer")
+    # Each run must change the day to have something to send, so the day is taken back first.
+    def forget_today():
+        s = state()
+        s.pop("today", None)
+        (STATE / "state.json").write_text(json.dumps(s))
+
+    for what, mode in (("hangs", "hang"), ("fails", 500), ("redirects", 307)):
+        receiver.mode = mode
+        forget_today()
+        r = user.run(act, endpoint)
+        check(len(receiver.take()) == 1 and same(r), f"a receiver that {what} changes neither output nor exit code", r.stderr)
+        if mode == "hang":
+            check(CAP - 0.3 < r.seconds - fastest < CAP + 0.7, "and adds at most the 1.5 s limit", f"{r.seconds:.2f} s against {fastest:.2f} s")
+            print(f"      {r.seconds:.2f} s against {fastest:.2f} s without")
+    receiver.mode = 204
+    receiver.stop()
+    forget_today()
+    r = user.run(act, endpoint)
+    check(same(r) and r.seconds < fastest + 1, "an unreachable receiver changes nothing either", f"{r.seconds:.2f} s: {r.stderr}")
+    receiver.start(receiver.port)
+    user.run(act, endpoint)
+    check(receiver.take() == [], "what could not be sent is not sent again later")
+
+    section("Reset, disable, delete")
+    first = state()["secret"]
+    r = user.run(["devbox", "analytics", "reset"], endpoint)
+    second = state()["secret"]
+    forget_today()
+    user.run(act, endpoint)
+    sent = receiver.take()
+    body = json.loads(sent[0]["body"])
+    check(r.returncode == 0 and first.encode() in r.stdout and first != second and body["start"] == "reset" and body["id"] in user.run(["devbox", "analytics", "status"], endpoint).stdout.decode(),
+          "reset changes the identifier and prints the last code", sent)
+    r = user.run(["devbox", "analytics", "disable"], endpoint)
+    check(r.returncode == 0 and not STATE.exists() and second.encode() in r.stdout and first.encode() in r.stdout, "disable removes every file at once and prints every code", r.stdout)
+    check(not receiver.take(), "disable sends nothing")
+    for command in (act, ["devbox", "analytics", "preview"]):
+        silent(user, command, "after disable: pylot " + " ".join(command))
+    r = user.run(["devbox", "analytics", "delete", "--code", second], endpoint)
+    sent = receiver.take()
+    check(r.returncode == 0 and [(s["path"], s["body"]) for s in sent] == [("/v1/delete", json.dumps({"secret": second}, separators=(",", ":")).encode())] and not STATE.exists(),
+          "delete --code with nothing on this machine sends that secret and no more", sent)
+    turn_on()
+    user.run(act, endpoint)
+    receiver.take()
+    secret = state()["secret"]
+    receiver.mode = 503
+    r = user.run(["devbox", "analytics", "delete"], endpoint)
+    check(r.returncode == 1 and secret.encode() in r.stdout and [f.name for f in STATE.iterdir()] == ["deleting.json"], "an unconfirmed delete turns counts off and keeps only the code", r.stderr)
+    receiver.take()
+    user.run(act, endpoint)
+    check(not receiver.take(), "nothing is counted or sent meanwhile")
+    receiver.mode = 204
+    r = user.run(["devbox", "analytics", "delete"], endpoint)
+    sent = receiver.take()
+    check(r.returncode == 0 and [s["path"] for s in sent] == ["/v1/delete"] and json.loads(sent[0]["body"]) == {"secret": secret} and not STATE.exists(),
+          "a second delete finishes it and leaves no file", sent)
+
+    shutil.rmtree(work, ignore_errors=True)
+    print(f"\n{len(failures)} failed" if failures else "\nall passed")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

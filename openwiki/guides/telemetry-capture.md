@@ -8,7 +8,7 @@ title: "Telemetry, private context and export"
 
 What a devbox records about its own work, where it goes, who can read it, how long it stays, and how to get it out. Design decisions and history: [ADR 0008](../decisions/0008-telemetry.md) (Amendment 2026-10-24). Release and live acceptance: [acceptance procedure](../maintainers/validation/telemetry-capture-acceptance.md).
 
-Nothing here is sent to the Pylot maintainers. Everything below stays in your own AWS account. The one optional setting that could send something to the maintainers is [analytics](#maintainer-analytics-separate-and-not-deliverable-yet), which is separate, off, and has no recipient in this release.
+Nothing here is sent to the Pylot maintainers. Everything below stays in your own AWS account. The one optional setting that sends something to the maintainers is [usage counts](#usage-counts-for-the-maintainers), which is separate and off until a person turns it on in a terminal.
 
 ## Four settings, four defaults
 
@@ -17,7 +17,7 @@ Nothing here is sent to the Pylot maintainers. Everything below stays in your ow
 | Execution **metadata** | off | CloudWatch Logs group of each recipe's devboxes, in your account | `telemetry` (`pylot devbox config set telemetry false` turns it off) |
 | Private task **context** | off | your stack's S3 bucket, `context/` prefix | `captureContext` (`config set captureContext true`) |
 | **Debug** capture (tool input/output excerpts) | off, per boot | your bucket, `debug/` prefix (its own objects, lifecycle and read grant) | `up --capture-debug <tools> --capture-debug-hours <1-24>` |
-| **Analytics** for the maintainers | off | nowhere: no recipient exists | `pylot devbox analytics enable` (refused today) |
+| **Usage counts** for the maintainers | off | Fellowship (the Pylot maintainers), on Cloudflare: [every field](../reference/usage-counts.md) | `pylot devbox analytics enable`, by a person at a terminal |
 
 Enabling any one of them never enables another. Context and debug need metadata capture: with `telemetry false`, nothing is traced, whatever else is set. Declining any of them leaves devbox work untouched. `pylot devbox capture` prints the effective value, source, destination, scope and retention of each (`--json` for scripts). `pylot devbox init` prints the same defaults when it finishes.
 
@@ -183,17 +183,13 @@ A source that is not `ok` or `verified_empty` makes `page.complete` false and th
 
 Whether a skill fit the task is the consumer's judgement. The export gives it the inputs: the actual request (`context.request`), the parent request, the skill's description, version and hash (`context.skill`, from the file the runtime read), the successful-load evidence (`counted`, `evidence`), and the agent, turn and session identities. Pylot buys no model and routes nothing. A consumer should classify (for example grounded, incidental, misgrounded), keep its uncertainty, and abstain when `context.availability` is not `present`, when `request.truncated` or `redacted` is true, when `skill.availability` is `missing`, or when `health.complete` is false. A grounding label must never change an observed count, and published usage metrics must not contain prompts, responses, tool payloads or file bodies: keep raw context in the private store.
 
-## Maintainer analytics: separate, and not deliverable yet
+<a name="maintainer-analytics-separate-and-not-deliverable-yet"></a>
 
-`pylot devbox analytics` is its own setting with its own consent. It is **off**, and in this release **no recipient is designated**: there is no endpoint, no destination and no retention statement, so `analytics enable` is refused (exit 2) and consent to nothing is not recorded. This guide does not invent one. Designating the recipient and publishing its endpoint, retention and deletion path is an open dependency for the project owner (see the [acceptance procedure](../maintainers/validation/telemetry-capture-acceptance.md#owner-dependency-maintainer-analytics-recipient)).
+## Usage counts for the maintainers
 
-**Status: deferred.** Delivery and its live opt-in/opt-out acceptance are PRD step 5 and are not part of this change; issue #39 cannot be closed on analytics until a recipient exists. Verifying the real outbound payload would need a controlled receiver, and this change deliberately ships no test-only endpoint override. What exists, so the contract can be inspected (the builder imports no trace, context or export code, and a test pins that):
+`pylot devbox analytics` is its own setting with its own consent. It is **off**, and no capture setting turns it on or changes it. A person can turn it on at a terminal, after reading who receives it, what for, every field and how long it is kept. Pylot then sends one small summary of the current UTC day to Fellowship (the Pylot maintainers): which steps worked, the stage of the last failure, two ranges and a random identifier that lasts at most 30 days. It reads none of the records on this page.
 
-- `pylot devbox analytics preview` prints the exact payload that would be sent, computed on demand from your own turn records. Nothing is sent. Its allowlist (schema version 2): Pylot version, UTC day window, turn count, outcome counts, counts per harness type (`claude`, `codex`, `opencode`, `other`), failure category counts, a five-bucket turn duration distribution, and `features`: whether metadata, context and debug capture are `on`, `off` or `unknown` (the settings only; debug is a per-boot flag the CLI cannot know, so it says `unknown`). A stored record with a status, failure category or duration outside the known sets contributes to none of those fields, and the sender validates the payload against the strict schema and sends only that validated copy.
-- Never included: prompts, responses, file paths or contents, repository, branch or account names, hostnames, custom tool, skill or recipe names, raw errors, native session ids, devbox ids, or any private operator telemetry. No installation identifier is created, so there is nothing to reset.
-- There is no queue: a payload is built when you ask, so disabling leaves no unsent records. Disabling stops future sends; it does not delete anything a recipient already received.
-- Adding a data category raises the schema version. Consent records the version, the recipient, the endpoint and a digest of the whole disclosure (including retention and the field list): after an upgrade that grows the payload, or when the recipient, endpoint or disclosure changes, `analytics status` reports `renewal required` and nothing is sent until you accept again. A consent recorded without that binding does not carry over to a recipient. The endpoint must be https (plain http only to this machine, for a local receiver) with no credentials in the URL, and a redirect is never followed.
-- When a recipient is published, `analytics enable --accept` records consent and `analytics send` posts the payload. A failing or unavailable endpoint makes only that command report failure; devbox work and operator telemetry are unaffected.
+`pylot devbox analytics preview` prints the exact body and sends nothing. [Opt-in usage counts](../reference/usage-counts.md) lists every field, value, recipient and retention period, and how to turn it off, reset it and delete what was sent. Releases up to 2.26.0 cannot turn it on.
 
 ## Older evidence (trace v1)
 

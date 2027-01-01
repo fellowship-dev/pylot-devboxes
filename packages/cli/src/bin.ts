@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, s
 import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { run, type Deps } from "./app.js";
@@ -10,7 +11,7 @@ import { timerMs } from "./ops/index.js";
 import { defaultCredentials, sigv4BrokerClient } from "./broker-client.js";
 import { sigv4LogsClient } from "./cloudwatch.js";
 import { sigv4UsageObjects } from "./usage.js";
-import { fileAnalyticsStore } from "./analytics.js";
+import { accountCounts, type EnrollIo } from "./analytics.js";
 import { CONFIG_KEYS, loadConfig, nodeConfigEnvironment, profileConfig, profilesOf, selectRegion, type CliConfig, type LoadedConfig, type RegionProfile } from "./config.js";
 import { isMcpSetupCommand, isOfflineCommand } from "./mcp/setup-route.js";
 import { stableEntryPath, stableNodePath } from "./mcp/launch-path.js";
@@ -23,7 +24,8 @@ import { fsRecipeStore } from "./recipes.js";
 import { defaultSourceFetcherFactory } from "./sources.js";
 import { httpRuntimeClient } from "./runtime-client.js";
 import { EXIT } from "./exit-codes.js";
-import { defaultStateDir, onceResolved, runMcpServer } from "./mcp/server.js";
+import { onceResolved, runMcpServer } from "./mcp/server.js";
+import { defaultStateDir } from "./state-dir.js";
 
 // When a host has several addresses, Node 22 and 24 give each one but the last 250 ms to connect,
 // too short on a slow network. 2.5 s still leaves time for a fourth address within fetch's 10 s
@@ -61,6 +63,7 @@ async function main(): Promise<number> {
   const { config } = loaded;
   const warn = (m: string) => out.error(`warning: ${m}\n`);
   const stateDir = defaultStateDir(process.env, homedir());
+  const counts = accountCounts(process.env);
   const brokerFor = async (c: CliConfig) => {
     if (!c.brokerOperatorUrl) throw new Error(`brokerOperatorUrl is not configured${c.region ? ` for region ${c.region}` : ""} (see: pylot devbox config)`);
     const clientVersion = packageVersion();
@@ -139,7 +142,7 @@ async function main(): Promise<number> {
         };
       });
     },
-    analytics: { store: fileAnalyticsStore(join(stateDir, "analytics-consent.json")) },
+    ...(counts ? { analytics: { counts, io: terminal } } : {}),
     resolveSha: gitLsRemoteResolver(),
     sourceFetcher: defaultSourceFetcherFactory(),
     runtimeClient: httpRuntimeClient,
@@ -189,10 +192,32 @@ async function main(): Promise<number> {
       ...(deps.logs ? { logs: deps.logs } : {}),
       env: process.env,
       stateDir,
+      ...(counts ? { counts } : {}),
       log: (line) => out.error(`pylot mcp: ${line}\n`),
     });
   };
-  return run(deps, argv);
+  const code = await run(deps, argv);
+  // After the output. Does nothing unless a person turned usage counts on and this command changed today's summary.
+  await counts?.flush();
+  return code;
+}
+
+/** The terminal `pylot devbox analytics enable` asks at. */
+function terminal(): EnrollIo {
+  return {
+    stdinIsTTY: process.stdin.isTTY === true,
+    stdoutIsTTY: process.stdout.isTTY === true,
+    write: (s) => void process.stdout.write(s),
+    readLine: () =>
+      new Promise((resolve) => {
+        const lines = createInterface({ input: process.stdin });
+        lines.once("line", (line) => {
+          resolve(line);
+          lines.close();
+        });
+        lines.once("close", () => resolve(undefined));
+      }),
+  };
 }
 
 main().then(

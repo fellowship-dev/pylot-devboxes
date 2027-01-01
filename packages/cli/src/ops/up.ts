@@ -144,6 +144,9 @@ export function refuseMissingHarness(build: BuildRef, harness: HarnessId, recipe
   );
 }
 
+/** up refused because maxConcurrent devboxes are already live. */
+export class TooManyLive extends UserError {}
+
 /**
  * Stateless guardrail: refuse past maxConcurrent live devboxes unless forced.
  * With region profiles it counts every region (the limit is the operator's,
@@ -168,7 +171,7 @@ export async function checkConcurrency(ctx: Pick<OpsContext, "provider" | "confi
   );
   const live = [...own, ...others.flat()];
   if (live.length < max) return;
-  throw new UserError(
+  throw new TooManyLive(
     `${live.length} devbox(es) are already live (maxConcurrent ${max}). Stop some (pylot devbox ls; pylot devbox down <id>), pass --force, or raise maxConcurrent (PYLOT_DEVBOXES_MAX_CONCURRENT).`,
   );
 }

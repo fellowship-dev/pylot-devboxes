@@ -16,13 +16,17 @@ export function isMcpSetupCommand(argv: string[]): boolean {
   return words[0] === "mcp" && (words[1] === "install" || words[1] === "doctor" || (words.length === 1 && help));
 }
 
-/** `pylot [--region x] skills|fit|try|doctor ...` bypasses mandatory config loading. */
+/** `pylot [--region x] skills|fit|try|doctor|devbox analytics ...` bypasses mandatory config loading: turning usage counts off must work with any config. */
 export function isOfflineCommand(argv: string[]): boolean {
+  let devbox = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === "--") return false;
     if (a === "--region") i++;
-    else if (!a.startsWith("-")) return ["skills", "fit", "try", "doctor"].includes(a);
+    else if (a.startsWith("-")) continue;
+    else if (devbox) return a === "analytics";
+    else if (a === "devbox" || a === "devboxes") devbox = true;
+    else return ["skills", "fit", "try", "doctor"].includes(a);
   }
   return false;
 }

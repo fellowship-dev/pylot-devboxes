@@ -415,7 +415,8 @@ require a deadline. Retiring registry storage affects other users and accounting
 Stopping skill reporting leaves service-side turn accounting in place.
 Removing a client neither deletes these records nor stops running boxes.
 The client sends requested operations to the configured Worker. The guest
-reports to its broker. No separate publisher analytics endpoint is involved.
+reports to its broker. Nothing goes to the Pylot maintainers unless a person
+turns on [usage counts](../reference/usage-counts.md) at a terminal.
 
 ## Use it
 

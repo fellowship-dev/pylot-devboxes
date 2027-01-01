@@ -1,10 +1,12 @@
 import { replay } from "./openseo-replay.js";
 import type { Command } from "commander";
+import type { Counts } from "./analytics.js";
+import { ANALYTICS_INVITATION } from "./analytics-command.js";
 import { cloudflareProfile, CLOUDFLARE_SETUP_URL } from "./doctor.js";
 import { EXIT } from "./exit-codes.js";
 import { runLiveTrial } from "./live-trial.js";
 
-export function registerTrial(program: Command, output: (text: string, status: number) => void) {
+export function registerTrial(program: Command, output: (text: string, status: number) => void, counts?: Counts) {
   program.command("try")
     .description("Replay a real OpenSEO edit locally, or start a paid Cloudflare task with --live --yes")
     .option("--json", "print the result and patch as JSON")
@@ -18,7 +20,7 @@ export function registerTrial(program: Command, output: (text: string, status: n
       if (options.live && cloudflareProfile() === "absent") {
         throw new Error(`No Cloudflare profile on this machine. Set up Cloudflare: ${CLOUDFLARE_SETUP_URL}`);
       }
-      const result = options.live ? await runLiveTrial() : replay();
+      const result = !options.live ? replay() : counts ? await counts.around(() => runLiveTrial()) : await runLiveTrial();
       const intro = "boxId" in result
         ? `Cloudflare task ${result.turnId} · devbox ${result.boxId} stopped`
         : "Local replay of a real OpenSEO edit. No cloud or model calls.";
@@ -27,6 +29,7 @@ export function registerTrial(program: Command, output: (text: string, status: n
         intro, "", "Task: Fix the report label for seo-url-api.",
         `Before: ${result.before} (incorrect)`, `After:  ${result.after} (passed)`,
         "", result.patch, "Your checkout is unchanged.",
+        "", ANALYTICS_INVITATION, "",
         ...("boxId" in result ? [] : [
           "Check your setup for live tasks:",
           version && /^\d+\.\d+\.\d+$/.test(version)
