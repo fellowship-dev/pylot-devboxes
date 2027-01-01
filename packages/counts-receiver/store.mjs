@@ -15,7 +15,8 @@ export const LABELS = ["internal", "synthetic"];
 export const COHORTS = ["unlabelled", ...LABELS];
 
 const TOMBSTONE = "deleted:", LABEL = "label:";
-const ttl = days => ({ expirationTtl: days * 86_400 });
+/** The moment `days` full days from now, in epoch seconds. Both stores keep this same number. */
+const secondsIn = days => Math.floor(Date.now() / 1000) + days * 86_400;
 
 // A counter stops at its cap plus one, which means "refuse".
 const count = (env, name, unless, ...values) => env.DB.prepare(
@@ -32,6 +33,16 @@ const MERGE = [
   ...WIDEN.map(c => `${c} = ${c} | excluded.${c}`),
   ...MAX.map(c => `${c} = MAX(${c}, excluded.${c})`),
 ].join(", ");
+
+// What the readout must know about an identifier's beginning is written on each
+// of its rows, so it does not change when the oldest row expires: how it began,
+// from its earliest day, and its first useful day. It goes with the last row.
+const ANCHOR = `UPDATE days SET start = a.start, install = a.install, first_useful = a.first_useful
+  FROM (SELECT start, install, (SELECT MIN(day) FROM (
+      SELECT first_useful AS day FROM days WHERE id = ?1
+      UNION ALL SELECT day FROM days WHERE id = ?1 AND (useful_command | useful_turn | artifact))) AS first_useful
+    FROM days WHERE id = ?1 ORDER BY day LIMIT 1) AS a
+  WHERE days.id = ?1 AND (days.start, days.install, days.first_useful) IS NOT (a.start, a.install, a.first_useful)`;
 
 /** Merges one valid body. Returns "stored", "deleted" or "limited". */
 export async function storeDay(env, body) {
@@ -50,6 +61,7 @@ export async function storeDay(env, body) {
        WHERE NOT ${gone} AND ${open("writes", today)} AND (${known} OR ${open("new_ids", today)})
        ON CONFLICT (id, day) DO UPDATE SET ${MERGE} RETURNING 1`)
       .bind(...COLUMNS.map(c => row[c]), utcDay()),
+    env.DB.prepare(ANCHOR).bind(row.id),
   ]);
   if (tombstone.results.length) return "deleted";
   return stored.results.length ? "stored" : "limited";
@@ -74,10 +86,11 @@ export async function deleteId(env, id) {
   if (!known && already) return "deleted";
   if (!known && !allowed) return "limited";
   // KV first: if it fails nothing is reported as deleted, and a repeat starts over.
-  await env.DELETED.put(TOMBSTONE + id, "", ttl(TOMBSTONE_DAYS));
+  const until = secondsIn(TOMBSTONE_DAYS);
+  await env.DELETED.put(TOMBSTONE + id, "", { expiration: until });
   await env.DELETED.delete(LABEL + id);
   await env.DB.batch([
-    env.DB.prepare("INSERT OR REPLACE INTO deleted (id, until) VALUES (?1, ?2)").bind(id, utcDay(TOMBSTONE_DAYS)),
+    env.DB.prepare("INSERT OR REPLACE INTO deleted (id, until) VALUES (?1, ?2)").bind(id, until),
     ...forget(env, JSON.stringify([id])),
   ]);
   return "deleted";
@@ -90,8 +103,9 @@ export async function setLabel(env, id, label) {
     await env.DB.prepare("DELETE FROM labels WHERE id = ?1").bind(id).run();
     return;
   }
-  await env.DELETED.put(LABEL + id, "", { ...ttl(LABEL_DAYS), metadata: { label } });
-  await env.DB.prepare("INSERT OR REPLACE INTO labels (id, label, until) VALUES (?1, ?2, ?3)").bind(id, label, utcDay(LABEL_DAYS)).run();
+  const until = secondsIn(LABEL_DAYS);
+  await env.DELETED.put(LABEL + id, "", { expiration: until, metadata: { label } });
+  await env.DB.prepare("INSERT OR REPLACE INTO labels (id, label, until) VALUES (?1, ?2, ?3)").bind(id, label, until).run();
 }
 
 /**
@@ -114,18 +128,17 @@ async function listAll(env, prefix, use) {
   return total;
 }
 
-const untilDay = key => new Date(key.expiration * 1000).toISOString().slice(0, 10);
-
 /** Puts KV's deletions and labels back into D1, which a restore may have undone. */
 async function reapply(env) {
   const labels = await listAll(env, LABEL, keys => env.DB.prepare(
     `INSERT OR REPLACE INTO labels (id, label, until)
      SELECT value->>'id', value->>'label', value->>'until' FROM json_each(?1) AS k
      WHERE NOT EXISTS (SELECT 1 FROM labels WHERE labels.id = k.value->>'id' AND labels.label = k.value->>'label')`)
-    .bind(JSON.stringify(keys.map(key => ({ id: key.id, label: key.metadata.label, until: untilDay(key) })))).run());
+    .bind(JSON.stringify(keys.map(key => ({ id: key.id, label: key.metadata.label, until: key.expiration })))).run());
   const deletions = await listAll(env, TOMBSTONE, keys => env.DB.batch([
-    env.DB.prepare("INSERT OR IGNORE INTO deleted (id, until) SELECT value->>'id', value->>'until' FROM json_each(?1)")
-      .bind(JSON.stringify(keys.map(key => ({ id: key.id, until: untilDay(key) })))),
+    env.DB.prepare(`INSERT INTO deleted (id, until) SELECT value->>'id', value->>'until' FROM json_each(?1) WHERE true
+      ON CONFLICT (id) DO UPDATE SET until = excluded.until WHERE excluded.until > until`)
+      .bind(JSON.stringify(keys.map(key => ({ id: key.id, until: key.expiration })))),
     ...forget(env, JSON.stringify(keys.map(key => key.id))),
   ]));
   return { deletions, labels };
@@ -136,8 +149,8 @@ async function expire(env) {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM days WHERE day <= ?1").bind(expired),
     env.DB.prepare("DELETE FROM counters WHERE day <= ?1").bind(expired),
-    env.DB.prepare("DELETE FROM deleted WHERE until <= ?1").bind(utcDay()),
-    env.DB.prepare("DELETE FROM labels WHERE until <= ?1").bind(utcDay()),
+    env.DB.prepare("DELETE FROM deleted WHERE until <= ?1").bind(secondsIn(0)),
+    env.DB.prepare("DELETE FROM labels WHERE until <= ?1").bind(secondsIn(0)),
   ]);
 }
 
@@ -156,22 +169,21 @@ export async function maintain(env) {
   await env.DB.prepare("INSERT OR REPLACE INTO counters (day, name, n) VALUES (?1, 'maintenance', 1)").bind(utcDay()).run();
 }
 
-// One row per identifier seen in the window. `start` and `install` come from its
-// first day there and `fail_stage` from its last. `first_useful` looks at every
-// stored day, so an install that was useful before the window is not a new one.
+// One row per identifier seen in the window. What it did comes from its days in
+// the window, `fail_stage` from the last of them. How it began and its first
+// useful day are anchored on every row (see ANCHOR), so they reach further back
+// than the rows do, and an install that was useful before is not a new one.
 const USEFUL = "(useful_command | useful_turn | artifact)";
 const PER_INSTALL = `SELECT d.id AS id, COALESCE(l.label, 'unlabelled') AS cohort,
-    substr(MIN(d.day || d.start), 11) AS start, substr(MIN(d.day || d.install), 11) AS install,
+    MIN(d.start) AS start, MIN(d.install) AS install,
     substr(MAX(d.day || d.fail_stage), 11) AS fail_stage,
     MAX(d.route & 1) | MAX(d.route & 2) | MAX(d.route & 4) AS route,
     MAX(d.surface & 1) | MAX(d.surface & 2) AS surface,
     MAX(d.mcp_ops) AS mcp_ops, MAX(d.ttfu) AS ttfu,
     MAX(d.create_attempted) AS create_attempted, MAX(d.ready) AS ready, MAX${USEFUL} AS useful,
-    MAX(d.artifact) AS artifact, MAX(d.cleanup) AS cleanup, f.day AS first_useful,
-    EXISTS (SELECT 1 FROM days WHERE id = d.id AND ${USEFUL}
-      AND day > f.day AND day <= date(f.day, '+${RETURN_DAYS} days')) AS returned
+    MAX(d.artifact) AS artifact, MAX(d.cleanup) AS cleanup, MIN(d.first_useful) AS first_useful,
+    MAX(${USEFUL} AND d.day > d.first_useful AND d.day <= date(d.first_useful, '+${RETURN_DAYS} days')) AS returned
   FROM days d LEFT JOIN labels l ON l.id = d.id
-    LEFT JOIN (SELECT id, MIN(day) AS day FROM days WHERE ${USEFUL} GROUP BY id) f ON f.id = d.id
   WHERE d.day BETWEEN ?1 AND ?2 GROUP BY d.id`;
 const FUNNEL = ["create_attempted", "ready", "useful", "artifact", "cleanup"];
 
@@ -181,6 +193,7 @@ const GAPS = [
   "Lost sends: a report that did not arrive is not sent again unless that day's state changes, and never on a later day.",
   "Failures before enrollment are not reported, so trouble that stopped someone before they enabled the counts is missing.",
   "Same-day recovered failures are not reported: a failure followed by success at that stage on the same day leaves no trace. Only what an install's last day ended on is counted.",
+  "An install that began before the window counts only with what it did inside it, so it can be in a later step without the earlier ones, and without a time to its first useful result.",
   "Re-enrollment after disable looks like a new enrollment, so one install can be counted more than once.",
   "An identifier changes after at most 30 days and on reset. Later identifiers are only in the continuations, so a return across a change is missed.",
   "An install whose owner deleted its data is in no figure.",

@@ -5,6 +5,7 @@ sources:
   - resource: repo://packages/counts-receiver/worker.mjs
   - resource: repo://packages/counts-receiver/store.mjs
   - resource: repo://packages/counts-receiver/payload.mjs
+  - resource: repo://packages/counts-receiver/gate.mjs
   - resource: repo://packages/counts-receiver/schema.sql
 ---
 # counts-receiver
@@ -23,9 +24,9 @@ The maintainers run it at `https://pylot-counts.fellowshipdev.workers.dev`. They
 | `400` | Not exactly that body |
 | `410` | This identifier was deleted |
 | `429` | A limit was reached; nothing was stored |
-| `503` | Storage did not answer |
+| `503` | Not done: storage did not answer, or the maintainers have closed the [gate](#restoring-the-database) |
 
-A later report for the same day only adds to it. Booleans stay true once true, `mcp_ops` and `ttfu` keep the larger value, two different routes become `mixed`, two surfaces become `both`, and `start` and `install` keep the first value. `fail_stage` takes the last one.
+A later report for the same day only adds to it. Booleans stay true once true, `mcp_ops` and `ttfu` keep the larger value, two different routes become `mixed`, two surfaces become `both`, and `start` and `install` keep the first value. `fail_stage` takes the last one. `start` and `install` describe the identifier, so all its rows carry what its earliest day said.
 
 `POST /v1/delete` takes `{"secret":"<64 hex>"}`. The identifier is the first 32 hex characters of the SHA-256 of `pylot-counts-id:` followed by the secret as text. The receiver removes that identifier's rows and refuses it for 40 days. It answers `204` whether or not rows existed, and only after both copies of the deletion record are stored.
 
@@ -35,14 +36,23 @@ Every other path answers `404`, and another method on these paths `405`. Errors 
 
 | Data | Where | Kept |
 |---|---|---|
-| One row per identifier and day, with the accepted values | D1 `days` | Until 35 days after the day |
-| Deleted identifiers, so they stay deleted | KV, and D1 `deleted` | 40 days |
+| One row per identifier and day, with the accepted values and the identifier's first useful day | D1 `days` | Until 35 days after the day |
+| Deleted identifiers, so they stay deleted | KV, and D1 `deleted` | 40 days, to the second, in both |
 | Identifiers the operator marked `internal` or `synthetic` | KV, and D1 `labels` | 100 days |
 | Totals per day for the limits below, and the days the schedule ran. No identifiers | D1 `counters` | 35 days |
+| Whether the gate is open, and how often it was changed. No identifiers | A Durable Object | While the Worker exists |
 
-[`schema.sql`](../../../packages/counts-receiver/schema.sql) is the whole database. No total of what installs did is stored, so nothing about an install outlasts its rows. There is no column for an IP address, a header, a time of day or free text. The Worker reads four headers: `content-type`, `content-length`, `authorization` and `cookie` (to refuse it). It writes no log, and [`wrangler.json`](../../../packages/counts-receiver/wrangler.json) turns Cloudflare's logs, traces, issue detection and Logpush off by name, with no tail consumer. Cloudflare itself handles the connection, so it sees the IP address, as it does for any site it serves.
+[`schema.sql`](../../../packages/counts-receiver/schema.sql) is the whole database. No total of what installs did is stored, so nothing about an install outlasts its rows. Its first useful day is a date written on each of its rows. It can therefore stay after that day's own row has expired, until the last row goes. There is no column for an IP address, a header, a time of day or free text. The Worker reads four headers: `content-type`, `content-length`, `authorization` and `cookie` (to refuse it). It writes no log, and [`wrangler.json`](../../../packages/counts-receiver/wrangler.json) turns Cloudflare's logs, traces, issue detection and Logpush off by name, with no tail consumer. Cloudflare itself handles the connection, so it sees the IP address, as it does for any site it serves.
 
-[D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) keeps 30 days of recoverable history on the Workers Paid plan and cannot be turned off. A day row may therefore be recoverable for up to 65 days, and the D1 copy of a deletion record for up to 70. During that time the maintainers could restore a database to before a deletion. KV is outside that history, and every readout and the daily schedule first reapply the deletions in KV and remove expired rows. If KV does not answer, there is no readout.
+[D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) keeps 30 days of recoverable history on the Workers Paid plan and cannot be turned off. A day row may therefore be recoverable for up to 65 days, and the D1 copy of a deletion record for up to 70. KV is outside that history, and every readout and the daily schedule first reapply the deletions in KV and remove expired rows. If KV does not answer, there is no readout.
+
+### Restoring the database
+
+During those 30 days the maintainers could restore the database to before a deletion, which brings deleted rows back. A gate keeps them from being used. It is a [Durable Object](https://developers.cloudflare.com/durable-objects/concepts/what-are-durable-objects/), so a restore does not touch it and every request sees a change at once. KV alone would not be enough, because [its list can be a minute or more behind](https://developers.cloudflare.com/kv/concepts/how-kv-works/).
+
+While the gate is closed, `/v1/day`, `/v1/delete` and the readout answer `503` and do nothing. They look at the gate again before they answer, so work that was under way when it closed is not reported as done. A lost report is not sent again, and a deletion can be repeated. The answer is never `410`, which would tell a client that its identifier was deleted.
+
+The maintainers close the gate, copy the deletion records, restore, put back the records from the copy and from KV, and check that no deleted identifier has rows. Only then do they open it.
 
 ## Private operations
 
@@ -53,18 +63,33 @@ Each needs a bearer token held as a Worker secret. The readout token gives total
 | `GET /v1/readout?cohort=unlabelled\|internal\|synthetic\|all` | `READOUT_TOKEN` | Totals for the last 30 UTC days, after removing what is due |
 | `POST /v1/admin/label` `{"id","label"}` | `ADMIN_TOKEN` | Marks an identifier `internal` or `synthetic`, also before its first report; `unlabelled` clears it |
 | `POST /v1/admin/purge` `{"label"}` | `ADMIN_TOKEN` | Removes that label's rows, and keeps the labels |
-| `POST /v1/admin/reapply-deletions` | `ADMIN_TOKEN` | Does the daily schedule's work now: deletions, labels, expiry |
+| `POST /v1/admin/reapply-deletions` | `ADMIN_TOKEN` | Does the daily schedule's work now: deletions, labels, expiry. Also while the gate is closed |
+| `POST /v1/admin/gate` `{"open"}` | `ADMIN_TOKEN` | Opens or closes the gate with `true` or `false`; `{}` only reads it |
 
 How the readout counts:
 
 - An install is one identifier. Identifiers change after at most 30 days and on reset.
 - `observed` and `by_start` count every identifier in the window. `continuations` gives those that began with a reset or a rotation, and how many had a useful day.
 - Everything else counts only identifiers that began with `enrollment`. `by_install`, `fail_stage`, `ttfu`, `ops_buckets`, `route` and `surface` list every value and each add up to `by_start.enrollment`. The `funnel` counts installs that reached a step on any day.
-- `by_start` and `by_install` use the install's first day in the window, and `fail_stage` its last day: the failure it had not got past. `ttfu` and `ops_buckets` use its largest value.
-- A useful day has `useful_command`, `useful_turn` or `artifact`. `mature_with_useful` counts installs whose first useful day is in the window and at least 14 days ago, and is the sample size for `second_useful_day_within_14d`.
+- `labels` is about the whole window, not the cohort that was asked for: how many identifiers have each label. It is the same in every cohort.
+- A useful day has `useful_command`, `useful_turn` or `artifact`.
 - `coverage_gaps` says what the numbers cannot show: lost sends, failures before enrollment, failures recovered the same day, enrolling again after disabling, and any day on which a limit refused reports.
 
-[`readout.fixture.json`](../../../packages/counts-receiver/readout.fixture.json) has 15 example installs and the readout worked out from them by hand. The tests compare the two.
+The window is today and the 29 UTC days before it. Rows last 35 days, so every day of the window is complete and no figure depends on a row that is about to expire. This is what the window means for each figure:
+
+| Figure | What it uses |
+|---|---|
+| `observed`, `labels` | Identifiers with at least one report in the window |
+| `by_start`, `by_install` | How the identifier began, from its earliest day, even if that was before the window |
+| `continuations.with_useful`, `funnel`, `route`, `surface` | What the install did on its days in the window |
+| `ttfu`, `ops_buckets` | The largest value of its days in the window |
+| `fail_stage` | Its last day in the window: the failure it had not got past |
+| `return` | Its first useful day of all, which must be in the window |
+
+- An install that began before the window counts only with what it did inside it. It can be in `cleanup` without `ready`, and its `ttfu` is `none` once its first useful day has left the window.
+- `mature_with_useful` counts installs whose first useful day is in the window and at least 14 days ago. It is the sample size for `second_useful_day_within_14d`. `not_yet_mature` counts those whose first useful day is more recent. An install whose first useful day was before the window is in none of the three. That day stays known after its own row expires, so a later useful day is never mistaken for the first.
+
+[`readout.fixture.json`](../../../packages/counts-receiver/readout.fixture.json) has 15 example installs and the readout worked out from them by hand. [`expiry.fixture.json`](../../../packages/counts-receiver/expiry.fixture.json) follows four installs day by day until their last row expires. The tests compare both with the real readout.
 
 Anyone can send a valid report, so these numbers describe self-enrolled reports of unknown origin.
 
@@ -78,9 +103,9 @@ Anyone can send a valid report, so these numbers describe self-enrolled reports 
 | Stored reports, worldwide | 20,000 a UTC day |
 | Deletions, worldwide | 1,000 a UTC day |
 
-The first two use Cloudflare's [rate limit binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/), keyed by route and identifier and never by address. They are approximate. The daily limits are exact, because D1 counts them in the same transaction as the decision. The daily limit on deletions never refuses an identifier that has rows. The limit per minute can: repeat the deletion after a minute.
+The first two use Cloudflare's [rate limit binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/), keyed by route and identifier and never by address. They are approximate. The daily limits are exact, because D1 counts them in the same transaction as the decision. The daily limit on deletions never refuses an identifier that has rows. The limit per minute can, so repeat a deletion that was refused.
 
-At the daily limits for a whole month, storage writes stay under 4 million D1 rows and 70,000 KV keys, and stored data under 1 GB. The [Workers Paid plan](https://developers.cloudflare.com/workers/platform/pricing/) includes 50 million rows, 1 million keys, 5 GB of D1 and 1 GB of KV. Without any included usage left, that is about $5 a month at list prices. A Worker cannot limit how often it is called: refused requests still cost $0.30 per million beyond the 10 million included, plus CPU time.
+At the daily limits for a whole month, storage writes stay under 6 million D1 rows and 70,000 KV keys, and stored data under 1 GB. The [Workers Paid plan](https://developers.cloudflare.com/workers/platform/pricing/) includes 50 million rows, 1 million keys, 5 GB of D1 and 1 GB of KV. Without any included usage left, that is about $7 a month at list prices. A Worker cannot limit how often it is called: refused requests still cost $0.30 per million beyond the 10 million included, plus CPU time. A valid body also asks the gate twice, at [$0.15 per million](https://developers.cloudflare.com/durable-objects/platform/pricing/) beyond the first million.
 
 ## Run the tests
 

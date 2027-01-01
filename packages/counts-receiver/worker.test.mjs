@@ -25,6 +25,15 @@ const body = (n = 1, changes = {}) => ({
 });
 const send = async (...args) => (await post(env, "/v1/day", body(...args))).status;
 const rows = () => env.DB.query("SELECT * FROM days ORDER BY id, day");
+/** What a database restore does: every table goes back to an earlier `snapshot()`. */
+const TABLES = ["days", "deleted", "labels", "counters"];
+const snapshot = () => TABLES.map(table => env.DB.query("SELECT * FROM " + table));
+const restore = saved => TABLES.forEach((table, i) => {
+  env.DB.query("DELETE FROM " + table);
+  for (const row of saved[i]) env.DB.query(`INSERT INTO ${table} VALUES (${Object.keys(row).map(() => "?")})`, ...Object.values(row));
+});
+const setGate = open => admin(env, "/v1/admin/gate", { open });
+const readoutStatus = async () => (await call(env, "/v1/readout?cohort=all", { headers: { authorization: "Bearer " + READOUT_TOKEN } })).status;
 /** Sends a report `n` days before START, as that day's client would. */
 const sendAgo = async (ago, n, changes) => {
   const now = Date.now();
@@ -39,7 +48,7 @@ test("a valid report is stored without anything from the request around it", asy
   assert.equal(await response.text(), "");
   assert.deepEqual(rows(), [{
     id: idOf(1), day: "2027-03-03", start: "enrollment", install: "new_profile", route: 1, surface: 1,
-    create_attempted: 1, ready: 0, useful_command: 0, useful_turn: 0, artifact: 0, cleanup: 0, fail_stage: "none", mcp_ops: 0, ttfu: 0,
+    create_attempted: 1, ready: 0, useful_command: 0, useful_turn: 0, artifact: 0, cleanup: 0, fail_stage: "none", mcp_ops: 0, ttfu: 0, first_useful: null,
   }]);
   const everything = JSON.stringify([rows(), ...["deleted", "labels", "counters"].map(t => env.DB.query("SELECT * FROM " + t)), [...env.DELETED.entries]]);
   assert.doesNotMatch(everything, /canary|203\.0\.113/);
@@ -47,7 +56,7 @@ test("a valid report is stored without anything from the request around it", asy
 });
 
 test("the source reads only the headers it documents and never logs", () => {
-  const source = ["worker.mjs", "store.mjs", "payload.mjs"].map(read).join("\n");
+  const source = ["worker.mjs", "store.mjs", "payload.mjs", "gate.mjs"].map(read).join("\n");
   const headers = [...source.matchAll(/headers\.(?:get|has)\("([^"]+)"\)/g)].map(match => match[1]);
   assert.deepEqual([...new Set(headers)].sort(), ["authorization", "content-length", "content-type", "cookie"]);
   assert.equal(source.match(/\.headers\b/g).length, headers.length);
@@ -196,27 +205,90 @@ test("a deletion that cannot be kept outside the database is not reported as don
 test("reapplying deletions after a restore removes the rows it brought back", async () => {
   for (const n of [1, 2, 3, 4]) await send(n);
   await admin(env, "/v1/admin/label", { id: idOf(4), label: "internal" });
-  const restored = rows();
+  const restored = rows(), saved = snapshot();
+  await admin(env, "/v1/admin/label", { id: idOf(4), label: "synthetic" });
   for (const n of [1, 2, 3]) await post(env, "/v1/delete", { secret: secret(n) });
-  // A restore to before the deletions: old rows back, later rows gone.
-  env.DB.query("DELETE FROM deleted"); env.DB.query("DELETE FROM labels"); env.DB.query("DELETE FROM days");
-  for (const row of restored) env.DB.query(`INSERT INTO days VALUES (${Object.keys(row).map(() => "?")})`, ...Object.values(row));
+  restore(saved);
   const response = await admin(env, "/v1/admin/reapply-deletions");
   assert.deepEqual(await response.json(), { deletions: 3, labels: 1 });
   assert.deepEqual(rows(), restored.filter(row => row.id === idOf(4)));
   for (const n of [1, 2, 3]) assert.equal(await send(n), 410);
   assert.equal((await readout(env)).installs.observed, 0); // the label came back too
-  assert.equal((await readout(env, "internal")).installs.observed, 1);
+  assert.equal((await readout(env, "synthetic")).installs.observed, 1);
+});
+
+test("while the gate is closed, no report, deletion or readout is answered", async () => {
+  await send(1, { useful_command: true });
+  const before = snapshot();
+  const closed = await setGate(false);
+  assert.deepEqual([closed.status, await closed.json()], [200, { open: false, changes: 1 }]);
+  const refused = [
+    await post(env, "/v1/day", body(1, { ready: true })), await post(env, "/v1/day", body(2)),
+    await post(env, "/v1/delete", { secret: secret(1) }),
+    await call(env, "/v1/readout?cohort=all", { headers: { authorization: "Bearer " + READOUT_TOKEN } }),
+  ];
+  for (const response of refused) {
+    // Not 410: that would make a client forget a person's consent.
+    assert.deepEqual([response.status, await response.text()], [503, '{"error":"unavailable"}']);
+  }
+  assert.deepEqual(snapshot(), before);
+  assert.equal(env.DELETED.entries.size, 0);
+  assert.equal((await admin(env, "/v1/admin/reapply-deletions")).status, 200); // the operator's repair still works
+  assert.deepEqual(await (await admin(env, "/v1/admin/gate")).json(), { open: false, changes: 1 });
+  await setGate(true);
+  assert.deepEqual([await send(2), await readoutStatus()], [204, 200]);
+  assert.equal((await post(env, "/v1/delete", { secret: secret(1) })).status, 204);
+});
+
+test("a deletion that KV lists late is never counted, because the gate stays closed until it is back", async () => {
+  await send(1); await send(2);
+  const saved = snapshot();
+  await post(env, "/v1/delete", { secret: secret(1) });
+  const [marker] = env.DB.query("SELECT * FROM deleted"); // what the operator copies before the restore
+  await setGate(false);
+  const list = env.DELETED.list;
+  env.DELETED.list = async () => ({ keys: [], list_complete: true }); // the deletion is too recent for KV's list
+  restore(saved);
+  await admin(env, "/v1/admin/reapply-deletions");
+  assert.deepEqual(rows().map(row => row.id).sort(), [idOf(1), idOf(2)].sort()); // the hazard is real
+  assert.deepEqual([await readoutStatus(), await send(1)], [503, 503]);
+  env.DB.query("INSERT INTO deleted VALUES (?, ?)", marker.id, marker.until);
+  env.DB.query("DELETE FROM days WHERE id = ?", marker.id);
+  await setGate(true);
+  assert.equal((await readout(env, "all")).installs.observed, 1);
+  assert.equal(await send(1), 410);
+  env.DELETED.list = list;
+});
+
+test("an answer that was under way when the gate closed is not given, even if it is open again", async () => {
+  await send(1);
+  for (const reopen of [false, true]) {
+    await setGate(true);
+    const list = env.DELETED.list;
+    env.DELETED.list = async function (...args) {
+      env.DELETED.list = list;
+      await setGate(false);
+      if (reopen) await setGate(true);
+      return list.apply(this, args);
+    };
+    assert.equal(await readoutStatus(), 503, `reopened: ${reopen}`);
+  }
+});
+
+test("nothing is stored or counted when the gate does not answer", async () => {
+  env.GATE.failing = true;
+  assert.deepEqual([await send(1), await readoutStatus()], [503, 503]);
+  assert.deepEqual(rows(), []);
 });
 
 test("a readout after a restore counts nothing that was deleted or has expired", async () => {
   await sendAgo(20, 1, { useful_command: true }); await sendAgo(20, 2, { useful_command: true });
   await sendAgo(36, 3); await sendAgo(33, 4);
   await admin(env, "/v1/admin/label", { id: idOf(2), label: "synthetic" });
-  const before = rows();
+  const saved = snapshot();
   await post(env, "/v1/delete", { secret: secret(1) });
-  env.DB.query("DELETE FROM deleted"); env.DB.query("DELETE FROM labels"); env.DB.query("DELETE FROM days");
-  for (const row of before) env.DB.query(`INSERT INTO days VALUES (${Object.keys(row).map(() => "?")})`, ...Object.values(row));
+  restore(saved);
+  env.DB.query("DELETE FROM labels");
   const { installs, labels } = await readout(env, "all"); // no reapply first
   assert.deepEqual([installs.observed, labels], [1, { unlabelled: 0, internal: 0, synthetic: 1 }]);
   assert.deepEqual(rows().map(row => row.id).sort(), [idOf(2), idOf(4)].sort());
@@ -277,6 +349,29 @@ test("a deletion record lasts 40 days, past the 30 a restore can reach back", as
   assert.deepEqual(env.DB.query("SELECT * FROM deleted"), []);
 });
 
+test("a deletion record lasts 40 full days in both stores, also after it is put back", async () => {
+  const late = Date.parse("2027-03-03T23:59:30Z"), until = Math.floor(late / 1000) + 40 * 86_400;
+  const kept = () => [env.DB.query("SELECT until FROM deleted")[0]?.until, env.DELETED.entries.get("deleted:" + idOf(1)).expiration];
+  mock.timers.setTime(late);
+  const empty = snapshot();
+  await post(env, "/v1/delete", { secret: secret(1) });
+  assert.deepEqual(kept(), [until, until]);
+  restore(empty);
+  await runSchedule(env);
+  assert.deepEqual(kept(), [until, until]); // KV's second, not the start of its day
+  // A restore to before a second deletion of the same identifier keeps the later expiry.
+  env.DB.query("UPDATE deleted SET until = until - 86400");
+  await runSchedule(env);
+  assert.deepEqual(kept(), [until, until]);
+  mock.timers.setTime(until * 1000 - 1);
+  env.DELETED.entries.clear(); // D1 alone
+  await runSchedule(env);
+  assert.equal(await send(1), 410);
+  mock.timers.setTime(until * 1000);
+  await runSchedule(env);
+  assert.deepEqual(env.DB.query("SELECT * FROM deleted"), []);
+});
+
 test("the readout of known installs is the one worked out by hand", async () => {
   const fixture = JSON.parse(read("readout.fixture.json"));
   for (const [n, install] of fixture.installs.entries()) {
@@ -292,6 +387,60 @@ test("the readout of known installs is the one worked out by hand", async () => 
   }
   assert.ok(coverage_gaps.every(text => text.length <= 400));
   assert.doesNotMatch(JSON.stringify(await readout(env, "all")), /[0-9a-f]{32}/);
+});
+
+test("no figure changes because an old row expired", async () => {
+  const { reports, keys, steps, last_day } = JSON.parse(read("expiry.fixture.json"));
+  let step, previousRows = 0, expired = 0;
+  for (let day = 0; day <= last_day; day++) {
+    mock.timers.setTime(START + day * DAY);
+    const sent = reports.filter(report => report.day === day);
+    for (const { install: n, install_kind: install = "new_profile", day: _, ...changes } of sent) {
+      assert.equal(await send(n, { install, ...changes }), 204);
+    }
+    await runSchedule(env);
+    step = steps.findLast(({ from }) => from <= day);
+    const { installs, funnel, ttfu, return: back, continuations } = await readout(env);
+    const seen = [installs.observed, installs.by_start.enrollment, installs.by_install.new_profile, installs.by_install.existing_profile,
+      continuations.rotation.ids, funnel.create_attempted, funnel.useful, ttfu.none, ttfu.le5m,
+      back.not_yet_mature, back.mature_with_useful, back.second_useful_day_within_14d];
+    const named = values => Object.fromEntries(keys.map((key, i) => [key, values[i]]));
+    assert.deepEqual(named(seen), named(step.readout), `day ${day}: ${step.why}`);
+    expired += previousRows + sent.length - rows().length;
+    previousRows = rows().length;
+  }
+  assert.deepEqual([rows().length, expired], [0, reports.length]); // each row was stored, and each one expired on the way
+});
+
+test("a first useful day outlasts its own row, and an earlier one that arrives late replaces it", async () => {
+  const anchors = () => rows().map(row => [row.day, row.first_useful]);
+  await sendAgo(20, 1, { create_attempted: true });
+  await sendAgo(10, 1, { useful_turn: true });
+  assert.deepEqual(anchors(), [[daysAgo(20), daysAgo(10)], [daysAgo(10), daysAgo(10)]]);
+  await send(1, { useful_command: true });
+  await send(2, { useful_command: true });
+  await send(2, { day: daysAgo(1), artifact: true }); // yesterday's report, after today's
+  assert.deepEqual(rows().filter(row => row.id === idOf(2)).map(row => row.first_useful), [daysAgo(1), daysAgo(1)]);
+  assert.deepEqual(rows().filter(row => row.id === idOf(1)).map(row => row.first_useful), Array(3).fill(daysAgo(10)));
+  mock.timers.setTime(START + 25 * DAY); // both older rows of the first install are gone
+  await runSchedule(env);
+  assert.deepEqual(rows().filter(row => row.id === idOf(1)).map(row => [row.day, row.first_useful]), [["2027-03-03", "2027-02-21"]]);
+  await send(1, { useful_command: true }); // a report after the first useful row is gone does not start over
+  assert.deepEqual(rows().filter(row => row.id === idOf(1)).map(row => [row.day, row.first_useful]), [["2027-03-03", "2027-02-21"], ["2027-03-28", "2027-02-21"]]);
+  assert.equal((await readout(env)).return.not_yet_mature, 0); // it is not a new one
+  mock.timers.setTime(START + 60 * DAY);
+  await runSchedule(env);
+  assert.deepEqual(rows(), []);
+});
+
+test("how an identifier began is what its earliest day said, also after that day expires", async () => {
+  await sendAgo(20, 1, { start: "rotation", install: "existing_profile" });
+  await send(1, { start: "enrollment", install: "new_profile" });
+  assert.equal((await readout(env)).installs.by_start.rotation, 1);
+  mock.timers.setTime(START + 20 * DAY);
+  await runSchedule(env);
+  assert.deepEqual(rows().map(row => [row.day, row.start, row.install]), [["2027-03-03", "rotation", "existing_profile"]]);
+  assert.deepEqual((await readout(env)).installs.by_start, { enrollment: 0, reset: 0, rotation: 1 });
 });
 
 test("an empty readout has every key", async () => {
@@ -330,7 +479,7 @@ test("a purge removes one label's rows, and a client that keeps sending stays la
 });
 
 test("private operations need their own token", async () => {
-  const privates = [["GET", "/v1/readout?cohort=all", READOUT_TOKEN], ["POST", "/v1/admin/label", ADMIN_TOKEN], ["POST", "/v1/admin/purge", ADMIN_TOKEN], ["POST", "/v1/admin/reapply-deletions", ADMIN_TOKEN]];
+  const privates = [["GET", "/v1/readout?cohort=all", READOUT_TOKEN], ["POST", "/v1/admin/label", ADMIN_TOKEN], ["POST", "/v1/admin/purge", ADMIN_TOKEN], ["POST", "/v1/admin/reapply-deletions", ADMIN_TOKEN], ["POST", "/v1/admin/gate", ADMIN_TOKEN]];
   for (const [method, path, right] of privates) {
     const other = right === ADMIN_TOKEN ? READOUT_TOKEN : ADMIN_TOKEN;
     for (const authorization of [undefined, "", right, "Bearer", "Bearer ", "Bearer undefined", "bearer " + right, "Bearer " + right + "x", "Bearer " + right.slice(1), "Bearer " + other]) {
@@ -348,6 +497,19 @@ test("private operations need their own token", async () => {
   for (const bad of [{ id: [idOf(1)], label: "internal" }, { id: idOf(1), label: "friend" }, { id: idOf(1) }]) {
     assert.equal((await admin(env, "/v1/admin/label", bad)).status, 400);
   }
+  for (const bad of [{ open: "false" }, { open: null }, { open: 0 }, { open: true, id: idOf(1) }, { closed: true }, [], "x"]) {
+    assert.equal((await admin(env, "/v1/admin/gate", bad)).status, 400);
+  }
+  assert.deepEqual(await (await admin(env, "/v1/admin/gate")).json(), { open: true, changes: 0 });
+});
+
+test("tokens are compared by the platform, as digests of one size", async () => {
+  const compare = mock.method(crypto.subtle, "timingSafeEqual");
+  for (const authorization of ["Bearer x", "Bearer " + READOUT_TOKEN.slice(1), "Bearer " + READOUT_TOKEN]) {
+    await call(env, "/v1/readout?cohort=all", { headers: { authorization } });
+  }
+  assert.deepEqual(compare.mock.calls.map(({ arguments: [a, b], result }) => [a.byteLength, b.byteLength, result]), [[32, 32, false], [32, 32, false], [32, 32, true]]);
+  compare.mock.restore();
 });
 
 test("requests are limited by route and by identifier", async () => {

@@ -47,11 +47,11 @@ export const toRow = body => ({
   mcp_ops: ENUMS.mcp_ops.indexOf(body.mcp_ops), ttfu: ENUMS.ttfu.indexOf(body.ttfu),
 });
 
-/** SHA-256 of a string, in lowercase hex. */
-export async function sha256(text) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-}
+/** SHA-256 of a string, as 32 bytes. */
+export const sha256 = text => crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
 
 /** The public identifier of a client's secret, which is hashed as its 64 hex characters. */
-export const idOf = async secret => (await sha256("pylot-counts-id:" + secret)).slice(0, 32);
+export async function idOf(secret) {
+  const digest = new Uint8Array(await sha256("pylot-counts-id:" + secret));
+  return Array.from(digest.subarray(0, 16), byte => byte.toString(16).padStart(2, "0")).join("");
+}

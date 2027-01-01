@@ -1,7 +1,10 @@
 // Receives Pylot's opt-in daily counts. It reads no IP address and no header
 // beyond the ones named here, logs nothing, and answers with fixed text only.
 import { hasExactly, idOf, isHex, sha256, validDay } from "./payload.mjs";
+import { gate, whileOpen } from "./gate.mjs";
 import { COHORTS, LABELS, deleteId, maintain, purge, readout, setLabel, settle, storeDay } from "./store.mjs";
+
+export { Gate } from "./gate.mjs";
 
 const MAX_BODY = 1024;
 const REASONS = { 400: "invalid", 401: "unauthorized", 404: "not found", 405: "method not allowed", 410: "deleted", 429: "limited", 503: "unavailable" };
@@ -30,14 +33,11 @@ async function readBody(request) {
   }
 }
 
-/** Compares digests in full, so timing says nothing about the token. */
+/** Compares digests, which have one size, so timing says nothing about the token or its length. */
 async function hasToken(request, token) {
   const given = request.headers.get("authorization");
   if (!token || !given) return false;
-  const [a, b] = await Promise.all([sha256(given), sha256("Bearer " + token)]);
-  let difference = 0;
-  for (let i = 0; i < a.length; i++) difference |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return difference === 0;
+  return crypto.subtle.timingSafeEqual(await sha256(given), await sha256("Bearer " + token));
 }
 
 // The limiter's keys are a route and a random identifier, never an address.
@@ -52,7 +52,7 @@ async function day(request, env) {
   const body = await readBody(request);
   if (!validDay(body)) return 400;
   if (!await within(env.LIMIT_ID, body.id)) return 429;
-  return { stored: 204, deleted: 410, limited: 429 }[await storeDay(env, body)];
+  return whileOpen(env, async () => ({ stored: 204, deleted: 410, limited: 429 })[await storeDay(env, body)]);
 }
 
 async function remove(request, env) {
@@ -60,7 +60,8 @@ async function remove(request, env) {
   if (!await within(env.LIMIT_ROUTE, "delete")) return 429;
   const body = await readBody(request);
   if (!hasExactly(body, ["secret"]) || !isHex(body.secret, 64)) return 400;
-  return { deleted: 204, limited: 429 }[await deleteId(env, await idOf(body.secret))];
+  const id = await idOf(body.secret);
+  return whileOpen(env, async () => ({ deleted: 204, limited: 429 })[await deleteId(env, id)]);
 }
 
 async function label(request, env) {
@@ -79,13 +80,21 @@ async function purgeLabel(request, env) {
 async function read(request, env, query) {
   const cohorts = query.getAll("cohort");
   if (query.size !== 1 || cohorts.length !== 1 || ![...COHORTS, "all"].includes(cohorts[0])) return 400;
-  return json(await readout(env, cohorts[0]));
+  return whileOpen(env, async () => json(await readout(env, cohorts[0])));
+}
+
+async function setGate(request, env) {
+  const body = await readBody(request);
+  if (hasExactly(body, [])) return json(await gate(env));
+  if (!hasExactly(body, ["open"]) || typeof body.open !== "boolean") return 400;
+  return json(await gate(env, body.open));
 }
 
 const ROUTES = {
   "/v1/day": { method: "POST", run: day },
   "/v1/delete": { method: "POST", run: remove },
   "/v1/readout": { method: "GET", run: read, token: "READOUT_TOKEN" },
+  "/v1/admin/gate": { method: "POST", run: setGate, token: "ADMIN_TOKEN" },
   "/v1/admin/label": { method: "POST", run: label, token: "ADMIN_TOKEN" },
   "/v1/admin/purge": { method: "POST", run: purgeLabel, token: "ADMIN_TOKEN" },
   "/v1/admin/reapply-deletions": { method: "POST", run: async (_, env) => json(await settle(env)), token: "ADMIN_TOKEN" },

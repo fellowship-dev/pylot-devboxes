@@ -1,8 +1,12 @@
 // The Worker's bindings over stand-in storage, for tests: SQLite for D1, a Map
-// for KV and a counter for the rate limiter.
+// for KV and for the gate's object, and a counter for the rate limiter.
+import { timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import worker from "./worker.mjs";
+import worker, { Gate } from "./worker.mjs";
+
+// Workers have this; Node has it only outside Web Crypto. Both throw when the sizes differ.
+crypto.subtle.timingSafeEqual = (a, b) => timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 const schema = readFileSync(new URL("schema.sql", import.meta.url), "utf8");
 
@@ -39,9 +43,9 @@ function kv() {
   const live = () => [...entries].filter(([, entry]) => entry.expiration > Date.now() / 1000).sort();
   return {
     entries, failing: false,
-    async put(name, value, { expirationTtl, metadata }) {
+    async put(name, value, { expiration, metadata }) {
       if (this.failing) throw new Error("KV is down");
-      entries.set(name, { value, metadata, expiration: Math.floor(Date.now() / 1000) + expirationTtl });
+      entries.set(name, { value, metadata, expiration });
     },
     async delete(name) { entries.delete(name); },
     // Pages of two, so that every listing in a test also exercises the cursor.
@@ -54,12 +58,31 @@ function kv() {
   };
 }
 
+function gates() {
+  const objects = new Map();
+  const create = () => {
+    const stored = new Map();
+    return new Gate({ storage: { get: async key => stored.get(key), put: async (key, value) => { stored.set(key, value); } } });
+  };
+  return {
+    failing: false,
+    idFromName: name => name,
+    get(id) {
+      if (!objects.has(id)) objects.set(id, create());
+      return { fetch: async (url, init) => {
+        if (this.failing) throw new Error("The object is down");
+        return objects.get(id).fetch(new Request(url, init));
+      } };
+    },
+  };
+}
+
 function limiter() {
   return { limit: async function ({ key }) { this.keys.push(key); return { success: this.keys.filter(k => k === key).length <= this.max }; }, keys: [], max: Infinity };
 }
 
 export const READOUT_TOKEN = "r".repeat(64), ADMIN_TOKEN = "a".repeat(64);
-export const makeEnv = () => ({ DB: d1(), DELETED: kv(), LIMIT_ROUTE: limiter(), LIMIT_ID: limiter(), READOUT_TOKEN, ADMIN_TOKEN });
+export const makeEnv = () => ({ DB: d1(), DELETED: kv(), GATE: gates(), LIMIT_ROUTE: limiter(), LIMIT_ID: limiter(), READOUT_TOKEN, ADMIN_TOKEN });
 
 export const ORIGIN = "https://counts.example";
 export const call = (env, path, init = {}) => worker.fetch(new Request(ORIGIN + path, init), env);

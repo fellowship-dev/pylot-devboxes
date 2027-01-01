@@ -1,0 +1,34 @@
+{
+  "about": "Four installs that start and stop, and the readout worked out by hand for each day until their last row expires. Day 0 is the first report. A row leaves the 30-day window on its day plus 30 and expires on its day plus 35, so nothing may change on a day when a row only expires: 37 to 40, 45, 47, 51 and 55. On days 35 and 46 the window also moves past another day, as the steps say. What a report leaves out is as in readout.fixture.json.",
+  "reports": [
+    { "install": 1, "day": 0, "useful_command": true, "ttfu": "le5m" },
+    { "install": 1, "day": 10, "create_attempted": false, "useful_command": true },
+    { "install": 1, "day": 11, "create_attempted": false, "useful_turn": true },
+    { "install": 2, "day": 3, "install_kind": "existing_profile" },
+    { "install": 2, "day": 5, "install_kind": "existing_profile", "useful_turn": true, "ttfu": "le5m" },
+    { "install": 2, "day": 12, "install_kind": "existing_profile", "artifact": true },
+    { "install": 3, "day": 4 },
+    { "install": 3, "day": 20, "useful_turn": true, "ttfu": "gt1d" },
+    { "install": 4, "day": 2, "start": "rotation", "useful_command": true },
+    { "install": 4, "day": 16, "start": "rotation", "useful_command": true }
+  ],
+  "last_day": 55,
+  "keys": ["observed", "enrollment", "new_profile", "existing_profile", "rotation", "create_attempted", "useful", "ttfu_none", "ttfu_le5m", "not_yet_mature", "mature_with_useful", "second_useful_day_within_14d"],
+  "steps": [
+    { "from": 0, "readout": [1, 1, 1, 0, 0, 1, 1, 0, 1, 1, 0, 0], "why": "install 1 is useful on its first day" },
+    { "from": 2, "readout": [2, 1, 1, 0, 1, 1, 1, 0, 1, 1, 0, 0], "why": "install 4 is a rotation" },
+    { "from": 3, "readout": [3, 2, 1, 1, 1, 2, 1, 1, 1, 1, 0, 0], "why": "install 2 starts, not useful yet" },
+    { "from": 4, "readout": [4, 3, 2, 1, 1, 3, 1, 2, 1, 1, 0, 0], "why": "install 3 starts, not useful yet" },
+    { "from": 5, "readout": [4, 3, 2, 1, 1, 3, 2, 1, 2, 2, 0, 0], "why": "install 2 is useful" },
+    { "from": 14, "readout": [4, 3, 2, 1, 1, 3, 2, 1, 2, 1, 1, 1], "why": "install 1 is mature, and came back on day 10" },
+    { "from": 19, "readout": [4, 3, 2, 1, 1, 3, 2, 1, 2, 0, 2, 2], "why": "install 2 is mature, and came back on day 12" },
+    { "from": 20, "readout": [4, 3, 2, 1, 1, 3, 3, 0, 2, 1, 2, 2], "why": "install 3 is useful after 16 days" },
+    { "from": 30, "readout": [4, 3, 2, 1, 1, 2, 3, 1, 1, 1, 1, 1], "why": "install 1's first day left the window: its create attempt, its time and its return with it" },
+    { "from": 34, "readout": [4, 3, 2, 1, 1, 2, 3, 1, 1, 0, 2, 1], "why": "install 3 is mature and did not come back" },
+    { "from": 35, "readout": [4, 3, 2, 1, 1, 2, 3, 2, 0, 0, 1, 0], "why": "install 2's first useful day left the window. Install 1's first row expires, and days 10 and 11 must not become a return" },
+    { "from": 41, "readout": [3, 2, 1, 1, 1, 2, 2, 1, 0, 0, 1, 0], "why": "install 1's last day left the window" },
+    { "from": 42, "readout": [2, 1, 1, 0, 1, 1, 1, 0, 0, 0, 1, 0], "why": "install 2's last day left the window" },
+    { "from": 46, "readout": [1, 1, 1, 0, 0, 1, 1, 0, 0, 0, 1, 0], "why": "install 4's last day left the window" },
+    { "from": 50, "readout": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "why": "the window is empty, and the last rows expire on days 51 and 55" }
+  ]
+}

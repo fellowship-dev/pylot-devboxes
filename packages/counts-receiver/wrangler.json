@@ -7,7 +7,7 @@
   "no_bundle": true,
   "find_additional_modules": true,
   "rules": [
-    { "type": "ESModule", "globs": ["payload.mjs", "store.mjs"], "fallthrough": false },
+    { "type": "ESModule", "globs": ["payload.mjs", "store.mjs", "gate.mjs"], "fallthrough": false },
     { "type": "Text", "globs": ["none"], "fallthrough": false }
   ],
   "triggers": { "crons": ["17 3 * * *"] },
@@ -19,6 +19,8 @@
     "traces": { "enabled": false },
     "issues": { "enabled": false }
   },
+  "durable_objects": { "bindings": [{ "name": "GATE", "class_name": "Gate" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Gate"] }],
   "d1_databases": [{ "binding": "DB", "database_name": "counts-receiver" }],
   "kv_namespaces": [{ "binding": "DELETED" }],
   "ratelimits": [
