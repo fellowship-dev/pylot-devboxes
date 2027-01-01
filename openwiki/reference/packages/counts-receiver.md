@@ -42,7 +42,7 @@ Every other path answers `404`, and another method on these paths `405`. Errors 
 
 [`schema.sql`](../../../packages/counts-receiver/schema.sql) is the whole database. No total of what installs did is stored, so nothing about an install outlasts its rows. There is no column for an IP address, a header, a time of day or free text. The Worker reads four headers: `content-type`, `content-length`, `authorization` and `cookie` (to refuse it). It writes no log, and [`wrangler.json`](../../../packages/counts-receiver/wrangler.json) turns Cloudflare's logs, traces, issue detection and Logpush off by name, with no tail consumer. Cloudflare itself handles the connection, so it sees the IP address, as it does for any site it serves.
 
-[D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) keeps 30 days of recoverable history on the Workers Paid plan and cannot be turned off. A row may therefore be recoverable for up to 65 days. During that time the maintainers could restore a database to before a deletion. KV is outside that history, and every readout and the daily schedule first reapply the deletions in KV and remove expired rows. If KV does not answer, there is no readout.
+[D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) keeps 30 days of recoverable history on the Workers Paid plan and cannot be turned off. A day row may therefore be recoverable for up to 65 days, and the D1 copy of a deletion record for up to 70. During that time the maintainers could restore a database to before a deletion. KV is outside that history, and every readout and the daily schedule first reapply the deletions in KV and remove expired rows. If KV does not answer, there is no readout.
 
 ## Private operations
 
