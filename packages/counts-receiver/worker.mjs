@@ -52,7 +52,10 @@ async function day(request, env) {
   const body = await readBody(request);
   if (!validDay(body)) return 400;
   if (!await within(env.LIMIT_ID, body.id)) return 429;
-  return whileOpen(env, async () => ({ stored: 204, deleted: 410, limited: 429 })[await storeDay(env, body)]);
+  // One look is enough here, and it keeps a client's wait short: the write is one
+  // D1 transaction, and a restore starts later than any of those can still run.
+  if (!(await gate(env)).open) return 503;
+  return { stored: 204, deleted: 410, limited: 429 }[await storeDay(env, body)];
 }
 
 async function remove(request, env) {

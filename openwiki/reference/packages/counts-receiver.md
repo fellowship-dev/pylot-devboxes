@@ -50,9 +50,9 @@ Every other path answers `404`, and another method on these paths `405`. Errors 
 
 During those 30 days the maintainers could restore the database to before a deletion, which brings deleted rows back. A gate keeps them from being used. It is a [Durable Object](https://developers.cloudflare.com/durable-objects/concepts/what-are-durable-objects/), so a restore does not touch it and every request sees a change at once. KV alone would not be enough, because [its list can be a minute or more behind](https://developers.cloudflare.com/kv/concepts/how-kv-works/).
 
-While the gate is closed, `/v1/day`, `/v1/delete` and the readout answer `503` and do nothing. They look at the gate again before they answer, so work that was under way when it closed is not reported as done. A lost report is not sent again, and a deletion can be repeated. The answer is never `410`, which would tell a client that its identifier was deleted.
+While the gate is closed, `/v1/day`, `/v1/delete` and the readout answer `503` and do nothing. A deletion and the readout look at the gate again before they answer, so what was under way when it closed is not reported as done. A lost report is not sent again, and a deletion can be repeated. The answer is never `410`, which would tell a client that its identifier was deleted.
 
-The maintainers close the gate, copy the deletion records, restore, put back the records from the copy and from KV, and check that no deleted identifier has rows. Only then do they open it.
+The maintainers close the gate, wait a minute for writes that had started, copy the deletion records, restore, put back the records from the copy and from KV, and check that no deleted identifier has rows. Only then do they open it.
 
 ## Private operations
 
@@ -105,7 +105,7 @@ Anyone can send a valid report, so these numbers describe self-enrolled reports 
 
 The first two use Cloudflare's [rate limit binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/), keyed by route and identifier and never by address. They are approximate. The daily limits are exact, because D1 counts them in the same transaction as the decision. The daily limit on deletions never refuses an identifier that has rows. The limit per minute can, so repeat a deletion that was refused.
 
-At the daily limits for a whole month, storage writes stay under 6 million D1 rows and 70,000 KV keys, and stored data under 1 GB. The [Workers Paid plan](https://developers.cloudflare.com/workers/platform/pricing/) includes 50 million rows, 1 million keys, 5 GB of D1 and 1 GB of KV. Without any included usage left, that is about $7 a month at list prices. A Worker cannot limit how often it is called: refused requests still cost $0.30 per million beyond the 10 million included, plus CPU time. A valid body also asks the gate twice, at [$0.15 per million](https://developers.cloudflare.com/durable-objects/platform/pricing/) beyond the first million.
+At the daily limits for a whole month, storage writes stay under 6 million D1 rows and 70,000 KV keys, and stored data under 1 GB. The [Workers Paid plan](https://developers.cloudflare.com/workers/platform/pricing/) includes 50 million rows, 1 million keys, 5 GB of D1 and 1 GB of KV. Without any included usage left, that is about $7 a month at list prices. A Worker cannot limit how often it is called: refused requests still cost $0.30 per million beyond the 10 million included, plus CPU time. A valid report also asks the gate, and a valid deletion asks it twice, at [$0.15 per million](https://developers.cloudflare.com/durable-objects/platform/pricing/) beyond the first million.
 
 ## Run the tests
 

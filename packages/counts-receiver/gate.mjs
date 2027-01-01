@@ -30,8 +30,7 @@ export async function gate(env, open) {
 
 /**
  * Runs `work` only while the gate is open, and passes its answer on only if the
- * gate was not touched meanwhile. Otherwise the answer is 503, which a client
- * treats as not done: a report is lost, and a deletion can be repeated.
+ * gate was not touched meanwhile. Otherwise the answer is 503, "not done".
  */
 export async function whileOpen(env, work) {
   const before = await gate(env);
