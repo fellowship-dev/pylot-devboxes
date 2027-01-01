@@ -72,7 +72,7 @@ After a command or MCP operation that changed the day's summary, and after its o
 |---|---|
 | The row of a day | 35 days after that day |
 | The same row in Cloudflare's database recovery history | up to 30 more days, so up to 65 days in all |
-| A marker that an identifier was deleted, in the database and in a separate store | 40 days |
+| A marker that an identifier was deleted, in the database and in a separate store | 40 days, and up to 30 more in the recovery history |
 | How many new identifiers, writes and deletions there were per day, to limit abuse | no identifier in it |
 | A label the maintainers put on their own and on test identifiers, to leave them out of the results | with the identifier |
 | Dated totals in Fellowship's private project records | not deleted. No identifiers, and any figure under 5 is kept only as "fewer than 5" |

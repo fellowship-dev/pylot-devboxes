@@ -133,7 +133,7 @@ export const ANALYTICS_DISCLOSURE: AnalyticsDisclosure = {
     "see how long a first useful result takes",
     "see how many installations come back for a second useful day",
   ],
-  retention: `each day's row is deleted ${ANALYTICS_ROW_DAYS} days after that day; Cloudflare's database recovery history can hold it for up to ${RECOVERY_DAYS} more days, so up to ${ANALYTICS_ROW_DAYS + RECOVERY_DAYS} days in all; a deleted identifier is remembered for 40 days so that it stays deleted; dated totals without identifiers stay in Fellowship's private project records, with any figure under 5 kept only as "fewer than 5"`,
+  retention: `each day's row is deleted ${ANALYTICS_ROW_DAYS} days after that day; Cloudflare's database recovery history can hold it for up to ${RECOVERY_DAYS} more days, so up to ${ANALYTICS_ROW_DAYS + RECOVERY_DAYS} days in all; a deleted identifier is remembered for 40 days so that it stays deleted, and can be in that history for up to ${RECOVERY_DAYS} more; dated totals without identifiers stay in Fellowship's private project records, with any figure under 5 kept only as "fewer than 5"`,
   fields: ANALYTICS_FIELDS.map((f) => `${f.key}: ${f.values} (${f.meaning})`),
   excludes: [
     "prompts, responses and model names",
