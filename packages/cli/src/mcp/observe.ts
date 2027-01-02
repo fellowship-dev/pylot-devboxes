@@ -18,6 +18,8 @@ import type { ToolOutcome } from "./tools.js";
 
 const DURING: Record<string, AnalyticsFailStage> = { up: "create", prompt: "turn", exec: "command", down: "cleanup" };
 const OPERATIONS = new Set(["suspend", "resume", "persist", "rerun", "abort", "secrets_set", "recipe_sync"]);
+/** Their result names one thing that happens once: a turn's abort, or an update with its operation id, which a caller may repeat. */
+const ONCE = new Set(["abort", "secrets_set"]);
 
 type Observation = Omit<Reached, "surface" | "route">;
 
@@ -45,5 +47,5 @@ export function observeResult(tool: string, target: unknown, { structured: s, id
   if (!OPERATIONS.has(tool) || s.exit !== EXIT.DONE || idle) return undefined;
   // Registering what was already registered changes nothing.
   if (tool === "recipe_sync" && Array.isArray(s.results) && s.results.every((r: { unchanged?: unknown }) => r?.unchanged === true)) return undefined;
-  return { op: `${tool}:${tool === "abort" ? turn ?? id : id}`, ...(tool === "resume" || tool === "rerun" ? { began: bootOf(id) } : {}) };
+  return { op: `${tool}:${tool === "abort" ? turn ?? id : id}`, ...(tool === "resume" || tool === "rerun" ? { began: bootOf(id) } : {}), ...(ONCE.has(tool) ? {} : { again: true as const }) };
 }

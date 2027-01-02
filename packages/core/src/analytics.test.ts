@@ -59,6 +59,7 @@ describe("the disclosure", () => {
     expect(d.purposes.length).toBeGreaterThan(0);
     for (const period of ["35 days", "30 more days", "65 days in all", "40 days"]) expect(d.retention).toContain(period);
     for (const kept of ["exact figures exist only in the receiver, where they expire with the rows", 'every count in them is a range of five (for example "10 to 14") or, from 10,000 up, "10,000 or more"', "when fewer than 20 installations are enrolled they hold nothing but the enrolled range", "never hold a breakdown that adds up to the total"]) expect(d.retention).toContain(kept);
+    for (const stored of ["Operator labels on internal and test identifiers are held in the database and a separate store for 100 days", "Daily cap counters and cleanup markers carry no identifiers and are kept 35 days", "A pending restore marker", "maintenance-open status and change count indefinitely", "type, start time and progress until the receiver reopens", "copy of the in-force deletion markers, with their identifiers", "no longer than its own 40-day lifetime", "receiver-copy data for up to 30 more days"]) expect(d.retention).toContain(stored);
     expect(d.retention).not.toMatch(/fewer than 5|under 5/);
     expect(d.fields).toHaveLength(ANALYTICS_FIELDS.length);
     ANALYTICS_FIELDS.forEach((f, i) => expect(d.fields[i]).toContain(`${f.key}: ${f.values}`));
@@ -66,7 +67,7 @@ describe("the disclosure", () => {
 
   it("is the text that was reviewed: another digest turns counts off for everyone who accepted this one", () => {
     // Change this only together with a reviewed change of the recipient, address, format, purposes, retention or fields.
-    expect(disclosureBinding(ANALYTICS_DISCLOSURE)).toBe("db541b083979540333eb893a4caa1c1820b8300042161f0e025a9db2716b06ff");
+    expect(disclosureBinding(ANALYTICS_DISCLOSURE)).toBe("b1dc1fbd08e1659e12117ab8e5c6f8fd8e6e8b231a792b291b55b2d6e1be067f");
   });
 });
 

@@ -1231,7 +1231,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
       action(async (prefix: string, stage: RerunStage, opts: { wait?: boolean }) => {
         const { id, info } = await resolveDevbox(prefix);
         await ops.rerun(id, stage, info ? { info } : {});
-        reached({ began: bootOf(id) });
+        reached({ began: bootOf(id), again: true });
         out.error(`rerun of ${stage} started on devbox ${shortId(id)}${opts.wait ? "" : `; follow it: pylot devbox status ${shortId(id)}`}\n`);
         if (!opts.wait) return EXIT.DONE;
         return readyCode(id, await ops.waitReady(id, render, { wake: false }));
@@ -1708,7 +1708,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         }
         if (strategy === "native") {
           await provider.resume!(id);
-          reached({ began: bootOf(id) });
+          reached({ began: bootOf(id), again: true });
           out.write(id + "\n");
           out.error(`resumed ${shortId(id)}\n`);
           return opts.wait ? waitReady(id) : EXIT.DONE;

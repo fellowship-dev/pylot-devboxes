@@ -36,23 +36,28 @@ import { defaultStateDir } from "./state-dir.js";
  * Opt-in counts, CLI side (openwiki/reference/usage-counts.md). Everything is
  * in ~/.local/state/pylot-devboxes/analytics of the operating system account,
  * which no environment variable moves and no symbolic link may redirect. `enroll`
- * alone creates it, and needs a person at a terminal. Every other path returns
- * without touching the disk when it is absent. The Cloudflare client loads this module too, so it imports little.
+ * alone turns counting on, and needs a person at a terminal. Without it the only
+ * file ever written is a deletion code that a person passed to `delete`. Every
+ * other path returns without touching the disk. The Cloudflare client loads this module too, so it imports little.
  */
 
 type Env = Record<string, string | undefined>;
 
 const DAY_MS = 86_400_000;
-/** The longest a summary may hold up the end of a command, the wait for the lock and the name lookup included. */
-export const SEND_TIMEOUT_MS = 1_500;
+/**
+ * All the time counting may take from a command: recording, the wait for the
+ * lock, the name lookup and the request. 1.5 s is promised; the rest is for a timer that fires late.
+ */
+const TIME_LIMIT_MS = 1_400;
 const DELETE_TIMEOUT_MS = 10_000;
 /** A lock older than this was left by a process that died: holders keep it for milliseconds. */
 const STALE_LOCK_MS = 5_000;
+/** The longest a send waits for the lock, within its time limit. Recording never waits. */
 const LOCK_WAIT_MS = 250;
 /** For a command a person waits for: longer than a dead process can hold the lock. */
 const PATIENT_MS = STALE_LOCK_MS + 1_000;
-const MAX_SEEN = 256;
 const MAX_STARTED = 256;
+const MAX_COUNTED = 2_048;
 
 const utcDay = (now: Date) => now.toISOString().slice(0, 10);
 const addDays = (day: string, n: number) => utcDay(new Date(Date.parse(day) + n * DAY_MS));
@@ -79,8 +84,9 @@ export function disclosureFor(env: Env): AnalyticsDisclosure {
 }
 
 /**
- * Why PYLOT_ANALYTICS_ENDPOINT cannot be used. It takes an address on this
- * machine that ends in /v1/day, without credentials or query, and no other: the
+ * Why PYLOT_ANALYTICS_ENDPOINT cannot be used. It takes an origin on this
+ * machine followed by /v1/day, and no other spelling of it: what is accepted,
+ * what gets the summaries and what is asked to delete are then one address. The
  * published receiver is the built-in default and cannot be named here.
  */
 export function endpointProblem(endpoint: string): string | undefined {
@@ -93,7 +99,14 @@ export function endpointProblem(endpoint: string): string | undefined {
   if (!["http:", "https:"].includes(u.protocol) || !["localhost", "127.0.0.1", "[::1]"].includes(u.hostname)) return "is not on this machine: PYLOT_ANALYTICS_ENDPOINT takes loopback addresses only";
   if (u.username || u.password) return "has credentials in it";
   if (u.search || u.hash) return "has a query or fragment";
-  return u.pathname.endsWith("/v1/day") ? undefined : "must end in /v1/day";
+  return endpoint === `${u.origin}/v1/day` ? undefined : "must be written as the receiver's origin followed by /v1/day, such as http://127.0.0.1:8787/v1/day";
+}
+
+/** Where the receiver behind `endpoint` takes deletions. */
+function deletionAddress(endpoint: string): string {
+  const u = new URL(endpoint);
+  u.pathname = "/v1/delete";
+  return u.href;
 }
 
 const CI_VARIABLES = ["CI", "CONTINUOUS_INTEGRATION", "BUILD_NUMBER", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "CIRCLECI", "JENKINS_URL", "TEAMCITY_VERSION", "TF_BUILD", "CODEBUILD_BUILD_ID"];
@@ -146,8 +159,11 @@ interface State {
   ops: number;
   /** Digests of turns, commands and boots started here whose end was not seen yet, and what started each. */
   started: [string, Surface][];
-  /** Digests of what was counted today: ends, and MCP operations. */
-  seen: string[];
+  /**
+   * Digests of the ends and MCP operations that were counted, and the day each
+   * was. They outlive the day and the identifier, so that no replay counts again.
+   */
+  counted: [string, string][];
   /** The last day a summary was sent under this secret. */
   sentDay?: string;
   firstCreateAt?: string;
@@ -178,7 +194,7 @@ function isState(x: unknown): x is State {
     Array.isArray(s.open) && s.open.every((f) => (ANALYTICS_FAIL_STAGES as readonly string[]).includes(f)) &&
     Number.isSafeInteger(s.ops) &&
     Array.isArray(s.started) && s.started.every((p) => Array.isArray(p) && typeof p[0] === "string" && ["cli", "mcp"].includes(p[1])) &&
-    Array.isArray(s.seen) && s.seen.every((k) => typeof k === "string") &&
+    Array.isArray(s.counted) && s.counted.every((p) => Array.isArray(p) && p.length === 2 && p.every((t) => typeof t === "string")) &&
     (s.sentDay === undefined || DAY.test(s.sentDay)) &&
     (s.firstCreateAt === undefined || !Number.isNaN(Date.parse(s.firstCreateAt))) &&
     (s.usefulDay === undefined || DAY.test(s.usefulDay)) &&
@@ -196,13 +212,13 @@ const uid = () => process.getuid?.() ?? -1;
 const mine = (info: { uid: number | bigint }) => !process.getuid || Number(info.uid) === uid();
 
 /**
- * The analytics directory. Only `enroll` creates it. Every use first walks from
- * the home directory down and stops at a link or at anything of another user.
+ * The analytics directory. Only `enroll` creates it, and `revoke` for a code it
+ * was given. Every use first walks from the home directory down and stops at a
+ * link or at anything of another user.
  */
 class Files {
   private readonly home: string;
   readonly dir: string;
-  private gaveUpAt = -Infinity;
 
   constructor(home: string) {
     try {
@@ -227,13 +243,20 @@ class Files {
     return join(this.dir, "lock");
   }
 
+  private make(at: string): void {
+    try {
+      mkdirSync(at, { mode: 0o700 });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err; // Another process made it at this moment.
+    }
+  }
   /** Whether the directory is there, or what is in the way to it. `make` creates what is missing. */
   private walk(make = false): { there: boolean; problem?: string } {
     let at = this.home;
     for (const name of PLACE) {
       at = join(at, name);
       try {
-        if (make && !lstatSync(at, { throwIfNoEntry: false })) mkdirSync(at, { mode: 0o700 });
+        if (make && !lstatSync(at, { throwIfNoEntry: false })) this.make(at);
         const info = lstatSync(at);
         const problem = info.isSymbolicLink() ? "is a symbolic link" : !info.isDirectory() ? "is not a directory" : mine(info) ? undefined : "belongs to another user";
         if (problem) return { there: false, problem: `${at} ${problem}` };
@@ -334,7 +357,7 @@ class Files {
         return false;
       }
     };
-    for (const until = Date.now() + waitMs; ; ) {
+    for (const until = performance.now() + waitMs; ; ) {
       try {
         writeFileSync(this.lock, token, { flag: "wx", mode: 0o600 });
         break;
@@ -347,13 +370,11 @@ class Files {
           continue;
         }
       } catch {
-        continue; // Just released.
+        // Just released, or not ours to remove.
       }
-      if (Date.now() > until) {
-        this.gaveUpAt = Date.now();
-        return undefined;
-      }
-      pause(5);
+      const left = until - performance.now();
+      if (left <= 0) return undefined;
+      pause(Math.min(5, left));
     }
     try {
       return f(held);
@@ -364,10 +385,10 @@ class Files {
 
   /**
    * Runs f on the state while no other process can, and stores what it
-   * returns. Undefined when no consent was given here, or when the lock stays
-   * taken. One command waits for a taken lock once, not at every step.
+   * returns. Undefined when no consent was given here, or when the lock is
+   * still taken after `waitMs`. With 0 it is tried once.
    */
-  update<T>(f: (s: State) => { state?: State; result: T }, waitMs = Date.now() - this.gaveUpAt < STALE_LOCK_MS ? 0 : LOCK_WAIT_MS): T | undefined {
+  update<T>(f: (s: State) => { state?: State; result: T }, waitMs: number): T | undefined {
     if (!this.present()) return undefined;
     return this.locked((held) => {
       const s = this.read();
@@ -401,21 +422,25 @@ class Files {
   }
 
   /**
-   * Turns counting off before a deletion and keeps every code for it, `extra`
-   * too. Where nothing is kept, nothing is written: then only `extra` is returned.
+   * Turns counting off before a deletion and keeps every code for it. `extra`
+   * are codes a person gave: they are kept even where nothing else is, the one
+   * thing written without a consent. Without any and with nothing here, nothing
+   * is written. Where nothing can be kept they are only returned.
    */
   revoke(extra: Code[]): Code[] {
-    const any = () => existsSync(this.file) || existsSync(this.deleting);
-    if (!this.walk().there || !any()) return distinct(extra);
-    const all = this.locked(() => {
-      const { current, previous, undeleted } = this.codes();
-      const codes = distinct([...(current ? [current] : []), ...previous, ...undeleted, ...(any() ? extra : [])]);
-      this.keepOnly(codes);
-      return distinct([...codes, ...extra]);
-    }, PATIENT_MS);
-    if (all) return all;
-    if (!this.walk().there) return distinct(extra); // Turned off meanwhile, which printed the codes.
-    throw new UserError("another Pylot process is using the usage counts file; try again");
+    for (;;) {
+      if (!this.walk(extra.length > 0).there) return distinct(extra);
+      if (!extra.length && !existsSync(this.file) && !existsSync(this.deleting)) return [];
+      const all = this.locked(() => {
+        const { current, previous, undeleted } = this.codes();
+        const codes = distinct([...(current ? [current] : []), ...previous, ...undeleted, ...extra]);
+        this.keepOnly(codes);
+        return codes;
+      }, PATIENT_MS);
+      if (all) return all;
+      if (this.walk().there) throw new UserError("another Pylot process is using the usage counts file; try again");
+      // Turned off meanwhile, which printed the codes that were here. What was given still has to be kept.
+    }
   }
 
   /** The receiver says `id` was deleted: off, if that still is the identifier in use. The codes of others stay. */
@@ -511,7 +536,10 @@ export interface Reached {
   /** `setup` and `created` only clear earlier failures; the others are also reported. */
   did?: "setup" | "create_attempted" | "created" | "ready" | "useful_command" | "useful_turn" | "artifact" | "cleanup";
   failed?: AnalyticsFailStage;
-  /** A turn, command or boot that was just started. Nothing is counted yet. */
+  /**
+   * A turn, command or boot that was just started. Nothing is counted yet. A
+   * start whose end was counted is a replay of the same request, and none.
+   */
   began?: string;
   /**
    * The turn, command or boot whose end this is. It counts only if it began
@@ -519,8 +547,10 @@ export interface Reached {
    * began through MCP. Looking at anything else counts nothing.
    */
   key?: string;
-  /** A successful MCP operation that is over when its call returns. Each name is counted once a day. */
+  /** A successful MCP operation that is over when its call returns. Each name is counted once. */
   op?: string;
+  /** `began` and `op` can really happen again under the same name, as a resume can: then once a day, and a new start each time. */
+  again?: true;
 }
 
 /** The name of a devbox's boot, as `began` and `key`. */
@@ -596,8 +626,11 @@ function retire(s: State, day: string): Retired[] {
 
 function replaceSecret(s: State, start: AnalyticsStart, day: string): State {
   const { today: _today, sentDay: _sent, usefulDay: _useful, ...rest } = s;
-  return { ...rest, secret: newSecret(), start, created: day, open: [], ops: 0, seen: [], previous: retire(s, day) };
+  return { ...rest, secret: newSecret(), start, created: day, open: [], ops: 0, counted: notToday(s.counted), previous: retire(s, day) };
 }
+
+/** What was counted under another identifier: still never again, but not part of this one's day. */
+const notToday = (counted: State["counted"]): State["counted"] => counted.map(([name]) => [name, ""]);
 
 /** The last UTC day of the current identifier, as far as is known today. Its first useful day, or the day it was made, is the first of the days it has. */
 const lastDay = (s: State) => (s.usefulDay ? addDays(s.usefulDay, ANALYTICS_USEFUL_ID_DAYS - 1) : addDays(s.created, ANALYTICS_UNUSED_ID_DAYS - 1));
@@ -621,10 +654,16 @@ function usedBy(day: AnalyticsDay, surface: AnalyticsSurface, route: AnalyticsRo
 /** One observation added to the state. What it holds afterwards does not depend on who saw an end first. */
 function applyReached(before: State, e: Reached, now: Date): State {
   let s = before;
-  const mark = (name: string) => digest(`${utcDay(now)}:${name}`);
+  const today = utcDay(now);
+  /** The day `name` was counted, if it was. */
+  const countedOn = (name: string) => {
+    const mark = digest(name);
+    return s.counted.find(([k]) => k === mark)?.[1];
+  };
   if (e.began !== undefined) {
     const began = digest(e.began);
-    s = { ...s, started: [...s.started.filter(([k]) => k !== began), [began, e.surface] as [string, Surface]].slice(-MAX_STARTED) };
+    const replay = !e.again && (s.started.some(([k]) => k === began) || countedOn(`end:${e.began}`) !== undefined);
+    if (!replay) s = { ...s, started: [...s.started.filter(([k]) => k !== began), [began, e.surface] as [string, Surface]].slice(-MAX_STARTED) };
   }
   let surface: AnalyticsSurface = e.surface;
   let opName = e.op;
@@ -634,21 +673,22 @@ function applyReached(before: State, e: Reached, now: Date): State {
     const origin = s.started.find(([k]) => k === key)?.[1];
     if (origin === undefined) {
       // It did not begin here, or is counted. Reading today's result through the other surface still uses both.
-      if (!s.today || !s.seen.includes(mark(`end:${e.key}`))) return s;
+      if (!s.today || countedOn(`end:${e.key}`) !== today) return s;
       return { ...s, today: usedBy(s.today, e.surface, e.route) };
     }
     s = { ...s, started: s.started.filter(([k]) => k !== key) };
-    marks.push(mark(`end:${e.key}`));
+    marks.push(digest(`end:${e.key}`));
     surface = widen(origin, e.surface);
     if (origin === "mcp" && (e.did === "useful_command" || e.did === "useful_turn")) opName = `ended:${e.key}`;
   }
-  const op = opName !== undefined && !s.seen.includes(mark(`op:${opName}`));
-  if (op) marks.push(mark(`op:${opName}`));
+  const last = opName === undefined ? undefined : countedOn(`op:${opName}`);
+  const op = opName !== undefined && (last === undefined || (e.again === true && last !== today));
+  if (op) marks.push(digest(`op:${opName}`));
   if (!e.did && !e.failed && !op) return s;
   // These two only end earlier failures: on a day with nothing else there is nothing to report.
   if (!s.today && !e.failed && !op && (e.did === "setup" || e.did === "created")) return s;
-  const t: AnalyticsDay = { ...usedBy(s.today ?? { ...blankDay(s, utcDay(now)), surface }, surface, e.route), install: s.install ?? "unknown" };
-  const next: State = { ...s, seen: [...s.seen, ...marks].slice(-MAX_SEEN) };
+  const t: AnalyticsDay = { ...usedBy(s.today ?? { ...blankDay(s, today), surface }, surface, e.route), install: s.install ?? "unknown" };
+  const next: State = { ...s, counted: [...s.counted.filter(([k]) => !marks.includes(k)), ...marks.map((k): [string, string] => [k, today])].slice(-MAX_COUNTED) };
   if (op) next.ops = s.ops + 1;
   t.mcp_ops = opsRange(next.ops);
   let open = s.open;
@@ -659,7 +699,7 @@ function applyReached(before: State, e: Reached, now: Date): State {
     if (did === "create_attempted") next.firstCreateAt ??= now.toISOString();
     if ((USEFUL as readonly string[]).includes(did)) {
       t.ready = true; // Nothing useful comes out of a box that never was.
-      next.usefulDay ??= utcDay(now);
+      next.usefulDay ??= today;
       if (next.firstCreateAt && !next.ttfuDone) {
         t.ttfu = ttfuRange(now.getTime() - Date.parse(next.firstCreateAt));
         next.ttfuDone = true;
@@ -763,6 +803,8 @@ export class Counts {
   private readonly now: () => Date;
   private readonly timeoutMs: number;
   private dirty = false;
+  /** What recording took since the last flush, in milliseconds. */
+  private spent = 0;
   private sending: Promise<void> | undefined;
 
   /** `home` is the operating system account's, where the state is; `profileHome` is where this Pylot profile is, if elsewhere. */
@@ -772,11 +814,16 @@ export class Counts {
     this.problem = override ? endpointProblem(override) : undefined;
     this.files = new Files(opts.home);
     this.now = opts.now ?? (() => new Date());
-    this.timeoutMs = opts.timeoutMs ?? SEND_TIMEOUT_MS;
+    this.timeoutMs = opts.timeoutMs ?? TIME_LIMIT_MS;
   }
 
   private get profileHome() {
     return this.opts.profileHome ?? this.opts.home;
+  }
+
+  /** PYLOT_ANALYTICS=off: this process records nothing and sends nothing, whatever others do meanwhile. Only a person's `analytics` commands still work. */
+  private get paused() {
+    return this.opts.env.PYLOT_ANALYTICS === "off";
   }
 
   /** The gate in front of every record and every send: a current consent for exactly what is in force, and an endpoint that may be used. */
@@ -791,6 +838,7 @@ export class Counts {
 
   /** Runs f, which starts other Pylot commands that record and leave the sending to this one (PYLOT_ANALYTICS=hold). */
   async around<T>(f: () => Promise<T>): Promise<T> {
+    if (this.paused) return f();
     const before = this.today();
     try {
       return await f();
@@ -799,10 +847,15 @@ export class Counts {
     }
   }
 
-  /** Record something that just happened. Without a current consent it does nothing. Never throws, prints or sends. */
+  /**
+   * Record something that just happened. Without a current consent it does
+   * nothing. It never waits: while another process has the lock, this is lost. Never throws, prints or sends.
+   */
   note(e: Reached): void {
+    if (this.paused) return;
+    const begun = performance.now();
     try {
-      if (this.opts.env.PYLOT_ANALYTICS === "off" || !this.files.present() || !this.allowed(this.files.read())) return;
+      if (!this.files.present() || !this.allowed(this.files.read())) return;
       const changed = this.files.update((s) => {
         if (!this.allowed(s)) return { result: false };
         const now = this.now();
@@ -810,34 +863,41 @@ export class Counts {
         rolled.install ??= installKind(profileBirths(this.opts.env, this.profileHome), Date.parse(s.consent.consentedAt));
         const state = applyReached(rolled, e, now);
         return { state, result: state.today !== undefined && (!s.today || analyticsBody(state.today) !== analyticsBody(s.today)) };
-      });
+      }, 0);
       if (changed) this.dirty = true;
     } catch {
       // Counting never affects the command.
     }
+    this.spent += performance.now() - begun;
   }
 
   /**
-   * Send today's summary if this process changed it: one request with a hard
-   * time limit. What fails is not kept or repeated. Call it after the output. Never throws.
+   * Send today's summary if this process changed it: one request. One time
+   * limit covers the recording before it, a request that is still out, the lock
+   * and the request itself. What does not fit or fails is not kept or repeated.
+   * Call it after the output. Never throws.
    */
   async flush(): Promise<void> {
+    if (this.paused) return;
+    const until = performance.now() + this.timeoutMs - this.spent;
+    this.spent = 0;
     while (this.sending) await this.sending; // Changes of a long-lived server that arrive meanwhile go together in one request.
     if (!this.dirty || this.opts.env.PYLOT_ANALYTICS === "hold") return;
     this.dirty = false;
-    this.sending = this.send()
+    this.sending = this.send(until)
       .catch(() => undefined)
       .finally(() => (this.sending = undefined));
     await this.sending;
   }
 
-  private async send(): Promise<void> {
-    const until = performance.now() + this.timeoutMs;
+  private async send(until: number): Promise<void> {
+    const wait = Math.min(LOCK_WAIT_MS, until - performance.now());
+    if (wait <= 0) return;
     const sent = this.files.update((s) => {
       const day = utcDay(this.now());
       if (!this.allowed(s) || s.today?.day !== day) return { result: undefined };
       return { state: { ...s, sentDay: day }, result: { body: analyticsBody(s.today), id: s.today.id } };
-    });
+    }, wait);
     const left = until - performance.now();
     if (sent === undefined || left <= 0) return;
     // Only 410 changes anything here: a person had this identifier deleted, so stop. Every other answer, 503 from a closed receiver included, loses this summary.
@@ -868,7 +928,7 @@ export class Counts {
       ? this.files.update((current) => {
           const state = roll(current, now);
           return { state, result: state };
-        })
+        }, LOCK_WAIT_MS)
       : undefined;
     if (!s) return { body: exampleBody(now), example: true, empty: true };
     return { body: analyticsBody(s.today ?? blankDay(s, utcDay(now))), example: false, empty: s.today === undefined };
@@ -898,10 +958,11 @@ export class Counts {
     const { current, previous } = this.files.codes();
     // One that was never sent under has no rows to delete.
     const last = current && (current.sentDay || !current.whole) ? [{ secret: current.secret, endpoint: current.endpoint, until: rowsUntil(current.sentDay ?? day) }] : [];
-    const install = this.files.read()?.install ?? installKind(profileBirths(this.opts.env, this.profileHome, used ? stateDir : undefined), now.getTime());
+    const before = this.files.read();
+    const install = before?.install ?? installKind(profileBirths(this.opts.env, this.profileHome, used ? stateDir : undefined), now.getTime());
     this.files.enroll({
       v: 1, consent: consentFor(this.disclosure, now), secret: newSecret(), start: "enrollment", created: day, ...(install ? { install } : {}),
-      open: [], ops: 0, started: [], seen: [], previous: [...last, ...previous].filter((p) => p.until >= day),
+      open: [], ops: 0, started: [], counted: notToday(before?.counted ?? []), previous: [...last, ...previous].filter((p) => p.until >= day),
     });
   }
 
@@ -918,10 +979,10 @@ export class Counts {
 
   /**
    * Turn counts off, then ask for the deletion of everything sent from here and
-   * of what was sent under `code`. Works without a consent. `show` gets every
-   * code before anything is asked. A code kept here is forgotten only after the
-   * receiver's own 204 for it, so this can be repeated. Undefined when there is
-   * nothing to delete by.
+   * of what was sent under `code`. Works without a consent. Every code is kept
+   * here and shown (`show`) before anything is asked, and forgotten only after
+   * the receiver's own 204 for it, so this can be repeated. Undefined when there
+   * is nothing to delete by.
    */
   async delete(show: (codes: string[]) => void, code?: string): Promise<{ left: number; kept: boolean; status?: number } | undefined> {
     const given = code !== undefined && isDeletionCode(code) && !this.problem;
@@ -932,22 +993,24 @@ export class Counts {
     }
     if (!codes.length) return undefined;
     show([...new Set(codes.map((c) => c.secret))]);
-    let left = 0;
+    const unconfirmed: Code[] = [];
     let status: number | undefined;
     const silent = new Set<string>();
     for (const c of codes) {
       // A kept code only ever goes to the published receiver or to one on this machine.
       const usable = (c.endpoint === ANALYTICS_DISCLOSURE.endpoint || !endpointProblem(c.endpoint)) && !silent.has(c.endpoint);
-      const answer = usable ? await post(c.endpoint.replace(/\/v1\/day$/, "/v1/delete"), JSON.stringify({ secret: c.secret }), DELETE_TIMEOUT_MS) : undefined;
+      const answer = usable ? await post(deletionAddress(c.endpoint), JSON.stringify({ secret: c.secret }), DELETE_TIMEOUT_MS) : undefined;
       if (answer === 204) {
         this.files.confirmed(c);
         continue;
       }
       if (answer === undefined) silent.add(c.endpoint); // Not worth another wait.
-      left++;
+      unconfirmed.push(c);
       status ??= answer;
     }
-    return { left, kept: this.files.codes().undeleted.length > 0, ...(status !== undefined ? { status } : {}) };
+    const { undeleted } = this.files.codes();
+    const kept = unconfirmed.length > 0 && unconfirmed.every((c) => undeleted.some((k) => k.secret === c.secret && k.endpoint === c.endpoint));
+    return { left: unconfirmed.length, kept, ...(status !== undefined ? { status } : {}) };
   }
 }
 

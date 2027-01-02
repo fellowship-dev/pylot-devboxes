@@ -381,6 +381,16 @@ describe("the consent gate, in front of every record and every send", () => {
     await paused.flush();
     expect(h.read().today).toBeUndefined();
     expect(r.seen).toEqual([]);
+    // Nor does it send what another process records meanwhile, whichever way it would have noticed.
+    const peer = h.counts();
+    await paused.around(async () => peer.note(cli({ did: "ready" })));
+    await paused.flush();
+    Object.assign(paused, { dirty: true });
+    await paused.flush();
+    expect(h.read().today).toMatchObject({ ready: true });
+    expect(h.read().sentDay).toBeUndefined();
+    expect(r.seen).toEqual([]);
+    h.counts().reset();
     const held = h.counts({ env: { PYLOT_ANALYTICS: "hold" } });
     const outer = h.counts();
     await outer.around(async () => { held.note(cli({ did: "ready" })); await held.flush(); });
@@ -494,6 +504,80 @@ describe("what a day holds", () => {
     });
   });
 
+  describe("a replay on a later day", () => {
+    const replays: [string, Partial<Reached> & { key: string }, (e: Partial<Reached>) => Reached][] = [
+      ["submit-once and wait on a turn", { did: "useful_turn", key: "t1" }, cli],
+      ["a command begun and polled through MCP", { did: "useful_command", key: "t1" }, mcp],
+      ["a turn that failed", { failed: "turn", key: "t1" }, cli],
+      ["up and wait for the same boot", { did: "ready", key: bootOf("b1") }, mcp],
+    ];
+
+    it.each(replays)("%s counts on the day it was first seen only", async (_name, end, by) => {
+      const r = await receiver();
+      const h = await enrolled(r.endpoint);
+      h.clock.t = Date.parse("2027-01-05T23:59:50Z");
+      through(h.counts(), end, by);
+      const { usefulDay } = h.read();
+      h.clock.t = Date.parse("2027-01-06T00:00:05Z");
+      for (let i = 0; i < 2; i++) {
+        const c = h.counts();
+        through(c, end, by);
+        c.note(mcp(end));
+        await c.flush();
+      }
+      expect(h.counts().preview().empty).toBe(true);
+      expect(h.read()).toMatchObject({ started: [], ...(usefulDay ? { usefulDay } : {}) });
+      expect(r.seen).toEqual([]);
+      // And a day that has something else of its own does not take it in.
+      h.counts().note(cli({ did: "cleanup" }));
+      through(h.counts(), end, by);
+      expect(body(h.counts())).toMatchObject({ day: "2027-01-06", ready: false, useful_turn: false, useful_command: false, fail_stage: "none", mcp_ops: "0", surface: "cli" });
+    });
+
+    it("counts nothing after a reset, a rotation or a busy day either", async () => {
+      const end = { did: "useful_turn", key: "t1" } as const;
+      const h = await enrolled();
+      const c = h.counts();
+      through(c, end);
+      c.reset();
+      through(c, end);
+      expect(c.preview().empty).toBe(true);
+      for (let i = 0; i < 300; i++) c.note(mcp({ op: `down:${i}` }));
+      h.clock.t += DAY;
+      through(c, end);
+      expect(c.preview().empty).toBe(true);
+      h.clock.t += 20 * DAY;
+      through(c, end);
+      expect(c.preview().empty).toBe(true);
+      expect(h.read()).toMatchObject({ start: "rotation" });
+      expect(h.read().usefulDay).toBeUndefined();
+      // Accepting a changed disclosure begins anew and still knows what was counted.
+      await h.counts({ disclosure: { ...c.disclosure, retention: "longer" } }).enroll(person().io, describeDisclosure);
+      expect(h.read().counted.length).toBeGreaterThan(300);
+    }, 30_000);
+
+    it("a repeated start keeps the surface that began it, and the end still counts once", async () => {
+      const h = await enrolled();
+      h.counts().note(mcp({ began: "t1" }));
+      h.clock.t += DAY;
+      h.counts().note(cli({ began: "t1" }));
+      h.counts().note(cli({ did: "useful_turn", key: "t1" }));
+      expect(body(h.counts())).toMatchObject({ day: "2027-01-06", useful_turn: true, mcp_ops: "1", surface: "both" });
+    });
+
+    it("an operation that happens once counts once ever, and one that can happen again once a day", async () => {
+      const h = await enrolled();
+      const again = { op: "suspend:b", again: true } as const;
+      for (const e of [{ op: "secrets_set:o1" }, again, again]) h.counts().note(mcp(e));
+      expect(h.read().ops).toBe(2);
+      h.clock.t += DAY;
+      h.counts().note(mcp({ op: "secrets_set:o1" }));
+      expect(h.counts().preview().empty).toBe(true);
+      for (const e of [again, again]) h.counts().note(mcp(e));
+      expect(body(h.counts())).toMatchObject({ mcp_ops: "1" });
+    });
+  });
+
   it("a boot counts each time it begins, and waiting for it again does not", async () => {
     const h = await enrolled();
     const c = h.counts();
@@ -504,7 +588,7 @@ describe("what a day holds", () => {
     expect(body(c)).toMatchObject({ ready: false, fail_stage: "boot" });
     c.note(cli({ did: "ready", key }));
     expect(body(c)).toMatchObject({ ready: false, fail_stage: "boot" });
-    c.note(cli({ began: key })); // rerun or resume
+    c.note(cli({ began: key, again: true })); // rerun or resume
     c.note(cli({ did: "ready", key }));
     expect(body(c)).toMatchObject({ ready: true, fail_stage: "none" });
   });
@@ -622,7 +706,7 @@ describe("sending", () => {
     expect(r.seen).toHaveLength(1);
   });
 
-  it("waits for a taken lock within its time limit, and only once", async () => {
+  it("waits for a taken lock within its time limit, and only when it sends", async () => {
     const r = await receiver(() => undefined);
     const h = await enrolled(r.endpoint);
     const c = h.counts({ timeoutMs: 400 });
@@ -642,6 +726,54 @@ describe("sending", () => {
     const again = performance.now();
     await free.flush();
     expect(performance.now() - again).toBeLessThan(550);
+  });
+
+  it("recording tries a held lock once, without waiting, and all of it together stays under 1.5 seconds", async () => {
+    const r = await receiver(() => undefined);
+    const h = await enrolled(r.endpoint);
+    const lock = join(h.state, "lock");
+    for (let i = 0; i < 3; i++) {
+      h.counts().reset();
+      const c = h.counts();
+      const other = spawn(process.execPath, ["-e", "process.stdin.once('data', () => setTimeout(() => require('fs').rmSync(process.argv[1]), 180)); console.log('ready')", lock]);
+      await once(other.stdout, "data");
+      writeFileSync(lock, "someone");
+      other.stdin.write("go");
+      const begun = performance.now();
+      c.note(cli({ did: "create_attempted" }));
+      expect(performance.now() - begun).toBeLessThan(60);
+      Object.assign(c, { dirty: true });
+      await c.flush(); // Waits for the lock.
+      other.kill();
+      h.counts().note(cli({ did: "ready" }));
+      Object.assign(c, { dirty: true });
+      const again = performance.now();
+      c.note(cli({ did: "cleanup" }));
+      await c.flush(); // Sends, to a receiver that hangs.
+      expect(performance.now() - again).toBeLessThan(1_500);
+    }
+    expect(r.seen).toHaveLength(3);
+  }, 20_000);
+
+  it("recording, a request that is still out and the next one share one time limit", async () => {
+    const r = await receiver(() => undefined);
+    const h = await enrolled(r.endpoint);
+    const c = h.counts({ timeoutMs: 600 });
+    c.note(cli({ did: "ready" }));
+    Object.assign(c, { spent: 400 }); // As if recording had taken that long.
+    let begun = performance.now();
+    await c.flush();
+    expect(performance.now() - begun).toBeLessThan(450);
+    c.note(cli({ did: "cleanup" }));
+    Object.assign(c, { spent: 600 });
+    await c.flush();
+    expect(r.seen).toHaveLength(1); // No time left: not even tried.
+    c.note(cli({ did: "create_attempted" }));
+    begun = performance.now();
+    const first = c.flush();
+    c.note(cli({ did: "artifact" }));
+    await Promise.all([first, c.flush()]);
+    expect(performance.now() - begun).toBeLessThan(800);
   });
 
   it("time spent waiting for the lock is taken off what the request may use", async () => {
@@ -670,10 +802,31 @@ describe("sending", () => {
 
   it("PYLOT_ANALYTICS_ENDPOINT takes addresses on this machine only, and the published one is refused there", () => {
     for (const good of ["http://127.0.0.1:8787/v1/day", "http://localhost:1/v1/day", "http://[::1]:1/v1/day"]) expect(endpointProblem(good), good).toBeUndefined();
-    for (const bad of [ANALYTICS_DISCLOSURE.endpoint, "https://x.example.test/v1/day", "http://u:p@127.0.0.1/v1/day", "http://127.0.0.1/v1/day?a=b", "http://127.0.0.1/", "ftp://127.0.0.1/v1/day", `${ANALYTICS_DISCLOSURE.endpoint}?x=1`, "http://127.0.0.1.example.test/v1/day", "http://localhost.example.test/v1/day", "nope", " "]) {
+    for (const bad of [ANALYTICS_DISCLOSURE.endpoint, "https://x.example.test/v1/day", "http://u:p@127.0.0.1/v1/day", "http://127.0.0.1/v1/day?a=b", "http://127.0.0.1/", "ftp://127.0.0.1/v1/day", `${ANALYTICS_DISCLOSURE.endpoint}?x=1`, "http://127.0.0.1:1/v1/./day", "http://127.0.0.1:1/x/../v1/day", "http://127.0.0.1:1/v1/%64ay", "http://127.0.0.1:1/other/v1/day", "http://127.0.0.1:1//v1/day", "http://127.0.0.1:1/v1/day?", "http://127.0.0.1:1/v1/day#", "http://127.0.0.1:80/v1/day", "http://LOCALHOST:1/v1/day", "http:\\\\127.0.0.1:1\\v1\\day", " http://127.0.0.1:1/v1/day", "http://127.0.0.1.example.test/v1/day", "http://localhost.example.test/v1/day", "nope", " "]) {
       expect(endpointProblem(bad), bad).toBeTypeOf("string");
       expect(disclosureFor({ PYLOT_ANALYTICS_ENDPOINT: bad }), bad).toBe(ANALYTICS_DISCLOSURE); // Never the published address under another name.
     }
+  });
+
+  it("another spelling of the address enrolls nobody, and a code kept with one is never reported as deleted", async () => {
+    const r = await receiver();
+    const spelled = `${r.origin}/v1/./day`;
+    const h = home({ PYLOT_ANALYTICS_ENDPOINT: spelled });
+    await expect(h.counts().enroll(person().io, describeDisclosure)).rejects.toThrow(/followed by \/v1\/day.*Nothing was recorded/);
+    expect(h.files()).toEqual([]);
+    const secret = "f".repeat(64);
+    mkdirSync(h.state, { recursive: true });
+    writeFileSync(join(h.state, "deleting.json"), JSON.stringify([{ secret, endpoint: spelled }]), { mode: 0o600 });
+    expect(await h.counts().delete(() => undefined)).toEqual({ left: 1, kept: true });
+    expect(r.seen).toEqual([]);
+    expect(h.counts().disable().codes).toEqual([secret]);
+    // The accepted spelling gets its deletion where its summaries went.
+    const good = await enrolled(r.endpoint);
+    const c = good.counts();
+    c.note(cli({ did: "ready" }));
+    await c.flush();
+    expect(await c.delete(() => undefined)).toEqual({ left: 0, kept: false });
+    expect(r.seen.map((x) => x.url)).toEqual(["/v1/day", "/v1/delete"]);
   });
 
   it("a refused override stops a consent given for the published receiver as well", async () => {
@@ -762,7 +915,7 @@ describe("turning it off, starting over and deleting", () => {
     expect(body(c)).toMatchObject({ id: analyticsId(second), start: "reset", ready: false });
     expect(analyticsId(second)).not.toBe(analyticsId(first));
     expect(h.read().previous).toEqual([{ secret: first, endpoint: r.endpoint, until: "2027-02-10" }]);
-    expect(h.read().seen).toEqual([]);
+    expect(h.read().counted).toEqual([]);
     h.clock.t = Date.parse("2027-02-10T23:59:00Z");
     c.note(cli({ did: "ready" }));
     expect(h.read().previous).toHaveLength(1);
@@ -851,15 +1004,67 @@ describe("turning it off, starting over and deleting", () => {
     expect(h.files()).toEqual([]);
   });
 
-  it("delete by code works with nothing on this machine, and writes nothing even when it is not confirmed", async () => {
-    let status = 204;
-    const r = await receiver((res) => void res.writeHead(status).end());
-    const h = home({ PYLOT_ANALYTICS_ENDPOINT: r.endpoint });
-    expect(await h.counts().delete(() => undefined, "a".repeat(64))).toEqual({ left: 0, kept: false });
-    expect(r.seen.map((s) => [s.url, s.body])).toEqual([["/v1/delete", JSON.stringify({ secret: "a".repeat(64) })]]);
-    status = 503;
-    expect(await h.counts().delete(() => undefined, "a".repeat(64))).toEqual({ left: 1, kept: false, status: 503 });
-    expect(readdirSync(h.dir)).toEqual([]);
+  describe("delete by code with nothing on this machine", () => {
+    const code = "a".repeat(64);
+    const request = ["/v1/delete", JSON.stringify({ secret: code })];
+
+    it("keeps the code before it asks, until its own 204, and nothing else", async () => {
+      let status = 503;
+      const during: string[][] = [];
+      const h = home();
+      const r = await receiver((res) => { during.push(h.files()); res.writeHead(status).end(); });
+      const at = { env: { PYLOT_ANALYTICS_ENDPOINT: r.endpoint } };
+      const kept = join(h.state, "deleting.json");
+      expect(await h.counts(at).delete(() => void expect(existsSync(kept)).toBe(true), code)).toEqual({ left: 1, kept: true, status: 503 });
+      expect(readdirSync(h.state)).toEqual(["deleting.json"]);
+      expect(JSON.parse(readFileSync(kept, "utf8"))).toEqual([{ secret: code, endpoint: r.endpoint }]);
+      expect([statSync(kept).mode & 0o777, statSync(h.state).mode & 0o777]).toEqual([0o600, 0o700]);
+      // It is no consent and no state: nothing is counted, and nothing goes out but the deletion, when asked for.
+      const c = h.counts(at);
+      through(c, { did: "useful_turn", key: "t1" });
+      Object.assign(c, { dirty: true });
+      await c.around(async () => undefined);
+      await c.flush();
+      expect(c.preview().example).toBe(true);
+      expect(c.reset()).toBeUndefined();
+      expect(c.status()).toMatchObject({ consent: { state: "off", send: false }, undeleted: 1 });
+      expect(c.status().enrolled).toBeUndefined();
+      expect(readdirSync(h.state)).toEqual(["deleting.json"]);
+      expect(r.seen).toHaveLength(1);
+      status = 204;
+      expect(await h.counts(at).delete(() => undefined)).toEqual({ left: 0, kept: false });
+      expect(r.seen.map((s) => [s.url, s.body])).toEqual([request, request]);
+      expect(during).toEqual([expect.arrayContaining([expect.stringMatching(/deleting\.json$/)]), expect.arrayContaining([expect.stringMatching(/deleting\.json$/)])]);
+      expect(h.files()).toEqual([]);
+    });
+
+    it("leaves nothing after a 204, and disable removes and prints an unconfirmed one", async () => {
+      let status = 204;
+      const r = await receiver((res) => void res.writeHead(status).end());
+      const h = home({ PYLOT_ANALYTICS_ENDPOINT: r.endpoint });
+      expect(await h.counts().delete(() => undefined, code)).toEqual({ left: 0, kept: false });
+      expect(h.files()).toEqual([]);
+      status = 429;
+      expect(await h.counts().delete(() => undefined, code)).toMatchObject({ left: 1, kept: true });
+      expect(h.counts().disable()).toEqual({ removed: true, codes: [code] });
+      expect(h.files()).toEqual([]);
+      expect(r.seen).toHaveLength(2);
+    });
+
+    it("writes nothing for a code that is none, and still asks when it cannot keep one", async () => {
+      const r = await receiver((res) => void res.writeHead(503).end());
+      const h = home({ PYLOT_ANALYTICS_ENDPOINT: r.endpoint });
+      await expect(h.counts().delete(() => undefined, "nope")).rejects.toThrow(/64-character code/);
+      expect(readdirSync(h.dir)).toEqual([]);
+      symlinkSync(join(h.dir, "elsewhere"), join(h.dir, ".local"));
+      expect(await h.counts().delete(() => undefined, code)).toEqual({ left: 1, kept: false, status: 503 });
+      expect(r.seen.map((s) => [s.url, s.body])).toEqual([request]);
+      expect(existsSync(join(h.dir, "elsewhere"))).toBe(false);
+      const nowhere = join(h.dir, "no-such-home");
+      const c = new Counts({ env: { PYLOT_ANALYTICS_ENDPOINT: r.endpoint }, home: nowhere });
+      expect(await c.delete(() => undefined, code)).toMatchObject({ left: 1, kept: false });
+      expect(existsSync(nowhere)).toBe(false);
+    });
   });
 
   it("delete by code while counts are on turns them off first, shows and asks for every code, and keeps each until its own 204", async () => {
@@ -1016,7 +1221,12 @@ describe("pylot devbox analytics", () => {
     expect(t.out()).toContain("Nothing about usage counts is left on this machine");
     status = 503;
     expect(await t.run("delete", "--code", given)).toBe(1);
-    expect(t.err()).toContain(`analytics delete --code ${given}`);
+    expect(t.err()).toMatch(/kept on this machine: run pylot devbox analytics delete again/);
+    t.out();
+    expect(await t.run("status")).toBe(0);
+    expect(t.out()).toMatch(/^usage counts: off\n[^]*kept for deletion: 1 code/);
+    expect(await t.run("disable")).toBe(0);
+    expect(t.out()).toContain(`analytics delete --code ${given}`);
     expect(h.files()).toEqual([]);
   });
 
@@ -1076,7 +1286,7 @@ describe("the public page", () => {
       expect(row, f.key).toBeDefined();
       if (/^[a-z0-9_]+(, [a-z0-9_]+)+$/.test(f.values)) for (const value of f.values.split(", ")) expect(row).toContain(`\`${value}\``);
     }
-    for (const text of [ANALYTICS_DISCLOSURE.recipient, ANALYTICS_DISCLOSURE.endpoint, "35 days", "30 more days", "65 days", "40 days", "Exact figures exist only in the receiver, where they expire with the rows", 'Every count is a range of five, for example "10 to 14", or, from 10,000 up, "10,000 or more"', "With fewer than 20 installations enrolled, nothing but the enrolled range is kept", "No breakdown that adds up to the total is kept", "it ends 13 days after that day", ...ANALYTICS_DISCLOSURE.limits]) expect(page).toContain(text);
+    for (const text of [ANALYTICS_DISCLOSURE.recipient, ANALYTICS_DISCLOSURE.endpoint, "35 days", "30 more days", "65 days", "40 days", "Exact figures exist only in the receiver, where they expire with the rows", 'Every count is a range of five, for example "10 to 14", or, from 10,000 up, "10,000 or more"', "With fewer than 20 installations enrolled, nothing but the enrolled range is kept", "No breakdown that adds up to the total is kept", "100 days after it was set", "A completion is not counted when its start was missed", "It is the one file that can be written without your consent", "it ends 13 days after that day", ...ANALYTICS_DISCLOSURE.limits]) expect(page).toContain(text);
     expect(page).not.toMatch(/fewer than 5|under 5/i);
   });
 });

@@ -1915,6 +1915,9 @@ describe("opt-in counts", () => {
       prompt: "starts one", exec: "starts one", wait: "sees an end", turn: "sees an end",
       ls: "looks", status: "looks", turns: "looks", logs: "looks", secrets_list: "looks", wake_check: "looks",
     });
+    // A replay of these two is the same abort or update. The others can be done again another day.
+    const again = (name: string) => observeResult(name, undefined, { structured: good[name] ?? { ...box, status: "done" } })?.again;
+    expect(["up", "down", "abort", "secrets_set", "suspend", "resume", "persist", "rerun", "recipe_sync"].filter(again)).toEqual(["suspend", "resume", "persist", "rerun", "recipe_sync"]);
     // A call that changed nothing is none, and neither is one that failed.
     for (const name of ["suspend", "resume", "down"]) expect(kind(name, true), name).not.toBe("operation");
     expect(observeResult("recipe_sync", undefined, { structured: { exit: 0, results: [{ unchanged: true }] } })).toBeUndefined();

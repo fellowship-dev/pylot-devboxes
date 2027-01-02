@@ -9,7 +9,7 @@ import { UserError } from "./ops/context.js";
 const DOCS = "https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/reference/usage-counts.md";
 
 /** The static invitation used by help and `try`. Nothing asks, reminds or remembers that it was shown. */
-export const ANALYTICS_INVITATION = "Usage counts for the Pylot maintainers are off. To see what they would hold and turn them on: pylot devbox analytics enable";
+export const ANALYTICS_INVITATION = "Usage counts for the Pylot maintainers are off by default. See the current choice with pylot devbox analytics status, or review and turn them on with pylot devbox analytics enable.";
 
 /** Everything a person is shown before deciding. */
 export function describeDisclosure(d: AnalyticsDisclosure, sample: string): string {
@@ -150,7 +150,7 @@ export function registerAnalytics(parent: Command, { counts, io, out, action }: 
 
   cmd
     .command("delete")
-    .description("turn usage counts off and delete what was sent from the receiver")
+    .description("turn usage counts off and delete what was sent from the receiver; the codes stay on this machine until it confirms")
     .option("--code <code>", "a deletion code that disable, reset or delete printed")
     .action(
       action(async (opts: { code?: string }) => {

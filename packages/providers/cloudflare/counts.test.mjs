@@ -11,6 +11,7 @@ import { Counts } from "../../cli/dist/analytics.js";
 // The real command, with pylot-cli's own recorder and a receiver on this
 // machine. Only the Worker and the runtime client are scripted.
 const id = "12345678-1234-4321-8123-123456789abc";
+const turnId = "87654321-4321-4321-8123-987654321abc";
 const home = realpathSync(mkdtempSync(join(tmpdir(), "pylot-cf-counts-")));
 const file = name => join(home, name);
 mkdirSync(file("dist"));
@@ -20,10 +21,10 @@ writeFileSync(file("package.json"), '{"type":"module"}');
 writeFileSync(file("dist/analytics.js"), `process.stderr.write(process.env.SAY_LOADED ?? "");
 export * from ${JSON.stringify(new URL("../../cli/dist/analytics.js", import.meta.url).href)};`);
 writeFileSync(file("dist/bin.js"), `console.log("pylot " + process.argv.slice(2).join(" ")); process.exitCode = 2;`);
-writeFileSync(file("dist/runtime-client.js"), `const { kind = "exec", status = "done", exitCode = 0 } = JSON.parse(process.env.TURN ?? "{}");
+writeFileSync(file("dist/runtime-client.js"), `const { id = "one", kind = "exec", status = "done", exitCode = 0 } = JSON.parse(process.env.TURN ?? "{}");
 export const httpRuntimeClient = () => ({
   exec: async () => ({ turnId: "one" }), prompt: async () => ({ turnId: "one" }), turns: async () => [{ turnId: "one" }],
-  turn: async () => ({ id: "one", status, ...(kind === "exec" ? { kind, exec: { exitCode } } : {}) }),
+  turn: async () => ({ id, status, ...(kind === "exec" ? { kind, exec: { exitCode } } : {}) }),
   async *events() { yield { kind: "end", end: { status } }; } });`);
 writeFileSync(file("control.mjs"), `
 import os from "node:os";
@@ -32,6 +33,13 @@ import { syncBuiltinESMExports } from "node:module";
 const account = os.userInfo();
 os.userInfo = () => ({ ...account, homedir: process.env.HOME });
 syncBuiltinESMExports();
+if (process.env.NOW) {
+  const RealDate = Date, shift = RealDate.parse(process.env.NOW) - RealDate.now();
+  globalThis.Date = class extends RealDate {
+    constructor(...args) { super(...(args.length ? args : [RealDate.now() + shift])); }
+    static now() { return RealDate.now() + shift; }
+  };
+}
 const { up = 202, down = 200, state = "ready", stranger } = JSON.parse(process.env.SCRIPT);
 const real = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
@@ -42,6 +50,7 @@ globalThis.fetch = async (url, init) => {
   const box = { id: searchParams.get("id") ?? "${id}", recipe: "web", profile: "claude", port: 8080, state, remainingSeconds: 600, expiresAt: new Date(Date.now() + 600000).toISOString() };
   if (route === "status") return Response.json(searchParams.has("id") ? { devbox: box } : { devboxes: [box] });
   if (route === "up") return up === 202 ? Response.json({ id: payload.id, running: true, label: payload.label }) : Response.json({ error: up === 409 ? "The configured concurrent devbox limit has been reached" : "private detail" }, { status: up });
+  if (route === "submit") return Response.json({ turnId: "${turnId}" });
   if (route === "down") return down === 200 ? Response.json({ id: payload.id, running: false }) : new Response(null, { status: down });
   return Response.json({ recipes: {} });
 };`);
@@ -69,10 +78,11 @@ async function run(args, { script = {}, turn, env = {} } = {}) {
   return { status, stdout, stderr, ms: Date.now() - begun, sent: bodies.splice(0).map(body => JSON.parse(body)) };
 }
 const state = file(".local/state/pylot-devboxes/analytics/state.json");
-// What a person at a terminal does.
+// What a person at a terminal does, with nothing left of an earlier choice.
 async function enable() {
   let screen = "";
   const counts = new Counts({ env: baseEnv, home });
+  counts.disable();
   await counts.enroll({ stdinIsTTY: true, stdoutIsTTY: true, write: text => { screen += text; }, readLine: async () => /type (\w{6}) and/.exec(screen)[1] }, () => "");
 }
 
@@ -128,15 +138,19 @@ test("a pylot-cli from before the counts changes nothing", async () => {
   assert.deepEqual([older.status, older.stdout, older.stderr, older.sent], [plain.status, plain.stdout, plain.stderr, []]);
 });
 
-test("nothing is lost when several processes record at the same moment", async () => {
+test("several processes that record at the same moment neither wait for each other nor damage the state", async () => {
   await enable();
   const source = `const { Counts } = await import(process.argv[1]);
     const counts = new Counts({ env: process.env, home: process.argv[2] });
-    for (let i = 0; i < 10; i++) counts.note({ surface: "mcp", route: "aws", op: process.argv[3] + ":" + i });`;
+    for (let i = 0; i < 10; i++) counts.note({ surface: "mcp", route: "aws", op: process.argv[3] + ":" + i });
+    if (counts.spent > 1000) process.exitCode = 1;`;
   await Promise.all(["a", "b", "c"].map(name => new Promise((done, fail) => spawn(process.execPath,
     ["--input-type=module", "-e", source, new URL("../../cli/dist/analytics.js", import.meta.url).href, home, name], { env: baseEnv, stdio: "inherit" })
-    .once("error", fail).once("exit", done))));
-  assert.equal(JSON.parse(readFileSync(state, "utf8")).ops, 30);
+    .once("error", fail).once("exit", code => code ? fail(new Error("recording waited")) : done()))));
+  const { ops, counted } = JSON.parse(readFileSync(state, "utf8"));
+  assert.ok(ops >= 1 && ops <= 30, "counted " + ops); // One that finds the lock taken is lost.
+  assert.equal(counted.length, ops);
+  assert.equal(new Counts({ env: baseEnv, home }).status().consent.state, "active");
 });
 
 test("a command that is started and waited for later counts once, and one that was not started here never", async () => {
@@ -146,6 +160,22 @@ test("a command that is started and waited for later counts once, and one that w
   const first = await run(["wait", id, "one"]);
   assert.equal(first.sent[0]?.useful_command, true, first.stderr);
   assert.deepEqual((await run(["wait", id, "one"])).sent, []);
+});
+
+test("submit-once and wait, repeated after midnight with the same request, count on the first day only", async () => {
+  await enable();
+  const today = new Date().toISOString().slice(0, 10);
+  const tomorrow = new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10);
+  const turn = { id: turnId, kind: "prompt" };
+  const days = [];
+  for (const NOW of [today + "T23:58:00Z", tomorrow + "T00:00:05Z", tomorrow + "T00:10:00Z"]) {
+    for (const args of [["submit-once", id, "12345678-1234-4123-8123-123456789def", "private words"], ["wait", id, turnId]]) {
+      const result = await run(args, { turn, env: { NOW } });
+      assert.equal(result.status, 0, result.stderr);
+      days.push(...result.sent.map(body => [body.day, body.useful_turn]));
+    }
+  }
+  assert.deepEqual(days, [[today, true]]);
 });
 
 test("looking and mistyping send nothing", async () => {
