@@ -19,6 +19,7 @@ import {
   RUNTIME_PORT,
   TAGS,
   isLiveDevbox,
+  isTerminalTurn,
   newDevboxId,
   parseDiskUsage,
   repoPath,
@@ -510,7 +511,9 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
   }
 
   /** Stream a turn to its end and return its KTD2 exit code; exit 3 (DevboxUnavailable) if the box goes away. */
-  async function streamTurn(id: string, info: DevboxInfo, turnId: string, kind: TurnSummary["kind"], timeoutSeconds?: number, quiet = false): Promise<number> {
+  async function streamTurn(id: string, info: DevboxInfo, turn: WatchedTurn, timeoutSeconds?: number, quiet = false): Promise<number> {
+    const { id: turnId, kind } = turn;
+    const from = clock.now().toISOString();
     let exitCode: number | undefined;
     const show: EventSink = quiet ? (e) => void (e.type !== "turn.event" && render(e)) : render;
     const sink: EventSink = (e) => {
@@ -521,7 +524,10 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     if (r.result === "timeout") out.error(`turn ${turnId} is still running after ${timeoutSeconds}s; it was left running. Keep waiting: pylot devbox wait ${shortId(id)} ${turnId}\n`);
     else if (r.result === "unreachable") out.error(st.red(`error: runtime unreachable; the outcome of turn ${turnId} is unknown: ${r.error}`) + "\n");
     else if (r.error) out.error(st.red(`error: ${r.error}`) + "\n");
-    reached(turnReached({ id: turnId, kind, status: r.result, exitCode }));
+    // The stream does not say when a turn ended. One that was still going ended since then: today, unless the day changed meanwhile.
+    const to = clock.now().toISOString();
+    const finishedAt = isTerminalTurn(turn.status) ? turn.finishedAt : from.slice(0, 10) === to.slice(0, 10) ? to : undefined;
+    reached(turnReached({ id: turnId, kind, status: r.result, exitCode, finishedAt }));
     return r.exitCode;
   }
 
@@ -529,8 +535,9 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
    * Wait for a turn; with --out, print no events, write the stored turn to
    * the file (also when still running at --timeout) and print its summary line.
    */
-  async function waitTurn(id: string, info: DevboxInfo, turnId: string, kind: TurnSummary["kind"], opts: TurnOutOptions & { timeout?: number }): Promise<number> {
-    const code = await streamTurn(id, info, turnId, kind, opts.timeout, opts.out !== undefined);
+  async function waitTurn(id: string, info: DevboxInfo, turn: WatchedTurn, opts: TurnOutOptions & { timeout?: number }): Promise<number> {
+    const turnId = turn.id;
+    const code = await streamTurn(id, info, turn, opts.timeout, opts.out !== undefined);
     if (opts.out === undefined) return code;
     if (code === EXIT.UNREACHABLE) {
       out.error(`no turn file written: ${opts.out}\n`);
@@ -1131,7 +1138,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         });
         reached({ began: res.turnId });
         out.write(res.turnId + "\n");
-        return opts.wait || opts.out !== undefined ? waitTurn(id, awakeInfo, res.turnId, undefined, opts) : EXIT.DONE;
+        return opts.wait || opts.out !== undefined ? waitTurn(id, awakeInfo, { id: res.turnId, status: res.status }, opts) : EXIT.DONE;
       }),
     );
 
@@ -1151,7 +1158,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         const { rc, info: awakeInfo } = await awake(id, info);
         const res = await rc.renewAuth();
         out.write(res.turnId + "\n");
-        return opts.wait ? streamTurn(id, awakeInfo, res.turnId, "auth-renew") : EXIT.DONE;
+        return opts.wait ? streamTurn(id, awakeInfo, { id: res.turnId, kind: "auth-renew", status: res.status }) : EXIT.DONE;
       }),
     );
 
@@ -1187,7 +1194,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           else if (ev.type === "warning") out.error(st.dim(`warning: ${ev.message}`) + "\n");
         };
         const r = await ops.awaitExec(id, execId, opts.json ? (e) => void (e.type !== "turn.event" && render(e)) : live);
-        reached(turnReached({ id: execId, kind: "exec", status: r.result, exitCode: r.command_exit }));
+        reached(turnReached({ id: execId, kind: "exec", status: r.result, exitCode: r.command_exit, finishedAt: r.finishedAt }));
         if (opts.json) writeJson({ exit: r.exit, command_exit: r.command_exit, stdout: r.stdout, stderr: r.stderr, truncated: r.truncated, durationMs: r.durationMs, execId, devbox: id, region: regionNow() });
         if (r.result === "unreachable") out.error(st.red(`error: runtime unreachable; the outcome of exec ${execId} is unknown: ${r.error}`) + "\n" + `see it later: pylot devbox turn ${shortId(id)} ${execId}\n`);
         else if (r.result !== "done" && r.error) out.error(st.red(`error: ${r.error}`) + "\n");
@@ -1277,7 +1284,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         const { rc, info: awakeInfo } = await awake(id, info, { resume: opts.resume, resumable: true, observe: true });
         const turn = await resolveTurn(rc, turnPrefix);
         if (turn.kind !== "auth-renew") during = turn.kind === "exec" ? "command" : "turn";
-        return waitTurn(id, awakeInfo, turn.id, turn.kind, opts);
+        return waitTurn(id, awakeInfo, turn, opts);
       }),
     );
 
@@ -1451,7 +1458,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         const { id, info } = await resolveDevbox(prefix);
         const { rc } = await awake(id, info);
         const turnId = (await resolveTurn(rc, turnPrefix)).id;
-        const ended = (t: Pick<TurnSummary, "kind" | "status" | "exec">) => reached(turnReached({ id: turnId, kind: t.kind, status: t.status, exitCode: t.exec?.exitCode }));
+        const ended = (t: Pick<TurnSummary, "kind" | "status" | "exec" | "finishedAt">) => reached(turnReached({ id: turnId, kind: t.kind, status: t.status, exitCode: t.exec?.exitCode, finishedAt: t.finishedAt }));
         if (opts.out !== undefined) {
           const s = await ops.saveTurn(id, turnId, opts.out, { force: opts.force });
           ended(s.turn);
@@ -2173,6 +2180,9 @@ function describeHarnesses(recipe: Recipe): string {
   const missing = HarnessIdSchema.options.filter((h) => !recipe.harness.install.includes(h));
   return `harnesses: ${recipe.harness.install.join(", ")}${missing.length ? ` (${missing.join(", ")} not installed; up --harness ${missing.join("|")} will refuse this build)` : ""}`;
 }
+
+/** A turn about to be streamed, as it was last read. */
+type WatchedTurn = Pick<TurnSummary, "id" | "kind" | "status" | "finishedAt">;
 
 /** --out <path> and --force on the verbs that read a turn (R2). */
 interface TurnOutOptions {

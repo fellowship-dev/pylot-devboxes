@@ -84,6 +84,8 @@ export interface ToolOutcome {
   isError: boolean;
   /** The call found everything as it asked for and did nothing, for the opt-in counts (observe.ts). Not part of the answer. */
   idle?: true;
+  /** When the turn or exec ended, from its record, for the same counts. Not part of the answer. */
+  finishedAt?: string;
 }
 
 type JsonSchema = Record<string, unknown>;
@@ -423,8 +425,12 @@ export async function readCompleteTurnFile(path: string): Promise<Partial<Turn> 
   }
 }
 
-/** A finished turn or exec as a result. */
+/** A finished turn or exec as a result, with the time it ended beside the answer. */
 function finished(turn: Partial<Turn>, path: string, devbox: string, region: string | null): ToolOutcome {
+  return { ...finishedAnswer(turn, path, devbox, region), ...(turn.finishedAt ? { finishedAt: turn.finishedAt } : {}) };
+}
+
+function finishedAnswer(turn: Partial<Turn>, path: string, devbox: string, region: string | null): ToolOutcome {
   const r = turnResult(turn);
   const summary: TurnFileSummary = { devboxId: devbox, turnId: turn.id!, region, path, ...r };
   const usage = {

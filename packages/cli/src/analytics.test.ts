@@ -66,8 +66,19 @@ async function enrolled(endpoint = "http://127.0.0.1:9/v1/day") {
 const body = (c: Counts) => JSON.parse(c.preview().body) as AnalyticsDay;
 const cli = (e: Partial<Reached>): Reached => ({ surface: "cli", route: "aws", ...e });
 const mcp = (e: Partial<Reached>): Reached => ({ surface: "mcp", route: "aws", ...e });
-/** A turn or command that began and ended here. */
-const through = (c: Counts, e: Partial<Reached> & { key: string }, by = cli) => { c.note(by({ began: e.key })); c.note(by(e)); };
+/** The same moment as an end's `endedAt`. */
+const at = (h: { clock: { t: number } }) => ({ endedAt: new Date(h.clock.t).toISOString() });
+/** A turn or command that began here and ended, now unless `e` says when. */
+const through = (c: Counts, e: Partial<Reached> & { key: string }, by = cli) => {
+  const now = (c as unknown as { now(): Date }).now().toISOString();
+  c.note(by({ began: e.key }));
+  c.note(by({ endedAt: now, ...e }));
+};
+/** More results than the local list holds: everything counted before is forgotten. */
+const crowd = (h: { file: string; read(): { counted: unknown[] } }) => {
+  const s = h.read();
+  writeFileSync(h.file, JSON.stringify({ ...s, counted: Array.from({ length: 2_048 }, (_, i) => [`newer-${i}`, "2027-01-05"]) }), { mode: 0o600 });
+};
 
 describe("without a person's enable", () => {
   it("every command and event leaves the disk untouched and sends nothing", async () => {
@@ -427,10 +438,41 @@ describe("what a day holds", () => {
     expect(body(c).ttfu).toBe("none");
   });
 
+  it("takes the time to a first result from the first one only, which has none if no start was seen before it", async () => {
+    const h = await enrolled();
+    const c = h.counts();
+    const day = () => body(c);
+    through(c, { did: "useful_command", key: "old-box" });
+    expect(day()).toMatchObject({ useful_command: true, ttfu: "none" });
+    h.clock.t += MIN;
+    c.note(cli({ did: "create_attempted" }));
+    h.clock.t += MIN;
+    through(c, { did: "useful_command", key: "new-box" });
+    c.note(cli({ did: "artifact" }));
+    expect(day()).toMatchObject({ create_attempted: true, artifact: true, ttfu: "none" });
+    for (const next of [() => void (h.clock.t += DAY), () => void c.reset(), () => void (h.clock.t += 20 * DAY)]) {
+      next();
+      c.note(cli({ did: "create_attempted" }));
+      through(c, { did: "useful_turn", key: `turn-${h.clock.t}-${h.read().start}` });
+      expect(day()).toMatchObject({ create_attempted: true, useful_turn: true, ttfu: "none" });
+    }
+    // The other order: a start first. Later results leave the time as it is.
+    const other = await enrolled();
+    const o = other.counts();
+    o.note(cli({ did: "create_attempted" }));
+    other.clock.t += 4 * MIN;
+    through(o, { did: "useful_turn", key: "t1" });
+    expect(body(o).ttfu).toBe("le5m");
+    other.clock.t += 60 * MIN;
+    o.note(cli({ did: "create_attempted" }));
+    o.note(cli({ did: "artifact" }));
+    expect(body(o).ttfu).toBe("le5m");
+  });
+
   it("names the last failure that no success at the same stage followed", async () => {
     const h = await enrolled();
     const c = h.counts();
-    const stage = (e: Partial<Reached>) => { if (e.key) c.note(cli({ began: e.key })); c.note(cli(e)); return body(c).fail_stage; };
+    const stage = (e: Partial<Reached>) => { if (e.key) c.note(cli({ began: e.key })); c.note(cli({ ...at(h), ...e })); return body(c).fail_stage; };
     expect(stage({ failed: "quota" })).toBe("quota");
     expect(stage({ failed: "command", key: "a" })).toBe("command");
     expect(stage({ failed: "turn", key: "b" })).toBe("turn");
@@ -449,14 +491,14 @@ describe("what a day holds", () => {
       const h = await enrolled();
       h.counts().note(mcp({ began: "t1" }));
       expect(h.counts().preview().empty).toBe(true); // A start is not a result.
-      for (const who of by) h.counts().note(who(end));
+      for (const who of by) h.counts().note(who({ ...end, ...at(h) }));
       expect(body(h.counts())).toMatchObject({ useful_command: true, mcp_ops: "1", surface: "both" });
     });
 
     it.each(orders)("begun on the command line, seen by %s: no operation, both surfaces", async (_name, by) => {
       const h = await enrolled();
       h.counts().note(cli({ began: "t1" }));
-      for (const who of by) h.counts().note(who(end));
+      for (const who of by) h.counts().note(who({ ...end, ...at(h) }));
       expect(body(h.counts())).toMatchObject({ useful_command: true, mcp_ops: "0", surface: "both" });
     });
 
@@ -464,7 +506,7 @@ describe("what a day holds", () => {
       for (const [began, seen, ops, surface] of [[mcp, mcp, "1", "mcp"], [cli, cli, "0", "cli"], [mcp, cli, "1", "both"], [cli, mcp, "0", "both"]] as const) {
         const h = await enrolled();
         h.counts().note(began({ began: "t1" }));
-        h.counts().note(seen(end));
+        h.counts().note(seen({ ...end, ...at(h) }));
         expect(body(h.counts())).toMatchObject({ mcp_ops: ops, surface });
       }
     });
@@ -472,7 +514,7 @@ describe("what a day holds", () => {
     it("looking at one that did not begin here counts nothing, in any order", async () => {
       for (const by of [[cli, mcp], [mcp, cli]]) {
         const h = await enrolled();
-        for (const who of by) { h.counts().note(who(end)); h.counts().note(who({ failed: "turn", key: "t2" })); h.counts().note(who({ did: "ready", key: bootOf("b") })); }
+        for (const who of by) { h.counts().note(who({ ...end, ...at(h) })); h.counts().note(who({ failed: "turn", key: "t2", ...at(h) })); h.counts().note(who({ did: "ready", key: bootOf("b") })); }
         expect(h.counts().preview().empty).toBe(true);
         expect(h.read().usefulDay).toBeUndefined();
       }
@@ -480,21 +522,43 @@ describe("what a day holds", () => {
 
     it("a result that was counted yesterday is not counted or used again today", async () => {
       const h = await enrolled();
-      through(h.counts(), end, mcp);
+      const ended = { ...end, ...at(h) };
+      through(h.counts(), ended, mcp);
       h.clock.t += DAY;
-      h.counts().note(mcp(end));
+      h.counts().note(mcp(ended));
       expect(h.counts().preview().empty).toBe(true);
       h.counts().note(cli({ did: "cleanup" }));
-      h.counts().note(mcp(end));
+      h.counts().note(mcp(ended));
       expect(body(h.counts())).toMatchObject({ surface: "cli", mcp_ops: "0", useful_command: false });
     });
 
-    it("one that begins on one day and ends on the next counts on the day its end is seen", async () => {
+    it("one that begins on one day and ends on the next counts on the day it ended", async () => {
       const h = await enrolled();
       h.counts().note(mcp({ began: "t1" }));
       h.clock.t += DAY;
-      h.counts().note(cli(end));
+      h.counts().note(cli({ ...end, ...at(h) }));
       expect(body(h.counts())).toMatchObject({ day: "2027-01-06", useful_command: true, mcp_ops: "1", surface: "both" });
+    });
+
+    it("one whose end is first seen on a later day, or has no time that can be trusted, counts nothing", async () => {
+      const h = await enrolled();
+      const c = h.counts();
+      const began = Date.parse("2027-01-05T12:30:00Z");
+      h.clock.t = began + DAY;
+      const times = { yesterday: new Date(began).toISOString(), tomorrow: new Date(began + 2 * DAY).toISOString(), none: undefined, empty: "", garbage: "soon" };
+      for (const [name, endedAt] of Object.entries(times)) {
+        for (const e of [{ did: "useful_turn" }, { did: "useful_command" }, { failed: "turn" }] as const) {
+          const key = `${name}-${Object.values(e)[0]}`;
+          c.note(mcp({ began: key }));
+          c.note(mcp({ ...e, key, ...(endedAt !== undefined ? { endedAt } : {}) }));
+        }
+      }
+      expect(c.preview().empty).toBe(true);
+      expect(h.read().usefulDay).toBeUndefined();
+      // A box whose clock is ahead: it still counts once, when that day has come here too.
+      h.clock.t += DAY;
+      c.note(mcp({ did: "useful_turn", key: "tomorrow-useful_turn", endedAt: times.tomorrow }));
+      expect(body(c)).toMatchObject({ day: "2027-01-07", useful_turn: true, mcp_ops: "1" });
     });
 
     it("a failure begun through MCP is no operation", async () => {
@@ -516,6 +580,7 @@ describe("what a day holds", () => {
       const r = await receiver();
       const h = await enrolled(r.endpoint);
       h.clock.t = Date.parse("2027-01-05T23:59:50Z");
+      if (!end.key.startsWith("boot:")) end = { ...end, ...at(h) };
       through(h.counts(), end, by);
       const { usefulDay } = h.read();
       h.clock.t = Date.parse("2027-01-06T00:00:05Z");
@@ -534,9 +599,62 @@ describe("what a day holds", () => {
       expect(body(h.counts())).toMatchObject({ day: "2027-01-06", ready: false, useful_turn: false, useful_command: false, fail_stage: "none", mcp_ops: "0", surface: "cli" });
     });
 
-    it("counts nothing after a reset, a rotation or a busy day either", async () => {
-      const end = { did: "useful_turn", key: "t1" } as const;
+    it.each([["submit-once, wait and turns", "useful_turn", cli], ["MCP polling", "useful_command", mcp]] as const)("is never a second useful day, even if 2,048 newer results pushed the first out of the list: %s", async (_name, did, by) => {
+      const r = await receiver();
+      const h = await enrolled(r.endpoint);
+      h.clock.t = Date.parse("2027-01-05T23:59:50Z");
+      const end = { did, key: "t1", ...at(h) };
+      const replay = async () => {
+        for (let i = 0; i < 2; i++) {
+          crowd(h);
+          const c = h.counts();
+          through(c, end, by);
+          c.note(mcp(end));
+          c.note(cli(end));
+          await c.flush();
+        }
+      };
+      /** [day, start] of every useful summary that was sent, each once. */
+      const useful = () => [...new Set(r.seen.map((x) => JSON.parse(x.body) as AnalyticsDay).filter((b) => b.useful_turn || b.useful_command).map((b) => `${b.day} ${b.start}`))];
+      await replay();
+      expect(useful()).toEqual(["2027-01-05 enrollment"]); // Saying it again on its own day changes nothing.
+      h.clock.t += 5_000;
+      h.counts().reset();
+      await replay();
+      expect(h.read().usefulDay).toBeUndefined(); // It ended under the identifier before.
+      h.clock.t = Date.parse("2027-01-06T00:00:05Z");
+      await replay();
+      h.counts().reset();
+      await replay();
+      h.clock.t += 20 * DAY;
+      await replay();
+      expect(h.read().usefulDay).toBeUndefined();
+      expect(h.counts().preview().empty).toBe(true);
+      expect(JSON.parse(h.counts().preview().body)).toMatchObject({ start: "rotation" });
+      expect(useful()).toEqual(["2027-01-05 enrollment"]);
+      // A new one on a later day counts.
+      const c = h.counts();
+      through(c, { did, key: "t2" }, by);
+      await c.flush();
+      expect(useful()).toEqual(["2027-01-05 enrollment", "2027-01-26 rotation"]);
+    }, 30_000);
+
+    it("counts nothing under a later enable, which forgets what was counted before", async () => {
       const h = await enrolled();
+      const end = { did: "useful_turn", key: "t1", ...at(h) } as const;
+      through(h.counts(), end);
+      h.clock.t += MIN;
+      h.counts().disable();
+      await h.counts().enroll(person().io, describeDisclosure);
+      through(h.counts(), end);
+      expect(h.counts().preview().empty).toBe(true);
+      through(h.counts(), { did: "useful_turn", key: "t2" });
+      expect(body(h.counts()).useful_turn).toBe(true);
+    });
+
+    it("counts nothing after a reset, a rotation or a busy day either", async () => {
+      const h = await enrolled();
+      const end = { did: "useful_turn", key: "t1", ...at(h) } as const;
       const c = h.counts();
       through(c, end);
       c.reset();
@@ -561,7 +679,7 @@ describe("what a day holds", () => {
       h.counts().note(mcp({ began: "t1" }));
       h.clock.t += DAY;
       h.counts().note(cli({ began: "t1" }));
-      h.counts().note(cli({ did: "useful_turn", key: "t1" }));
+      h.counts().note(cli({ did: "useful_turn", key: "t1", ...at(h) }));
       expect(body(h.counts())).toMatchObject({ day: "2027-01-06", useful_turn: true, mcp_ops: "1", surface: "both" });
     });
 
@@ -616,6 +734,9 @@ describe("what a day holds", () => {
   });
 
   it("reads a turn's end: useful only when it succeeded, nothing when aborted or still running", () => {
+    const finishedAt = "2027-01-05T12:00:00.000Z";
+    expect(turnReached({ id: "a", status: "done", finishedAt })).toEqual({ did: "useful_turn", key: "a", endedAt: finishedAt });
+    expect(turnReached({ id: "a", status: "failed", finishedAt })).toEqual({ failed: "turn", key: "a", endedAt: finishedAt });
     expect(turnReached({ id: "a", status: "done" })).toEqual({ did: "useful_turn", key: "a" });
     expect(turnReached({ id: "a", kind: "exec", status: "done", exitCode: 0 })).toEqual({ did: "useful_command", key: "a" });
     expect(turnReached({ id: "a", kind: "exec", status: "done", exitCode: 3 })).toEqual({ failed: "command", key: "a" });
@@ -738,13 +859,16 @@ describe("sending", () => {
       const other = spawn(process.execPath, ["-e", "process.stdin.once('data', () => setTimeout(() => require('fs').rmSync(process.argv[1]), 180)); console.log('ready')", lock]);
       await once(other.stdout, "data");
       writeFileSync(lock, "someone");
-      other.stdin.write("go");
-      const begun = performance.now();
+      other.stdin.end("go");
+      const pauses = vi.spyOn(Atomics, "wait"); // The only way it can wait.
       c.note(cli({ did: "create_attempted" }));
-      expect(performance.now() - begun).toBeLessThan(60);
+      expect(pauses).not.toHaveBeenCalled();
+      pauses.mockRestore();
+      expect(h.read().today).toBeUndefined();
+      const gone = once(other, "exit");
       Object.assign(c, { dirty: true });
       await c.flush(); // Waits for the lock.
-      other.kill();
+      await gone; // A busy machine can keep it longer than that wait, and what follows needs it free.
       h.counts().note(cli({ did: "ready" }));
       Object.assign(c, { dirty: true });
       const again = performance.now();
@@ -1286,8 +1410,8 @@ describe("the public page", () => {
       expect(row, f.key).toBeDefined();
       if (/^[a-z0-9_]+(, [a-z0-9_]+)+$/.test(f.values)) for (const value of f.values.split(", ")) expect(row).toContain(`\`${value}\``);
     }
-    for (const text of [ANALYTICS_DISCLOSURE.recipient, ANALYTICS_DISCLOSURE.endpoint, "35 days", "30 more days", "65 days", "40 days", "Exact figures exist only in the receiver, where they expire with the rows", 'Every count is a range of five, for example "10 to 14", or, from 10,000 up, "10,000 or more"', "With fewer than 20 installations enrolled, nothing but the enrolled range is kept", "No breakdown that adds up to the total is kept", "100 days after it was set", "A completion is not counted when its start was missed", "It is the one file that can be written without your consent", "it ends 13 days after that day", ...ANALYTICS_DISCLOSURE.limits]) expect(page).toContain(text);
-    expect(page).not.toMatch(/fewer than 5|under 5/i);
+    for (const text of [ANALYTICS_DISCLOSURE.recipient, ANALYTICS_DISCLOSURE.endpoint, "35 days", "30 more days", "65 days", "40 days", "Exact figures exist only in the receiver, where they expire with the rows", 'Every count is a range of five, for example "10 to 14", or, from 10,000 up, "10,000 or more"', "With fewer than 20 installations enrolled, nothing but the enrolled range is kept", "No breakdown that adds up to the total is kept", "These are kept indefinitely", "No exact count and no percentage is kept", "attempted a start, had a devbox ready, got a useful result, copied files out, stopped a devbox, used MCP operations, had their first useful day at least 14 days ago, and", "came back for a second one within 14 days, and of how many identifiers began with a reset or a rotation", "a stage or time only when at least five installations share it", "it is removed within about an hour", "write no identifier to their computer", "not seen on the UTC day it ended", "100 days after it was set", "A completion is not counted when its start was missed", "It is the one file that can be written without your consent", "it ends 13 days after that day", ...ANALYTICS_DISCLOSURE.limits]) expect(page).toContain(text);
+    expect(page).not.toMatch(/fewer than 5|under 5|private copy/i);
   });
 });
 

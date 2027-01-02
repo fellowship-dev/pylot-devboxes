@@ -21,10 +21,10 @@ writeFileSync(file("package.json"), '{"type":"module"}');
 writeFileSync(file("dist/analytics.js"), `process.stderr.write(process.env.SAY_LOADED ?? "");
 export * from ${JSON.stringify(new URL("../../cli/dist/analytics.js", import.meta.url).href)};`);
 writeFileSync(file("dist/bin.js"), `console.log("pylot " + process.argv.slice(2).join(" ")); process.exitCode = 2;`);
-writeFileSync(file("dist/runtime-client.js"), `const { id = "one", kind = "exec", status = "done", exitCode = 0 } = JSON.parse(process.env.TURN ?? "{}");
+writeFileSync(file("dist/runtime-client.js"), `const { id = "one", kind = "exec", status = "done", exitCode = 0, finishedAt = new Date().toISOString() } = JSON.parse(process.env.TURN ?? "{}");
 export const httpRuntimeClient = () => ({
   exec: async () => ({ turnId: "one" }), prompt: async () => ({ turnId: "one" }), turns: async () => [{ turnId: "one" }],
-  turn: async () => ({ id, status, ...(kind === "exec" ? { kind, exec: { exitCode } } : {}) }),
+  turn: async () => ({ id, status, finishedAt, ...(kind === "exec" ? { kind, exec: { exitCode } } : {}) }),
   async *events() { yield { kind: "end", end: { status } }; } });`);
 writeFileSync(file("control.mjs"), `
 import os from "node:os";
@@ -166,7 +166,7 @@ test("submit-once and wait, repeated after midnight with the same request, count
   await enable();
   const today = new Date().toISOString().slice(0, 10);
   const tomorrow = new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10);
-  const turn = { id: turnId, kind: "prompt" };
+  const turn = { id: turnId, kind: "prompt", finishedAt: today + "T23:58:00.000Z" };
   const days = [];
   for (const NOW of [today + "T23:58:00Z", tomorrow + "T00:00:05Z", tomorrow + "T00:10:00Z"]) {
     for (const args of [["submit-once", id, "12345678-1234-4123-8123-123456789def", "private words"], ["wait", id, turnId]]) {
@@ -176,6 +176,48 @@ test("submit-once and wait, repeated after midnight with the same request, count
     }
   }
   assert.deepEqual(days, [[today, true]]);
+});
+
+test("the same turn is one useful day, even after 2,048 newer results, a reset and a rotation", async () => {
+  await enable();
+  const today = new Date().toISOString().slice(0, 10);
+  const dayAt = (days, time) => new Date(Date.parse(today) + days * 86_400_000).toISOString().slice(0, 11) + time;
+  const turn = { id: turnId, kind: "prompt", finishedAt: dayAt(0, "23:59:30.000Z") };
+  const useful = [];
+  const observe = async NOW => {
+    for (let i = 0; i < 2; i++) {
+      // The Worker answers a repeated submit-once with the same turn.
+      for (const args of [["submit-once", id, "12345678-1234-4123-8123-123456789def", "private words"], ["turns", id], ["wait", id, turnId]]) {
+        const saved = JSON.parse(readFileSync(state, "utf8"));
+        saved.counted = Array.from({ length: 2048 }, (_, n) => ["newer-" + n, today]);
+        writeFileSync(state, JSON.stringify(saved));
+        const result = await run(args, { turn, env: { NOW } });
+        assert.equal(result.status, 0, result.stderr);
+        useful.push(...result.sent.filter(body => body.useful_turn).map(body => body.day + " " + body.start));
+      }
+    }
+  };
+  const reset = NOW => new Counts({ env: baseEnv, home, now: () => new Date(NOW) }).reset();
+  await observe(dayAt(0, "23:59:40.000Z"));
+  reset(dayAt(0, "23:59:50.000Z"));
+  await observe(dayAt(0, "23:59:55.000Z"));
+  await observe(dayAt(1, "00:00:05.000Z"));
+  reset(dayAt(1, "00:01:00.000Z"));
+  await observe(dayAt(1, "00:02:00.000Z"));
+  await observe(dayAt(20, "00:00:05.000Z"));
+  assert.deepEqual([...new Set(useful)], [today + " enrollment"]);
+  const NOW = dayAt(20, "00:05:00.000Z");
+  const next = { id: "one", kind: "prompt", finishedAt: dayAt(20, "00:04:59.000Z") };
+  const result = await run(["prompt", id, "other words"], { turn: next, env: { NOW } });
+  assert.deepEqual(result.sent.map(body => [body.day, body.useful_turn]), [[NOW.slice(0, 10), true]]);
+});
+
+test("a turn whose record has no end time, or one of an earlier day, counts nothing", async () => {
+  await enable();
+  for (const finishedAt of [null, "", "2026-01-01T00:00:00.000Z"]) {
+    const result = await run(["prompt", id, "private words"], { turn: { kind: "prompt", finishedAt } });
+    assert.deepEqual([result.status, result.sent], [0, []], result.stderr);
+  }
 });
 
 test("looking and mistyping send nothing", async () => {

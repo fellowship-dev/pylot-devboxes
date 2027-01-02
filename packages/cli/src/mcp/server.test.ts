@@ -1883,20 +1883,25 @@ describe("opt-in counts", () => {
   });
 
   it("records what a call reached and ignores the ones that only look", async () => {
+    const ENDED = new Date(T0 + 1000).toISOString();
     const t = await counting();
     t.provider.set(ID_A, { runtime: { version: "2.1.0", capabilities: ["status.runtime", "turn.sse.resume", "exec"] } });
     for (const [name, args] of [["ls", {}], ["status", { devbox: ID_A }], ["turns", { devbox: ID_A }]] as const) expect((await t.seen(name, args)).notes, name).toEqual([]);
     expect(await t.seen("up", { recipe: "web" })).toEqual({ exit: 0, notes: [{ did: "create_attempted" }, { did: "created", began: `boot:${NEW_ID}`, op: `up:${NEW_ID}` }] });
     expect((await t.seen("prompt", { devbox: ID_A, text: "private words" })).notes).toEqual([{ began: TURN }]);
     t.runtime.finish(TURN, "done");
-    expect((await t.seen("turn", { devbox: ID_A, turn: TURN })).notes).toEqual([{ did: "useful_turn", key: TURN }]);
+    expect((await t.seen("turn", { devbox: ID_A, turn: TURN })).notes).toEqual([{ did: "useful_turn", key: TURN, endedAt: ENDED }]);
+    // A later look reads the turn file this server wrote, which has the same time.
+    expect((await t.seen("wait", { devbox: ID_A, target: TURN })).notes).toEqual([{ did: "useful_turn", key: TURN, endedAt: ENDED }]);
     expect(await t.seen("exec", { devbox: ID_A, argv: ["private", "command"] })).toEqual({ exit: 0, notes: [{ began: EXEC_ID }] });
     t.runtime.finish(EXEC_ID, "done", { exec: { exitCode: 2 } as never });
-    expect((await t.seen("turn", { devbox: ID_A, turn: EXEC_ID })).notes).toEqual([{ failed: "command", key: EXEC_ID }]);
+    expect((await t.seen("turn", { devbox: ID_A, turn: EXEC_ID })).notes).toEqual([{ failed: "command", key: EXEC_ID, endedAt: ENDED }]);
     expect((await t.seen("down", { devbox: ID_A })).notes).toEqual([{ did: "cleanup", op: `down:${ID_A}` }]);
     // Repeating it finds it gone: confirmed, and no second operation under any name.
     expect((await t.seen("down", { devbox: ID_A })).notes).toEqual([{ did: "cleanup" }]);
     expect(t.flushes()).toBeGreaterThan(5);
+    // The time is for the counts only: no answer shows it.
+    expect(JSON.stringify((await t.call("turn", { devbox: ID_A, turn: TURN })).structuredContent)).not.toContain(ENDED);
   });
 
   it("knows every tool: which are operations, which only start one and which only look", async () => {

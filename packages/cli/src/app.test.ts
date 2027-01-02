@@ -4140,11 +4140,34 @@ describe("what each command reports to the opt-in counts", () => {
   it("exec, prompt and wait: how the turn ended", async () => {
     const t = setup();
     t.provider.boxes = [box(ID_A)];
-    t.runtime.turnList = [turn("x-new", { kind: "exec", exec: { exitCode: 0 } as never }), turn("t-new"), turn("t-bad", { status: "failed", error: "private detail" })];
+    t.runtime.turnList = [turn("x-new", { kind: "exec", exec: { exitCode: 0 } as never, finishedAt: ago(5) }), turn("t-new"), turn("t-bad", { status: "failed", error: "private detail", finishedAt: ago(90_000) })];
     t.runtime.streams = { "t-new": [{ type: "done", exitCode: 0 }], "x-new": [{ type: "done", exitCode: 0 }] };
-    expect((await events(t, "devbox", "prompt", ID_A, "private words", "--wait")).notes).toEqual([{ began: "t-new" }, { did: "useful_turn", key: "t-new" }]);
-    expect((await events(t, "devbox", "wait", ID_A, "t-bad")).notes).toEqual([{ failed: "turn", key: "t-bad" }]);
+    expect((await events(t, "devbox", "prompt", ID_A, "private words", "--wait")).notes).toEqual([{ began: "t-new" }, { did: "useful_turn", key: "t-new", endedAt: ago(0) }]);
+    // One that had ended before is reported with its own time, not with the time it was looked at.
+    for (const command of ["wait", "turn"]) expect((await events(t, "devbox", command, ID_A, "t-bad")).notes, command).toEqual([{ failed: "turn", key: "t-bad", endedAt: ago(90_000) }]);
+    expect((await events(t, "devbox", "wait", ID_A, "t-new")).notes).toEqual([{ did: "useful_turn", key: "t-new" }]); // Its record has no time.
     expect((await events(t, "devbox", "prompt", ID_A, "private words")).notes).toEqual([{ began: "t-new" }]);
+  });
+
+  it("exec reports the time in the command's record", async () => {
+    const t = setup();
+    t.provider.boxes = [box(ID_A, { runtime: { version: "2.1.0", capabilities: ["exec"] } })];
+    t.runtime.turnList = [turn("x-new", { kind: "exec", exec: { exitCode: 0 } as never, finishedAt: ago(5) })];
+    t.runtime.streams = { "x-new": [{ type: "done", exitCode: 0 }] };
+    expect((await events(t, "devbox", "exec", ID_A, "--", "true")).notes).toEqual([{ began: "x-new" }, { did: "useful_command", key: "x-new", endedAt: ago(5) }]);
+  });
+
+  it("a turn watched past midnight has no known time of its own", async () => {
+    const t = setup();
+    t.provider.boxes = [box(ID_A)];
+    t.runtime.turnList = [turn("t-new", { status: "running" })];
+    t.runtime.streams = { "t-new": [{ type: "done", exitCode: 0 }] };
+    const real = t.deps.clock.now;
+    let days = 0;
+    t.deps.clock.now = () => new Date(real().getTime() + days * 86_400_000);
+    const events_ = t.runtime.events.bind(t.runtime);
+    t.runtime.events = (...args) => { days = 1; return events_(...args); };
+    expect((await events(t, "devbox", "prompt", ID_A, "private words", "--wait")).notes).toEqual([{ began: "t-new" }, { did: "useful_turn", key: "t-new" }]);
   });
 
   it("down: confirmed or not, and a mistyped id is nothing", async () => {

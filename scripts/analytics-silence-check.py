@@ -57,7 +57,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 const [, , prefix, what, date] = process.argv;
 const from = file => import(prefix + "/lib/node_modules/pylot-cli/dist/" + file);
 const { accountCounts, Counts } = await from("analytics.js");
-const id = "12345678-1234-4abc-8abc-123456789abc", turnId = "87654321-4321-4abc-8abc-987654321abc", at = new Date().toISOString();
+const id = "12345678-1234-4abc-8abc-123456789abc", turnId = "87654321-4321-4abc-8abc-987654321abc", at = process.env.CHECK_ENDED ?? new Date().toISOString();
 const box = { devboxId: id, providerId: id, state: "ready", recipe: "check", harness: "claude", tags: {}, runtime: { version: "2.26.0", capabilities: ["exec"] }, createdAt: at };
 const turn = { id: turnId, kind: "exec", status: "done", createdAt: at, startedAt: at, finishedAt: at, prompt: "check", exec: { exitCode: 0, truncated: false, durationMs: 1 }, events: [{ type: "done", exitCode: 0 }] };
 const client = { status: async () => ({ phase: "ready", busy: false, turns: 1 }), turns: async () => [turn], turn: async () => turn, exec: async () => ({ turnId, status: "running" }),
@@ -109,7 +109,8 @@ globalThis.fetch = async input => {
 """
 RUNTIME_JS = """
 export const httpRuntimeClient = () => ({
-  turn: async () => ({ id: process.env.CHECK_TURN, status: "done" }),
+  turn: async () => ({ id: process.env.CHECK_TURN, status: "done", finishedAt: process.env.CHECK_ENDED }),
+  turns: async () => [],
   async *events() { yield { kind: "end", end: { status: "done" } }; } });
 """
 # A paused process around another one that records, as `try --live` wraps the Cloudflare client.
@@ -376,7 +377,7 @@ def main():
     check(sorted(f.name for f in STATE.iterdir()) == ["enrollment.key", "state.json"] and all(f.stat().st_mode & 0o777 == 0o600 for f in STATE.iterdir()), "the two files are private")
     helped = user.run(["devbox", "analytics", "--help"], endpoint).stdout.decode()
     shown = [line.strip() for line in screen.replace("\r", "").split("For example:")[0].splitlines() if line.startswith("  ")]
-    check(len(shown) > 18 and all(line in helped for line in shown) and "35 days" in helped and "100 days after labelling" in helped and "copy of the in-force deletion markers, with their identifiers" in helped, "help shows every purpose and field that the screen shows", shown)
+    check(len(shown) > 18 and all(line in helped for line in shown) and "35 days" in helped and "100 days after labelling" in helped and "copy of the in-force deletion markers, with their identifiers" in helped and "indefinitely in its private project records" in helped and "at least five installations share it" in helped, "help shows every purpose and field that the screen shows", shown)
     for command in (["--version"], ["devbox", "capture"], ["devbox", "analytics", "status"], ["devbox", "analytics", "preview"]):
         user.run(command, endpoint)
     tried = user.run(["try"], endpoint).stdout.decode()
@@ -449,9 +450,13 @@ def main():
     (fake / "operator.json").touch(mode=0o600)
     (fake / "operator.json").write_text(json.dumps({"DEVBOX_ACCESS": "a" * 64}))
 
-    def cloudflare(now, *words):
+    def cloudflare(now, *words, ended=None):
         return subprocess.run(["node", f"--import={fake / 'clock.mjs'}", f"--import={fake / 'worker.mjs'}", str(new / "lib/node_modules/pylot-cli/cloudflare/cli.mjs"), "devbox", *words],
-                              env={**user.env, **endpoint, "PYLOT_CHECK_NOW": now, "PYLOT_CLOUDFLARE_CONFIG": str(fake / "profile.json"), "CHECK_BOX": BOX, "CHECK_TURN": TURN}, capture_output=True, timeout=60)
+                              env={**user.env, **endpoint, "PYLOT_CHECK_NOW": now, "PYLOT_CLOUDFLARE_CONFIG": str(fake / "profile.json"), "CHECK_BOX": BOX, "CHECK_TURN": TURN, "CHECK_ENDED": ended or late}, capture_output=True, timeout=60)
+
+    def forget_counted():
+        """As if 2,048 newer results had been counted since."""
+        (STATE / "state.json").write_text(json.dumps({**state(), "counted": [[f"newer-{n}", str(made)] for n in range(2048)]}))
 
     turn_on()
     made = date.fromisoformat(state()["created"])
@@ -463,11 +468,27 @@ def main():
             check(r.returncode == 0, f"Cloudflare {words[0]} at {now}", r.stderr)
         days += [b["day"] for b in (json.loads(s["body"]) for s in receiver.take()) if b["useful_turn"]]
     check(days == [str(made)], f"submit-once and wait, repeated after midnight with the same request, are one useful day: {days}")
+    days = []
+    for what in ("a full list of newer results", "a reset as well"):
+        for _ in range(2):
+            for words in (("submit-once", BOX, "12345678-1234-4123-8123-123456789def", "check"), ("turns", BOX), ("wait", BOX, TURN)):
+                forget_counted()
+                r = cloudflare(early, *words)
+                check(r.returncode == 0, f"Cloudflare {words[0]} after {what}", r.stderr)
+        user.run(["devbox", "analytics", "reset"], endpoint)
+    days += [b["day"] for b in (json.loads(s["body"]) for s in receiver.take()) if b["useful_turn"]]
+    check(days == [], f"the same turn is no second useful day after 2,048 newer results and a reset: {days}")
+    off()
+    turn_on()
+    for words in (("submit-once", BOX, "12345678-1234-4123-8123-123456789def", "check"), ("wait", BOX, TURN)):
+        cloudflare(early, *words, ended=early)
+    days = [b["day"] for b in (json.loads(s["body"]) for s in receiver.take()) if b["useful_turn"]]
+    check(days == [str(made + timedelta(days=1))], f"a turn that ends after midnight counts on that day: {days}")
     off()
     turn_on()
     days = []
     for now in (late, early):
-        clock = {"NODE_OPTIONS": f"--import={fake / 'clock.mjs'}", "PYLOT_CHECK_NOW": now}
+        clock = {"NODE_OPTIONS": f"--import={fake / 'clock.mjs'}", "PYLOT_CHECK_NOW": now, "CHECK_ENDED": late}
         mcp("exec", {"devbox": BOX, "argv": ["true"]}, clock)
         for _ in range(2):
             mcp("turn", {"devbox": BOX, "turn": TURN}, clock)

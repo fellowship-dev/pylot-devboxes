@@ -161,12 +161,16 @@ interface State {
   started: [string, Surface][];
   /**
    * Digests of the ends and MCP operations that were counted, and the day each
-   * was. They outlive the day and the identifier, so that no replay counts again.
+   * was. They outlive the day and the identifier, so that a replay is not counted
+   * again while it is listed. For a useful day that does not depend on this list (Reached.endedAt).
    */
   counted: [string, string][];
   /** The last day a summary was sent under this secret. */
   sentDay?: string;
+  /** When the identifier was last reset by hand. A turn or command that ended before belongs to the one before. */
+  resetAt?: string;
   firstCreateAt?: string;
+  /** There was a useful result, so the time to the first one is settled: measured then, or never. */
   ttfuDone?: boolean;
   previous: Retired[];
 }
@@ -196,6 +200,7 @@ function isState(x: unknown): x is State {
     Array.isArray(s.started) && s.started.every((p) => Array.isArray(p) && typeof p[0] === "string" && ["cli", "mcp"].includes(p[1])) &&
     Array.isArray(s.counted) && s.counted.every((p) => Array.isArray(p) && p.length === 2 && p.every((t) => typeof t === "string")) &&
     (s.sentDay === undefined || DAY.test(s.sentDay)) &&
+    (s.resetAt === undefined || !Number.isNaN(Date.parse(s.resetAt))) &&
     (s.firstCreateAt === undefined || !Number.isNaN(Date.parse(s.firstCreateAt))) &&
     (s.usefulDay === undefined || DAY.test(s.usefulDay)) &&
     isRetired(s.previous)
@@ -547,27 +552,36 @@ export interface Reached {
    * began through MCP. Looking at anything else counts nothing.
    */
   key?: string;
+  /**
+   * When the turn or command in `key` ended, as its devbox recorded it. It
+   * counts on that UTC day and on no other, so seeing it again later cannot make
+   * another useful day, however long ago it was counted. Without a time it
+   * counts nothing. A boot needs none.
+   */
+  endedAt?: string;
   /** A successful MCP operation that is over when its call returns. Each name is counted once. */
   op?: string;
   /** `began` and `op` can really happen again under the same name, as a resume can: then once a day, and a new start each time. */
   again?: true;
 }
 
+const BOOT = "boot:";
 /** The name of a devbox's boot, as `began` and `key`. */
-export const bootOf = (devboxId: string): string => `boot:${devboxId}`;
+export const bootOf = (devboxId: string): string => `${BOOT}${devboxId}`;
 
 /**
  * What the end of a turn or command showed. One that was aborted or still runs
  * shows nothing. A command counts as useful when it exits 0; any other end is
- * a failure of that stage.
+ * a failure of that stage. `finishedAt` is the time in the turn's record.
  */
-export function turnReached(t: { id: string; kind?: string; status: string; exitCode?: number | null }): Pick<Reached, "did" | "failed" | "key"> | undefined {
+export function turnReached(t: { id: string; kind?: string; status: string; exitCode?: number | null; finishedAt?: string | null }): Pick<Reached, "did" | "failed" | "key" | "endedAt"> | undefined {
   if (t.kind !== undefined && t.kind !== "exec") return undefined; // Maintenance, not work.
   const exec = t.kind === "exec";
   const stage = exec ? "command" : "turn";
   if (t.status === "unreachable") return { failed: stage };
-  if (t.status === "failed" || (t.status === "done" && exec && t.exitCode !== 0)) return { failed: stage, key: t.id };
-  return t.status === "done" ? { did: exec ? "useful_command" : "useful_turn", key: t.id } : undefined;
+  const end = { key: t.id, ...(t.finishedAt ? { endedAt: t.finishedAt } : {}) };
+  if (t.status === "failed" || (t.status === "done" && exec && t.exitCode !== 0)) return { failed: stage, ...end };
+  return t.status === "done" ? { did: exec ? "useful_command" : "useful_turn", ...end } : undefined;
 }
 
 /** The failures a success proves are over. Reaching any later step needs a working setup and login. */
@@ -651,6 +665,12 @@ function usedBy(day: AnalyticsDay, surface: AnalyticsSurface, route: AnalyticsRo
   return { ...day, surface: widen(day.surface, surface), route: routes };
 }
 
+/** Whether something that ended at `endedAt` belongs to this identifier's summary of today. */
+function endedToday(s: State, endedAt: string | undefined, now: Date): boolean {
+  const end = Date.parse(endedAt ?? "");
+  return end >= Date.parse(s.resetAt ?? s.consent.consentedAt) && utcDay(new Date(end)) === utcDay(now);
+}
+
 /** One observation added to the state. What it holds afterwards does not depend on who saw an end first. */
 function applyReached(before: State, e: Reached, now: Date): State {
   let s = before;
@@ -669,6 +689,8 @@ function applyReached(before: State, e: Reached, now: Date): State {
   let opName = e.op;
   const marks: string[] = [];
   if (e.key !== undefined) {
+    // What is kept here about earlier ends is a bounded list. The time of the end is what rules out a second day.
+    if (!e.key.startsWith(BOOT) && !endedToday(s, e.endedAt, now)) return s;
     const key = digest(e.key);
     const origin = s.started.find(([k]) => k === key)?.[1];
     if (origin === undefined) {
@@ -700,10 +722,9 @@ function applyReached(before: State, e: Reached, now: Date): State {
     if ((USEFUL as readonly string[]).includes(did)) {
       t.ready = true; // Nothing useful comes out of a box that never was.
       next.usefulDay ??= today;
-      if (next.firstCreateAt && !next.ttfuDone) {
-        t.ttfu = ttfuRange(now.getTime() - Date.parse(next.firstCreateAt));
-        next.ttfuDone = true;
-      }
+      // Only the first result has this time. With no start before it, as on a box that was already there, it has none.
+      if (next.firstCreateAt && !next.ttfuDone) t.ttfu = ttfuRange(now.getTime() - Date.parse(next.firstCreateAt));
+      next.ttfuDone = true;
     }
   }
   if (e.failed && e.failed !== "none") open = [...open.filter((f) => f !== e.failed), e.failed];
@@ -974,7 +995,11 @@ export class Counts {
 
   /** A new identifier, unconnected to the last one, whose deletion code is returned. Undefined when counting is off. */
   reset(): string | undefined {
-    return this.files.update((s) => (this.allowed(s) ? { state: replaceSecret(s, "reset", utcDay(this.now())), result: s.secret } : { result: undefined }), PATIENT_MS);
+    return this.files.update((s) => {
+      if (!this.allowed(s)) return { result: undefined };
+      const now = this.now();
+      return { state: { ...replaceSecret(s, "reset", utcDay(now)), resetAt: now.toISOString() }, result: s.secret };
+    }, PATIENT_MS);
   }
 
   /**

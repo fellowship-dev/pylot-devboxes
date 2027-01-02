@@ -35,14 +35,14 @@ export function observeFailure(tool: string, target: unknown, err: unknown): Obs
 
 const text = (x: unknown) => (typeof x === "string" ? x : undefined);
 
-export function observeResult(tool: string, target: unknown, { structured: s, idle }: Pick<ToolOutcome, "structured" | "idle">): Observation | undefined {
+export function observeResult(tool: string, target: unknown, { structured: s, idle, finishedAt }: Pick<ToolOutcome, "structured" | "idle" | "finishedAt">): Observation | undefined {
   const id = String(s.devbox ?? s.operation_id ?? "");
   const exec = text(s.exec);
   const turn = exec ?? text(s.turn);
   if (tool === "up") return { did: "created", began: bootOf(id), op: `up:${id}` };
   if (tool === "prompt" || tool === "exec") return turn ? { began: turn } : undefined;
   if (tool === "wait" && target === "ready") return s.status === "ready" ? { did: "ready", key: bootOf(id) } : s.status === "failed" ? { failed: "boot", key: bootOf(id) } : undefined;
-  if (tool === "wait" || tool === "turn") return turn ? turnReached({ id: turn, ...(exec ? { kind: "exec" } : {}), status: String(s.status), exitCode: s.command_exit as number | null }) : undefined;
+  if (tool === "wait" || tool === "turn") return turn ? turnReached({ id: turn, ...(exec ? { kind: "exec" } : {}), status: String(s.status), exitCode: s.command_exit as number | null, finishedAt }) : undefined;
   if (tool === "down") return s.verified === true ? { did: "cleanup", ...(idle ? {} : { op: `down:${id}` }) } : { failed: "cleanup" };
   if (!OPERATIONS.has(tool) || s.exit !== EXIT.DONE || idle) return undefined;
   // Registering what was already registered changes nothing.

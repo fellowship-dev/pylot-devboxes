@@ -158,7 +158,7 @@ const reached = event => { if (event) counts?.note({ route: "cloudflare", surfac
 // A turn, command or boot that started here. Its end counts when a command sees it.
 const began = turnId => reached({ began: turnId });
 const booted = id => ({ did: "ready", key: analytics?.bootOf(id) });
-const ended = turn => reached(analytics?.turnReached({ id: turn.id, kind: turn.kind, status: turn.status, exitCode: turn.exec?.exitCode }));
+const ended = turn => reached(analytics?.turnReached({ id: turn.id, kind: turn.kind, status: turn.status, exitCode: turn.exec?.exitCode, finishedAt: turn.finishedAt }));
 const failedAt = error => { const at = error.stage === undefined ? stage : error.stage; if (at) reached({ failed: at }); };
 
 async function openCounts() {
