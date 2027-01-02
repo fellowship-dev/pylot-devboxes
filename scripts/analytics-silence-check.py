@@ -314,8 +314,8 @@ class Home:
         r.trace = trace.read_text(errors="replace") if strace else ""
         return r
 
-    def terminal(self, args, answer, env=None):
-        """Runs a command on a pseudo-terminal. `answer` gets the screen and returns what to type."""
+    def terminal(self, args, answer, env=None, meanwhile=None):
+        """Runs a command on a pseudo-terminal. `answer` gets the screen and returns what to type. With `meanwhile`, the command is suspended while that is typed and while `meanwhile` runs."""
         pid, fd = pty.fork()
         if pid == 0:
             os.chdir(self.dir / "project")
@@ -333,7 +333,14 @@ class Home:
                 screen += chunk
             if not typed and b"and press Enter" in screen:
                 typed = True
+                if meanwhile:
+                    os.kill(pid, signal.SIGSTOP)
+                    while "State:\tT" not in Path(f"/proc/{pid}/status").read_text():
+                        time.sleep(0.005)
                 os.write(fd, answer(screen.decode()).encode() + b"\n")
+                if meanwhile:
+                    meanwhile()
+                    os.kill(pid, signal.SIGCONT)
         os.close(fd)
         return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), screen.decode(errors="replace")
 
@@ -812,7 +819,24 @@ def main():
                 check(code == 1 and ("turned off" in text or "held up" in text) and "Cannot read" not in text and "ENOENT" not in text, "and it says so and exits 1", text[-400:])
                 if old:
                     check(any(old in t for *_, t in said) or old in text or "/v1/delete" in sent or old in (STATE / "state.json").read_text(), "and the code of what was sent is not lost", f"{said} {text}")
-    off()
+    for how in (["disable"], ["delete", "--code", "ab" * 32]):
+        off()
+        receiver.take()
+        said = []
+        code, text = user.terminal(enable, code_on, endpoint, lambda: said.append(user.run(["devbox", "analytics", *how], endpoint)))
+        later = status()
+        user.run(act, endpoint)
+        sent = [s["path"] for s in receiver.take()]
+        check(said[0].returncode == 0 and code == 1 and "held up" in text and later.startswith("usage counts: off") and "/v1/day" not in sent,
+              f"a code typed while enable is suspended at its prompt, then {how[0]}: counts stay off, enable says so and exits 1, and nothing is sent", f"{said} {text[-400:]} {later} {sent}")
+    code, text = user.terminal(enable, lambda screen: (user.run(["devbox", "analytics", "disable"], endpoint), code_on(screen))[1], endpoint)
+    check(code == 0 and status().startswith("usage counts: on"), "a code typed after disable said off, in an enable that was already at its prompt, is a new choice", text[-400:])
+    secret = state()["secret"]
+    away = STATE.with_name("analytics.removed-0123456789ab")
+    STATE.rename(away)  # As a `disable` leaves it that is killed just then.
+    kept, asked, cleared = (user.run(["devbox", "analytics", step], endpoint) for step in ("status", "delete", "disable"))
+    check(str(away).encode() in kept.stdout and b"nothing" not in kept.stdout and asked.returncode == 1 and b"analytics disable" in asked.stderr, "status names the directory that a killed disable leaves, and delete points to disable", kept.stdout + asked.stderr)
+    check(cleared.returncode == 0 and secret.encode() in cleared.stdout and not away.exists() and b"kept on this machine: nothing" in user.run(["devbox", "analytics", "status"], endpoint).stdout, "and disable removes it and prints the code", cleared.stdout)
     receiver.take()
     turn_on()
     user.run(act, endpoint)

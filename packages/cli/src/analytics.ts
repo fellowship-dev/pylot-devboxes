@@ -67,10 +67,13 @@ const LOCK_WAIT_MS = 250;
 export const LOCAL_MS = 2_000;
 const WAIT_MS = 1_900;
 /**
- * How soon after the code was typed an `enable` has to have its key (Files.enroll). From then on a `disable` or `delete`
- * finds it. One that was started after the code was typed cannot be done before that: its program takes longer to start.
+ * How soon an `enable` has to have its key (Files.answer) after the last moment at which the code was not typed yet
+ * (typedAt). From then on a `disable` or `delete` finds it. One that was started after the code was typed cannot be done
+ * before that: its program takes longer to start.
  */
 const ANSWER_MS = 250;
+/** How often an `enable` looks whether the code was typed. Two looks have to fit into ANSWER_MS with time to spare. */
+const LOOK_MS = 25;
 /** How far the clock of a devbox may be ahead of this machine's. */
 const AHEAD_MS = 2 * 60_000;
 const MAX_STARTED = 256;
@@ -229,6 +232,40 @@ function isState(x: unknown): x is State {
     (s.usefulDay === undefined || DAY.test(s.usefulDay)) &&
     isRetired(s.previous)
   );
+}
+
+/** A moment, by both clocks: one may stand still while the machine sleeps, and the other can be set. */
+export interface Moment {
+  ran: number;
+  wall: number;
+}
+export const moment = (): Moment => ({ ran: performance.now(), wall: Date.now() });
+/** How long ago that was, by the clock that says longer. */
+const since = (m: Moment): number => Math.max(performance.now() - m.ran, Date.now() - m.wall);
+
+/**
+ * The line a person types, and a moment before which it was not typed. When a line is read says nothing about that: it
+ * waits in the terminal for as long as this process is suspended, or too slow to get to it. So while it waits, this
+ * process looks again and again. Node.js reads what is there between a timer and the `setImmediate` that the timer asked
+ * for. If that runs and there was no line, none was typed before the timer. The look before the last one counts, because
+ * on some systems another thread reads the terminal and may be a little behind. A process that does not get to look, for
+ * whatever reason, keeps an old moment, and `answer` then refuses the line. `shown` is from before the code was shown.
+ */
+async function typedAt(shown: Moment, read: () => Promise<string | undefined>): Promise<{ line: string | undefined; untyped: Moment }> {
+  let [untyped, last] = [shown, shown];
+  const looks = setInterval(() => {
+    const now = moment();
+    setImmediate(() => {
+      untyped = last;
+      last = now;
+    });
+  }, LOOK_MS);
+  try {
+    const line = await read();
+    return { line, untyped };
+  } finally {
+    clearInterval(looks);
+  }
 }
 
 function pause(ms: number): void {
@@ -466,9 +503,25 @@ class Files {
   private forgetRefusals(): void {
     for (const name of this.names(REFUSED)) rmSync(join(this.dir, name), { force: true });
   }
-  /** Something is here although there is no state and no code: a command is at work, or one was killed. */
-  get leftover(): boolean {
-    return this.walk().there && !existsSync(this.file) && !existsSync(this.deleting) && this.names(/^(?!sending-)/).length > 0;
+  /**
+   * Directories with something of a command that is at work or was killed: this one if it has neither a state nor a code,
+   * and each that was moved away. Not one where all there is are files of `known`, which are named on their own.
+   */
+  leftovers(known: readonly Lingering[]): string[] {
+    const { there, problem } = this.walk();
+    if (problem) return [];
+    const named = new Set(known.map(({ file }) => file));
+    /** Whether something else is there. */
+    const more = (dir: string, empty: boolean): boolean => {
+      try {
+        const names = readdirSync(dir);
+        return names.length ? names.some((name) => !named.has(join(dir, name))) : empty;
+      } catch (err) {
+        return (err as NodeJS.ErrnoException).code !== "ENOENT" && !named.has(dir);
+      }
+    };
+    const own = there && !existsSync(this.file) && !this.codes().undeleted.length && more(this.dir, false);
+    return [...(own ? [this.dir] : []), ...this.aside().filter((dir) => more(dir, true))];
   }
 
   private codesIn(dir: string): { current?: Code & { sentDay?: string; whole: boolean }; previous: Retired[]; undeleted: Code[] } {
@@ -742,11 +795,11 @@ class Files {
   }
 
   /**
-   * The first thing after a person typed the code, at `answered` by performance.now(): a key for the consent that `enroll`
-   * then stores. From here on, a `disable` or `delete` finds something to turn off. If this process was suspended since the
-   * code was typed, one may have been done before, and then this key would be one too many.
+   * The first thing after a person typed the code, which was not before `untyped`: a key for the consent that `enroll`
+   * then stores. From here on, a `disable` or `delete` finds something to turn off. If that took too long, one may have
+   * been done since the code was typed, and then this key would be one too many.
    */
-  answer(answered: number): string {
+  answer(untyped: Moment): string {
     let key: string | undefined;
     do {
       const { there, problem } = this.walk(true);
@@ -758,9 +811,9 @@ class Files {
       }
       if (there) key = this.claim(); // Else another command removed the directory at this moment.
     } while (key === undefined && this.left() > 0);
-    if (key !== undefined && performance.now() - answered <= ANSWER_MS) return key;
+    if (key !== undefined && since(untyped) <= ANSWER_MS) return key;
     if (key !== undefined) this.giveUp(key);
-    throw new UserError("this command was held up after you typed the code, and you may have turned usage counts off since, so they stay off. Nothing was recorded; try again");
+    throw new UserError("this command was held up while you typed the code or just after, and you may have turned usage counts off since, so they stay off. Nothing was recorded; to turn them on, run pylot devbox analytics enable again");
   }
   /** Nothing is stored under this key after all. */
   giveUp(key: string): void {
@@ -1360,8 +1413,8 @@ export interface CountsStatus {
   enrolled?: { since: string; id: string; created: string; lastDay: string; sentDay?: string; earlier: number };
   /** Identifiers whose deletion was asked for and not confirmed. */
   undeleted: number;
-  /** Files of a command that is at work or was killed, with nothing of the above. */
-  leftover?: boolean;
+  /** Directories with files of a command that is at work or was killed, which nothing else here is about. */
+  leftovers: string[];
   /** While off: what the last change could not rule out, as of now. Empty if that was not asked for. */
   lingering: Lingering[];
 }
@@ -1546,16 +1599,17 @@ export class Counts {
   status(look = true): CountsStatus {
     const s = this.files.read();
     const { blocked } = this;
+    const lingering = s || blocked || !look ? [] : this.files.pending();
     return {
       consent: evaluateAnalyticsConsent(s?.consent, this.disclosure),
       disclosure: this.disclosure,
       dir: this.files.dir,
       undeleted: this.files.codes().undeleted.length,
-      lingering: s || blocked || !look ? [] : this.files.pending(),
+      lingering,
+      leftovers: this.files.leftovers(look ? lingering : this.lingering),
       ...(this.problem ? { problem: this.problem } : {}),
       ...(blocked ? { blocked } : {}),
       ...(!s && this.files.present() ? (this.files.deleted ? { deleted: true } : { foreign: true }) : {}),
-      ...(this.files.leftover ? { leftover: true } : {}),
       ...(s
         ? { enrolled: { since: s.consent.consentedAt, id: analyticsId(s.secret), created: s.created, lastDay: lastDay(s), ...(s.sentDay ? { sentDay: s.sentDay } : {}), earlier: s.previous.length } }
         : {}),
@@ -1604,11 +1658,11 @@ export class Counts {
     io.write(describe(this.disclosure, this.preview().body));
     const letters = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     const code = Array.from({ length: 6 }, () => letters[randomInt(letters.length)]).join("");
+    const shown = moment();
     io.write(`\nTo turn this on, type ${code} and press Enter. Anything else leaves it off: `);
-    const typed = (await this.files.apart(() => io.readLine()))?.trim().toUpperCase();
-    const answered = performance.now();
-    if (typed !== code) throw new UserError("the code did not match, so usage counts stay off. Nothing was recorded");
-    const key = this.files.answer(answered);
+    const { line, untyped } = await this.files.apart(() => typedAt(shown, () => io.readLine()));
+    if (line?.trim().toUpperCase() !== code) throw new UserError("the code did not match, so usage counts stay off. Nothing was recorded");
+    const key = this.files.answer(untyped);
     try {
       this.record(key);
     } catch (err) {
