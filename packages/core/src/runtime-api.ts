@@ -11,6 +11,7 @@ export const RUNTIME_PORT = 8080;
 
 export const RUNTIME_ROUTES = {
   status: "/v1/status",
+  localClaudeToken: "/v1/local-claude-token",
   prompt: "/v1/prompt",
   renewAuth: "/v1/native-auth/renew",
   turns: "/v1/turns",
@@ -385,11 +386,14 @@ export function parseDiskUsage(v: unknown): DiskUsage[] | undefined {
   return out.length ? out : undefined;
 }
 
+export const CLAUDE_SETUP_TOKEN = /^sk-ant-oat01-[A-Za-z0-9._-]{16,500}$/;
+
 export const LOCAL_WORKSPACE_MODE = "local-workspace";
 
 export interface LocalWorkspaceBoot {
   mode: typeof LOCAL_WORKSPACE_MODE;
   devboxId: string;
+  claude?: true;
 }
 
 /**

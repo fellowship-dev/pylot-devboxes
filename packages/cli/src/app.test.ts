@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 // The broker package's own GET /v1/version answer: fixtures report the capabilities this tree's broker really serves.
 import { versionInfo } from "@pylot-devboxes/broker";
 import { PREFIX, operatorFetch, world } from "@pylot-devboxes/broker/test-support/aws-fakes";
@@ -6,7 +7,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createZip,
   DevboxNotFoundError,
@@ -402,6 +403,108 @@ function setup(over: { config?: Partial<LoadedConfig["config"]>; unsynced?: bool
 }
 
 const succeeded = (id: string, createdAt: string): BuildRef => ({ buildId: id, recipe: "web", imageRef: `img-${id}`, status: "succeeded", createdAt });
+
+describe("up local-workspace --claude", () => {
+  const token = "sk-ant-oat01-synthetic-0123456789abcdef";
+  const stdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
+  afterEach(() => Object.defineProperty(process, "stdin", stdin));
+  const feed = (text: string, isTTY = false) => Object.defineProperty(process, "stdin", { configurable: true, value: Object.assign(Readable.from([text]), { isTTY }) });
+  function local() {
+    const t = setup({ config: { brokerDevboxUrl: undefined } });
+    t.provider.builds = [
+      { ...succeeded("plain", ago(5)), recipe: "local-workspace-claude", harnesses: [] },
+      { ...succeeded("agent", ago(10)), recipe: "local-workspace-claude", harnesses: ["claude"] },
+    ];
+    return t;
+  }
+
+  it("hands the token over once and keeps it out of the boot config and output", async () => {
+    const t = local();
+    const got: string[] = [];
+    Object.assign(t.runtime, { activateLocalClaude: async (value: string) => { got.push(value); return { accepted: true }; } });
+    feed(token + "\n");
+    expect(await t.run("devbox", "up", "local-workspace", "--claude")).toBe(0);
+    expect(got).toEqual([token]);
+    expect(t.provider.created[0]!.imageRef).toBe("img-agent");
+    expect(JSON.stringify(t.provider.created) + t.stdout() + t.stderr()).not.toContain(token);
+    expect(t.stdout()).toBe(NEW_ID + "\n");
+  });
+
+  it("stops the guest when the handoff fails, without repeating the token", async () => {
+    const t = local();
+    Object.assign(t.runtime, { activateLocalClaude: async (value: string) => { throw new Error("refused " + value); } });
+    feed(token);
+    expect(await t.run("devbox", "up", "local-workspace", "--claude")).toBe(1);
+    expect(t.provider.calls).toContain(`terminate:${NEW_ID}`);
+    expect(t.stderr()).toContain("token handoff failed");
+    expect(t.stdout() + t.stderr()).not.toContain(token);
+  });
+
+  it("does not repeat a token given as an option value", async () => {
+    const t = local();
+    expect(await t.run("devbox", "up", "local-workspace", `--claude=${token}`)).toBe(2);
+    expect(t.stderr()).toContain("unknown option");
+    expect(t.stdout() + t.stderr()).not.toContain(token);
+  });
+
+  it.each([[["--unknown"]], [["devbox", "ls", "--unknown"]]])("redacts opaque inline values in unknown options (%j)", async (args) => {
+    const t = local();
+    const value = "opaque-example-value";
+    const withValue = [...args.slice(0, -1), `${args.at(-1)}=${value}`];
+    expect(await t.run(...withValue)).toBe(2);
+    expect(t.stderr()).toContain("unknown option");
+    expect(t.stdout() + t.stderr()).not.toContain(value);
+  });
+
+  it.each([
+    [["devbox", "up", token], "recipe file not found"],
+    [["--region", token, "devbox", "ls"], "no region profile"],
+    [["skills", "install", "--target", token], "unknown target"],
+    [["mcp", "doctor", token], "unknown client"],
+  ])("redacts a token accidentally passed in %j", async (args, diagnostic) => {
+    const t = local();
+    expect(await t.run(...args)).not.toBe(0);
+    expect(t.stderr()).toContain(diagnostic);
+    expect(t.stderr()).toContain("[redacted]");
+    expect(t.stdout() + t.stderr()).not.toContain(token);
+  });
+
+  it("times out when stdin stays open", async () => {
+    const t = local();
+    let reading!: () => void;
+    const started = new Promise<void>((resolve) => { reading = resolve; });
+    const input = new Readable({ read: reading });
+    Object.defineProperty(process, "stdin", { configurable: true, value: input });
+    vi.useFakeTimers();
+    try {
+      const result = t.run("devbox", "up", "local-workspace", "--claude");
+      await started;
+      expect(t.stderr()).toContain("30-second limit");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await result).toBe(2);
+      expect(t.stderr()).toContain("Timed out waiting for stdin");
+      expect(t.provider.created).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([["a terminal", token, true], ["an empty stdin", "", false], ["another kind of key", "sk-ant-api03-0123456789abcdef0123", false], ["too much input", token + " ".repeat(2000), false]])("refuses %s before creating anything", async (_name, text, tty) => {
+    const t = local();
+    feed(text, tty);
+    expect(await t.run("devbox", "up", "local-workspace", "--claude")).toBe(2);
+    expect(t.stderr()).toContain("on stdin");
+    expect(t.provider.created).toEqual([]);
+  });
+
+  it.each([{ provider: "lambda-microvm" as const, brokerDevboxUrl: undefined }, {}])("refuses --claude outside the brokerless local route", async (config) => {
+    const t = setup({ config });
+    feed(token);
+    expect(await t.run("devbox", "up", "local-workspace", "--claude")).toBe(2);
+    expect(t.stderr()).toContain("--claude requires the brokerless");
+    expect(t.provider.created).toEqual([]);
+  });
+});
 
 describe("push and pull", () => {
   it.each(["push", "pull"])("%s refuses anything but a local workspace before reaching a runtime", async (verb) => {

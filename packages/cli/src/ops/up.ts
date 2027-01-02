@@ -11,7 +11,8 @@ import {
   type BootFailure,
   type BootPayload,
   LOCAL_WORKSPACE_MODE,
-  LOCAL_WORKSPACE_RECIPE,
+  isLocalWorkspaceRecipe,
+  LOCAL_CLAUDE_RECIPE,
   type LocalWorkspaceBoot,
   CAPTURE_CAPABILITY,
   TRACE_CAPABILITY,
@@ -378,7 +379,8 @@ export function unsupportedHooksWarning(recipe: Recipe, ready: ReadyResult): str
 
 async function upOnce(ctx: OpsContext, recipe: Recipe, opts: UpOptions, onEvent: EventSink): Promise<UpResult> {
   const config = ctx.config;
-  const local = recipe === LOCAL_WORKSPACE_RECIPE && config.provider === "microsandbox" && !config.brokerOperatorUrl && !config.brokerDevboxUrl;
+  const localClaude = recipe === LOCAL_CLAUDE_RECIPE;
+  const local = isLocalWorkspaceRecipe(recipe) && config.provider === "microsandbox" && !config.brokerOperatorUrl && !config.brokerDevboxUrl;
   // Refuse a bad debug request before a broker session is minted.
   const debug = opts.captureDebug === undefined && opts.captureDebugHours === undefined ? undefined : parseDebugRequest({ tools: opts.captureDebug, forHours: opts.captureDebugHours }, ctx.clock.now());
   // Debug capture rides on metadata capture: asking for it with telemetry off must not be dropped silently.
@@ -404,9 +406,10 @@ async function upOnce(ctx: OpsContext, recipe: Recipe, opts: UpOptions, onEvent:
   const ttlSeconds = lifetime(provider, recipe);
   const model = local ? undefined : resolveModel(recipe, harness, opts.model);
   const payload: BootPayload | LocalWorkspaceBoot = local
-    ? { mode: LOCAL_WORKSPACE_MODE, devboxId }
+    ? { mode: LOCAL_WORKSPACE_MODE, devboxId, ...(localClaude ? { claude: true } : {}) }
     : await brokerPayload(ctx, recipe, config.brokerDevboxUrl!, { devboxId, harness, build, ttlSeconds, capture, model, restoreFrom, hostSuffix: provider.hostSuffix?.() }, onEvent);
   const tags: Record<string, string> = {
+    ...(localClaude ? { [TAGS.localClaude]: "true" } : {}),
     [TAGS.devboxId]: devboxId,
     [TAGS.recipe]: recipe.name,
     [TAGS.harness]: harness,
@@ -433,7 +436,7 @@ async function upOnce(ctx: OpsContext, recipe: Recipe, opts: UpOptions, onEvent:
   };
   const created = await createWithQuotaRetry(ctx, provider, create, onEvent);
   const result: UpResult = { devboxId, buildId: build.buildId, harness, ...(model ? { model } : {}) };
-  onEvent({ type: "devbox.created", ...result, ...(local ? { localWorkspace: true } : {}) });
+  onEvent({ type: "devbox.created", ...result, ...(local && !localClaude ? { localWorkspace: true } : {}) });
   if (!opts.wait) return result;
   const ready = await waitReady(ctx, devboxId, onEvent);
   if (ready.status !== "ready") return { ...result, ready };

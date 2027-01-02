@@ -131,7 +131,7 @@ async function main(): Promise<void> {
       if (!apiToken || typeof payload.devboxId !== "string" || payload.devboxId !== env.DEVBOX_ID) {
         throw new Error("local workspace requires a runtime bearer and matching devbox ID");
       }
-      runtime.startLocalWorkspace({ mode: LOCAL_WORKSPACE_MODE, devboxId: payload.devboxId });
+      runtime.startLocalWorkspace({ mode: LOCAL_WORKSPACE_MODE, devboxId: payload.devboxId, ...(payload.claude === true ? { claude: true } : {}) });
     } else {
       runtime.start(validateBootPayload(payload));
     }

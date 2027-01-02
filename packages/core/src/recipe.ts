@@ -317,6 +317,8 @@ export type Recipe = z.infer<typeof RecipeSchema>;
 export type RecipeInput = z.input<typeof RecipeSchema>;
 
 /** The brokerless microsandbox recipe. Recipe files still require a repository. */
+export const DEFAULT_CLAUDE_CODE_VERSION = "2.1.296";
+
 export const LOCAL_WORKSPACE_RECIPE: Recipe = RecipeFields.extend({ repos: z.tuple([]) }).parse({
   name: "local-workspace",
   repos: [],
@@ -324,6 +326,16 @@ export const LOCAL_WORKSPACE_RECIPE: Recipe = RecipeFields.extend({ repos: z.tup
   maxLifetimeSeconds: 3600,
   idleSuspendSeconds: 0,
 });
+
+export const LOCAL_CLAUDE_RECIPE: Recipe = {
+  ...LOCAL_WORKSPACE_RECIPE,
+  name: "local-workspace-claude",
+  harness: { ...LOCAL_WORKSPACE_RECIPE.harness, default: "claude" },
+};
+
+export function isLocalWorkspaceRecipe(recipe: Recipe): boolean {
+  return recipe === LOCAL_WORKSPACE_RECIPE || recipe === LOCAL_CLAUDE_RECIPE;
+}
 
 export class RecipeError extends Error {
   constructor(

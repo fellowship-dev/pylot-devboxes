@@ -1,7 +1,7 @@
-import { RUNTIME_PORT, repoPath, workloadSecretId, type Recipe } from "@pylot-devboxes/core";
+import { DEFAULT_CLAUDE_CODE_VERSION, RUNTIME_PORT, repoPath, workloadSecretId, type Recipe } from "@pylot-devboxes/core";
 
 /** Pinned harness CLI versions. Bump deliberately; they become Docker build args. */
-export const DEFAULT_CLAUDE_CODE_VERSION = "2.1.296";
+export { DEFAULT_CLAUDE_CODE_VERSION };
 export const DEFAULT_CODEX_VERSION = "0.162.1";
 /**
  * Lambda's container base image for AL2023 MicroVMs, per

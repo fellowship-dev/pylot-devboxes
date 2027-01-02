@@ -3,6 +3,7 @@ import { registerTrial } from "./trial.js";
 import { fitCommand } from "./fit.js";
 import { Argument, Command, CommanderError, Option } from "commander";
 import { join } from "node:path";
+import { addAbortSignal } from "node:stream";
 import {
   CapabilityError,
   DevboxNotFoundError,
@@ -10,6 +11,8 @@ import {
   EXEC_DEFAULT_TIMEOUT_SECONDS,
   EXEC_MAX_TIMEOUT_SECONDS,
   HarnessIdSchema,
+  CLAUDE_SETUP_TOKEN,
+  LOCAL_CLAUDE_RECIPE,
   LOCAL_WORKSPACE_RECIPE,
   isAccessDenied,
   RecipeError,
@@ -519,7 +522,11 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     return code;
   }
 
-  async function up(recipe: Recipe, opts: UpOptions & { keepFailed?: boolean; terminateFailed?: boolean }, pinned?: RegionProfile): Promise<number> {
+  async function up(recipe: Recipe, opts: UpOptions & { keepFailed?: boolean; terminateFailed?: boolean }, pinned?: RegionProfile, claudeToken?: string): Promise<number> {
+    const renderUp: EventSink = (event) => {
+      if (!claudeToken || event.type !== "devbox.created") return render(event);
+      out.error(`devbox ${shortId(event.devboxId)} booting from build ${event.buildId} (local Claude)\n`);
+    };
     // auto moves on when a region's quota refuses (KTD10); a restore never moves.
     const tried: RegionSkip[] = [];
     let profile: RegionProfile;
@@ -534,7 +541,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
       }
       active = profile;
       try {
-        r = await ops.up(recipe, { ...opts, ...(resolved ? { resolved } : {}) }, render);
+        r = await ops.up(recipe, { ...opts, ...(resolved ? { resolved } : {}) }, renderUp);
         break;
       } catch (err) {
         if (!(err instanceof NoHeadroom) || pinned || !multi || !selected().auto || opts.restoreFrom) throw err;
@@ -547,6 +554,23 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     await retainLogs(await providerFor(profile), r.buildId);
     if (!r.ready) return EXIT.DONE;
     const rc = readyCode(r.devboxId, r.ready);
+    if (rc === EXIT.DONE && claudeToken) {
+      try {
+        const { rc: client } = await awake(r.devboxId, undefined);
+        if (!(await client.activateLocalClaude?.(claudeToken))?.accepted) throw new Error("token handoff unavailable");
+      } catch {
+        let verified = false;
+        try {
+          verified = (await ops.down(r.devboxId)).verified;
+        } catch {
+          // The operator gets the exact command if automatic cleanup failed.
+        }
+        const cleanup = verified ? "The guest was stopped." : `Stop the guest with pylot devbox down ${r.devboxId}.`;
+        throw new UserError(`Claude setup token handoff failed. ${cleanup} Retry up with --claude and pass the token on stdin.`);
+      }
+      out.error("Local Claude setup token accepted by the guest. Claude Code checks it on the first turn.\n");
+      out.write(r.devboxId + "\n");
+    }
     if (rc === EXIT.DONE && r.endpointHost) out.error(`endpoint ${r.endpointHost}\n`);
     if (rc !== EXIT.DONE) await afterFailedUp(r.devboxId, r.ready, recipe, opts.keepFailed, opts.terminateFailed);
     return rc;
@@ -598,7 +622,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     .description("Self-hosted devboxes for coding agents")
     .version(deps.version ?? "0.0.0-dev", "-v, --version")
     .exitOverride()
-    .configureOutput({ writeOut: (s) => out.write(s), writeErr: (s) => out.error(s) })
+    .configureOutput({ writeOut: (s) => out.write(s), writeErr: (s) => out.error(redactParserError(s)) })
     .showHelpAfterError(false)
     // Subcommand help lists the global --region too.
     .configureHelp({ showGlobalOptions: true })
@@ -1029,6 +1053,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     .argument("<recipe>", "recipe name or path to a recipe file")
     .addOption(new Option("--harness <harness>", "agent CLI to run").choices(HarnessIdSchema.options))
     .option("--model <model>", "model override")
+    .option("--claude", "for the brokerless local workspace: enable Claude Code and read a setup token on stdin; implies --wait")
     .option("--build <id>", 'build id (prefix) or "latest"', "latest")
     .option("--restore-from <id>", "continue an expired devbox's session and WIP branch")
     .option("--direct", "native subscription access (default)")
@@ -1042,23 +1067,27 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     .option("--capture-debug <tools>", "targeted debug capture for this boot only: comma-separated tool names whose input and output excerpts are stored in your bucket (needs --capture-debug-hours)")
     .option("--capture-debug-hours <hours>", "when --capture-debug ends, 1-24 hours after boot")
     .action(
-      action(async (name: string, opts: UpOptions & { keepFailed?: boolean; terminateFailed?: boolean }) => {
+      action(async (name: string, opts: UpOptions & { keepFailed?: boolean; terminateFailed?: boolean; claude?: boolean }) => {
+        if (opts.claude) opts.wait = true;
         if (opts.keepFailed && !opts.wait) throw new UsageError("--keep-failed applies to up --wait: without --wait, up never terminates the box");
         if (opts.terminateFailed && !opts.wait) throw new UsageError("--terminate-failed applies to up --wait: without --wait, up never terminates the box");
         if (opts.terminateFailed && opts.keepFailed) throw new UsageError("give --keep-failed or --terminate-failed, not both");
         const { profile, config } = selected();
         if (name !== LOCAL_WORKSPACE_RECIPE.name || config.provider !== "microsandbox" || config.brokerOperatorUrl || config.brokerDevboxUrl) {
+          if (opts.claude) throw new UsageError("--claude requires the brokerless Microsandbox local-workspace");
           return up(await recipes.load(name), opts);
         }
         if (opts.harness || opts.model || opts.codexBackend || opts.restoreFrom || opts.captureDebug || opts.captureDebugHours || opts.direct !== undefined || opts.build !== "latest") {
-          throw new UsageError("local-workspace supports command execution only. Remove the build, agent, restore or capture option.");
+          throw new UsageError("local-workspace has its own build and agent options. Remove the build, harness, model, restore or capture option.");
         }
+        const claudeToken = opts.claude ? await readClaudeSetupToken(out.error) : undefined;
         const provider = await providerFor(profile);
         await provider.checkBuildHost?.();
         const bundler = await getBundler();
-        const recipe = LOCAL_WORKSPACE_RECIPE;
+        const recipe = opts.claude ? LOCAL_CLAUDE_RECIPE : LOCAL_WORKSPACE_RECIPE;
         const cached = (await provider.listBuilds(recipe.name)).find((b) =>
-          b.status === "succeeded" && b.harnesses?.length === 0 && b.runtimeVersion === bundler.version);
+          b.status === "succeeded" && (opts.claude ? b.harnesses?.includes("claude") : b.harnesses?.length === 0)
+          && b.runtimeVersion === bundler.version);
         let build = cached && (await provider.hasBuildImage?.(cached.imageRef) ?? true) ? cached : undefined;
         if (!build) {
           out.error("Building the local workspace image on this computer. The first start downloads its base image.\n");
@@ -1070,7 +1099,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           });
           if (build.status !== "succeeded") throw new UserError(build.error ?? "local workspace image build failed");
         }
-        return up(recipe, { ...opts, resolved: { build } }, profile);
+        return up(recipe, { ...opts, resolved: { build } }, profile, claudeToken);
       }),
     );
 
@@ -1447,7 +1476,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
             try { runtime = await (await client(id, { info })).status(); } catch (err) { runtimeError = (err as Error).message; }
             if (runtime) await ops.observeRuntime(info, runtime);
           }
-          writeJson({ providerName: provider.name, ...(multi ? { region: regionNow() } : {}), provider: { ...info, ...(info.tags[TAGS.localWorkspace] === "true" ? { harness: null } : {}) }, ...(runtime ? { runtime } : {}), ...(runtimeError ? { runtimeError } : {}) });
+          writeJson({ providerName: provider.name, ...(multi ? { region: regionNow() } : {}), provider: { ...info, ...(info.tags[TAGS.localWorkspace] === "true" && !info.tags[TAGS.localClaude] ? { harness: null } : {}) }, ...(runtime ? { runtime } : {}), ...(runtimeError ? { runtimeError } : {}) });
           return;
         }
         const now = clock.now();
@@ -1456,7 +1485,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           ["provider", `${provider.name} (${info.providerId})`],
           ...(multi ? [["region", current().name] as [string, string]] : []),
           ["recipe", info.recipe],
-          ["harness", info.tags[TAGS.localWorkspace] === "true" ? "-" : info.model ? `${info.harness} (${info.model})` : info.harness],
+          ["harness", info.tags[TAGS.localWorkspace] === "true" && !info.tags[TAGS.localClaude] ? "-" : info.model ? `${info.harness} (${info.model})` : info.harness],
           ["state", info.state],
         ];
         const reason = displayStateReason(info.stateReason);
@@ -1545,14 +1574,14 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         const regional = listIn.length > 1;
         // TIER (U13): from the local recipe of the same name, so it is the recipe's current tier, an estimate.
         const tierOf = priced ? await localTiers() : () => undefined;
-        if (opts.json) writeJson(shown.map(({ d, p }) => ({ ...d, ...(d.tags[TAGS.localWorkspace] === "true" ? { harness: null } : {}), unmanaged: isUnmanaged(d), region: recordRegion(d, p), ...(priced ? { tier: tierOrNull(isUnmanaged(d) ? undefined : tierOf(d.recipe)) } : {}) })));
+        if (opts.json) writeJson(shown.map(({ d, p }) => ({ ...d, ...(d.tags[TAGS.localWorkspace] === "true" && !d.tags[TAGS.localClaude] ? { harness: null } : {}), unmanaged: isUnmanaged(d), region: recordRegion(d, p), ...(priced ? { tier: tierOrNull(isUnmanaged(d) ? undefined : tierOf(d.recipe)) } : {}) })));
         else out.write(
           table(
             ["ID", "RECIPE", "HARNESS", ...(priced ? ["TIER"] : []), "STATE", "AGE", "EXPIRES", "ENDPOINT", ...(regional ? ["REGION"] : []), ...(owned ? ["OWNER"] : [])],
             shown.map(({ d, p, provider }) => [
               shortId(d.devboxId),
               isUnmanaged(d) ? `${d.recipe ? `${d.recipe} ` : ""}(unmanaged)` : d.recipe,
-              isUnmanaged(d) || d.tags[TAGS.localWorkspace] === "true" ? "-" : d.harness,
+              isUnmanaged(d) || d.tags[TAGS.localWorkspace] === "true" && !d.tags[TAGS.localClaude] ? "-" : d.harness,
               ...(priced ? [(() => { const t = isUnmanaged(d) ? undefined : tierOf(d.recipe); return t ? tierCell(t) : "-"; })()] : []),
               d.state,
               age(d.createdAt, now),
@@ -2280,8 +2309,40 @@ export async function run(deps: Deps, args: string[]): Promise<number> {
     // invalid choice) are usage errors; help/version keep 0 and our CommanderErrors (init) keep their code.
     if (err instanceof CommanderError) return err.code.startsWith("commander.") && err.exitCode !== 0 ? EXIT.USAGE : err.exitCode;
     const msg = err instanceof Error ? err.message : String(err);
-    deps.out.error(style(deps.out.color).red(`error: ${msg}`) + "\n");
+    deps.out.error(style(deps.out.color).red(`error: ${redactParserError(msg)}`) + "\n");
     if (err instanceof DevboxUnavailable || err instanceof ResumeFailed || err instanceof RegionUnreadable) return err.exitCode;
     return err instanceof UsageError || err instanceof CapabilityError ? EXIT.USAGE : EXIT.FAILED;
   }
+}
+
+function redactParserError(message: string): string {
+  return message
+    .replace(/(unknown option '--?[^=]+)=[\s\S]*$/, "$1=[redacted]'\n")
+    .replace(/sk-ant-[A-Za-z0-9._-]+/g, "[redacted]");
+}
+
+const CLAUDE_STDIN_TIMEOUT_MS = 30_000;
+
+async function readClaudeSetupToken(notice: (message: string) => void): Promise<string> {
+  const hint = "Pass a Claude setup token from claude setup-token on stdin.";
+  const input = process.stdin;
+  if (input.isTTY) throw new UsageError(hint);
+  notice("Reading a Claude setup token from stdin. Close stdin after the token (30-second limit).\n");
+
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), CLAUDE_STDIN_TIMEOUT_MS);
+  let token = "";
+  try {
+    for await (const chunk of addAbortSignal(abort.signal, input)) {
+      token += String(chunk);
+      if (token.length > 1024) throw new UsageError(hint);
+    }
+  } catch {
+    throw new UsageError(abort.signal.aborted ? `Timed out waiting for stdin. ${hint}` : hint);
+  } finally {
+    clearTimeout(timer);
+  }
+  token = token.trim();
+  if (!CLAUDE_SETUP_TOKEN.test(token)) throw new UsageError(hint);
+  return token;
 }
