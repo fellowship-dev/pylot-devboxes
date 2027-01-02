@@ -660,9 +660,9 @@ describe("pylot mcp wait over real HTTP (live check 6b)", { timeout: 3 * STUCK_M
       s.provider.endpoints.push(id);
       return { baseUrl: base, headers: {} };
     };
-    // `patient` stretches the limits of the calls from then on, so that a busy machine cannot reach one before the turn ends.
+    // `patient` gives the calls from then on a minute more, also if the limit is spent before the stream opens, as on a busy machine.
     const pace = { patient: false };
-    const clock: Clock = { now: realClock.now, sleep: (ms, signal) => realClock.sleep(pace.patient ? ms * 1000 : ms, signal) };
+    const clock: Clock = { now: realClock.now, sleep: (ms, signal) => realClock.sleep(pace.patient ? ms + 60_000 : ms, signal) };
     const c = await connect(s, { client, env, clock, runtimeClient: (e) => httpRuntimeClient(e) });
     const collector = setInterval(gc, 25);
     return {
