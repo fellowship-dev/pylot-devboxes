@@ -81,9 +81,10 @@ Everything the receiver stores:
 | How many new identifiers, writes and deletions there were per day, to limit abuse, and whether the daily cleanup ran. No identifiers | 35 days |
 | A mark that the database is about to be restored. No identifiers | until the restore, which removes it, or 35 days if the restore does not happen |
 | Whether the receiver is open or closed for maintenance, and how often that changed. No identifiers | always |
-| While a restore or a change of the tables keeps it closed: which of the two, since when, and whether its work is confirmed. No identifiers | until the receiver opens again |
+| While a restore or a change of the tables keeps it closed: which of the two, since when, whether a restore was sent, and whether the work is confirmed. No identifiers | until the receiver opens again |
+| While a restore keeps it closed: a copy of the deletion markers, with their identifiers | until the receiver opens again, and each marker no longer than its own 40 days |
 
-Cloudflare can recover any earlier state of the database for up to 30 more days, so a row can exist for up to 65 days in all, and a deletion marker for up to 70. After such a recovery the receiver stays closed until the deletions have been applied again. For that time the maintainers hold a private copy of the deletion markers outside the receiver, and delete it when the receiver opens.
+Cloudflare can recover any earlier state of the database, and of the copy made for a restore, for up to 30 more days, so a row can exist for up to 65 days in all, and a deletion marker for up to 70. After such a recovery the receiver stays closed until the deletions have been applied again. For that time the maintainers also hold a private copy of the deletion markers on their own computer, and delete it when the receiver opens.
 
 Exact figures exist only in the receiver, where they expire with the rows. Fellowship also keeps dated summaries in its private project records. They are not deleted. They hold no identifiers, and this is all they can hold:
 
