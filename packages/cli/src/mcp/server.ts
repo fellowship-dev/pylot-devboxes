@@ -330,10 +330,13 @@ export function createMcpServer(deps: McpDeps): McpServerHandle {
     } finally {
       ticker.abort();
     }
-    // After the result is on its way: counting never delays or changes it.
     if (deps.counts) {
+      // What this call started is noted before the answer: whoever gets that can ask for the end at once, on the command line too. It is
+      // one small local file, never waited for and never sent here. Everything else comes after the result is on its way.
+      const first = reached?.began !== undefined;
+      if (first) count(config, reached, standing);
       setImmediate(() => {
-        count(config, reached, standing);
+        if (!first) count(config, reached, standing);
         void deps.counts!.flush();
       });
     }

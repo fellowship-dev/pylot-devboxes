@@ -11,7 +11,7 @@ another address is seen too. Enabling goes through a real pseudo-terminal.
 The state is in the home directory of the operating system account, which no
 variable moves, so this runs only in a disposable Linux box or CI account.
 Without --tarball it packs this checkout first (run `npm run build` before).
-It takes about 6 minutes, and twice that on a machine that also runs the tests.
+It takes about 7 minutes, and twice that on a machine that also runs the tests.
 """
 
 import argparse
@@ -162,6 +162,22 @@ if (process.env.CHECK_AT === "before") http.request = (...args) => { stop(); ret
 else http.ClientRequest.prototype.end = function (...args) { if (this.path === "/v1/day") stop(); return end.apply(this, args); };
 syncBuiltinESMExports();
 """
+# Suspends a command just before it makes its key, or just before it stores the choice.
+HALT_MJS = """
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const { writeFileSync, renameSync } = fs;
+let done = false;
+const halt = (at, file) => {
+  if (done || process.env.CHECK_AT !== at || !(at === "key" ? /\\/enrollment\\.key-/ : /\\/state\\.json$/).test(String(file))) return;
+  done = true;
+  writeFileSync(process.env.CHECK_HALT, String(process.pid));
+  process.kill(process.pid, "SIGSTOP");
+};
+fs.writeFileSync = (file, ...rest) => { halt("key", file); return writeFileSync(file, ...rest); };
+fs.renameSync = (from, to) => { halt("store", to); return renameSync(from, to); };
+syncBuiltinESMExports();
+"""
 # A paused process around another one that records, as `try --live` wraps the Cloudflare client.
 PAUSED_MJS = """
 import { execFileSync } from "node:child_process";
@@ -228,11 +244,11 @@ for (;;) {
 
 
 class Receiver:
-    """Records requests. `mode` is an HTTP status, or "hang". `late` holds the answer to a summary back until it is set."""
+    """Records requests. `mode` is an HTTP status, or "hang". `late` holds the answer to a summary back until it is set, and `delete_delay` that to a deletion for as many seconds."""
 
     def __init__(self):
         self.seen, self.mode, self.server = [], 204, None
-        self.delete_mode, self.late = None, None
+        self.delete_mode, self.late, self.delete_delay = None, None, 0
         self.port = self.start(0)
 
     def start(self, port):
@@ -247,6 +263,7 @@ class Receiver:
                 mode = outer.mode
                 if self.path == "/v1/delete":
                     mode = outer.delete_mode or mode
+                    time.sleep(outer.delete_delay)
                 elif outer.late:
                     outer.late.wait(10)
                 if mode == "hang":
@@ -297,8 +314,8 @@ class Home:
         r.trace = trace.read_text(errors="replace") if strace else ""
         return r
 
-    def terminal(self, args, answer, env=None):
-        """Runs a command on a pseudo-terminal. `answer` gets the screen and returns what to type."""
+    def terminal(self, args, answer, env=None, meanwhile=None):
+        """Runs a command on a pseudo-terminal. `answer` gets the screen and returns what to type. With `meanwhile`, the command is suspended while that is typed and while `meanwhile` runs."""
         pid, fd = pty.fork()
         if pid == 0:
             os.chdir(self.dir / "project")
@@ -316,7 +333,14 @@ class Home:
                 screen += chunk
             if not typed and b"and press Enter" in screen:
                 typed = True
+                if meanwhile:
+                    os.kill(pid, signal.SIGSTOP)
+                    while "State:\tT" not in Path(f"/proc/{pid}/status").read_text():
+                        time.sleep(0.005)
                 os.write(fd, answer(screen.decode()).encode() + b"\n")
+                if meanwhile:
+                    meanwhile()
+                    os.kill(pid, signal.SIGCONT)
         os.close(fd)
         return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), screen.decode(errors="replace")
 
@@ -448,7 +472,7 @@ def main():
     screen = turn_on()
     check(all(text in screen for text in ("local test receiver, not Fellowship", "fail_stage", "Cloudflare account administrators can read rows", "cannot detect one that controls a terminal", "already running as your account")),
           "the screen shows the recipient, the fields and the limits first", screen)
-    check(sorted(f.name for f in STATE.iterdir()) == ["enrollment.key", "state.json"] and all(f.stat().st_mode & 0o777 == 0o600 for f in STATE.iterdir()), "the two files are private")
+    check(re.fullmatch(r"enrollment\.key-[0-9a-f]{16} state\.json", " ".join(sorted(f.name for f in STATE.iterdir()))) and all(f.stat().st_mode & 0o777 == 0o600 for f in STATE.iterdir()), "the two files are private")
     helped = user.run(["devbox", "analytics", "--help"], endpoint).stdout.decode()
     shown = [line.strip() for line in screen.replace("\r", "").split("For example:")[0].splitlines() if line.startswith("  ")]
     check(len(shown) > 18 and all(line in helped for line in shown) and "35 days" in helped and "100 days after labelling" in helped and "copy of the in-force deletion markers, with their identifiers" in helped and "indefinitely in its private project records" in helped and "at least five installations share it" in helped, "help shows every purpose and field that the screen shows", shown)
@@ -747,6 +771,82 @@ def main():
     command.wait(20)
     check(r.returncode == 1 and not receiver.take() and not left(), "one that looks at the choice once more sends nothing when it goes on, and clears what it left", f"{r.stderr} {left()}")
 
+    section("Turned off while a reset or an enable is suspended")
+    (work / "halt.mjs").write_text(HALT_MJS)
+    for what in ("reset", "enable"):
+        for at in ("key", "store"):
+            # A lock that is old is not respected, so the second `delete` takes it over from the suspended one.
+            for how in (["disable"], ["delete"], ["delete", "old", "delete"]):
+                off()
+                old = None
+                if what == "reset":
+                    turn_on()
+                    user.run(act, endpoint)
+                    old = state()["secret"]
+                receiver.take()
+                log = work / "halt"
+                log.unlink(missing_ok=True)
+                env = {**endpoint, "NODE_OPTIONS": f"--import={work / 'halt.mjs'}", "CHECK_HALT": str(log), "CHECK_AT": at}
+                over = {}
+                def other():
+                    over["r"] = user.terminal(enable, code_on, env) if what == "enable" else (lambda r: (r.returncode, (r.stdout + r.stderr).decode()))(user.run(["devbox", "analytics", "reset"], env))
+                thread = threading.Thread(target=other)
+                thread.start()
+                until = time.monotonic() + 30
+                while time.monotonic() < until and not (log.exists() and log.read_text()):
+                    time.sleep(0.005)
+                pid = int(log.read_text())
+                while "State:\tT" not in Path(f"/proc/{pid}/status").read_text():
+                    time.sleep(0.005)
+                said = []
+                for step in how:
+                    if step == "old":
+                        if (STATE / "lock").exists():
+                            os.utime(STATE / "lock", (1, 1))
+                    else:
+                        r = user.run(["devbox", "analytics", step], endpoint)
+                        said.append((step, r.returncode, (r.stdout + r.stderr).decode()))
+                status = lambda: user.run(["devbox", "analytics", "status"], endpoint).stdout.decode()
+                before = status()
+                os.kill(pid, signal.SIGCONT)
+                thread.join(30)
+                code, text = over["r"]
+                later = status()
+                user.run(act, endpoint)
+                sent = [s["path"] for s in receiver.take()]
+                name = f"{what} suspended before it {'makes its key' if at == 'key' else 'stores its choice'}, then {' and '.join(s for s in how if s != 'old')}"
+                check(before.startswith("usage counts: off") and later.startswith("usage counts: off") and "/v1/day" not in sent, f"{name} ({', '.join(str(c) for _, c, _ in said)}): counts are off and stay off, and nothing is sent", f"{said} {text} {later} {sent}")
+                check(code == 1 and ("turned off" in text or "held up" in text) and "Cannot read" not in text and "ENOENT" not in text, "and it says so and exits 1", text[-400:])
+                if old:
+                    check(any(old in t for *_, t in said) or old in text or "/v1/delete" in sent or old in (STATE / "state.json").read_text(), "and the code of what was sent is not lost", f"{said} {text}")
+    for how in (["disable"], ["delete", "--code", "ab" * 32]):
+        off()
+        receiver.take()
+        said = []
+        code, text = user.terminal(enable, code_on, endpoint, lambda: said.append(user.run(["devbox", "analytics", *how], endpoint)))
+        later = status()
+        user.run(act, endpoint)
+        sent = [s["path"] for s in receiver.take()]
+        check(said[0].returncode == 0 and code == 1 and "held up" in text and later.startswith("usage counts: off") and "/v1/day" not in sent,
+              f"a code typed while enable is suspended at its prompt, then {how[0]}: counts stay off, enable says so and exits 1, and nothing is sent", f"{said} {text[-400:]} {later} {sent}")
+    code, text = user.terminal(enable, lambda screen: (user.run(["devbox", "analytics", "disable"], endpoint), code_on(screen))[1], endpoint)
+    check(code == 0 and status().startswith("usage counts: on"), "a code typed after disable said off, in an enable that was already at its prompt, is a new choice", text[-400:])
+    secret = state()["secret"]
+    away = STATE.with_name("analytics.removed-0123456789ab")
+    STATE.rename(away)  # As a `disable` leaves it that is killed just then.
+    kept, asked, cleared = (user.run(["devbox", "analytics", step], endpoint) for step in ("status", "delete", "disable"))
+    check(str(away).encode() in kept.stdout and b"nothing" not in kept.stdout and asked.returncode == 1 and b"analytics disable" in asked.stderr, "status names the directory that a killed disable leaves, and delete points to disable", kept.stdout + asked.stderr)
+    check(cleared.returncode == 0 and secret.encode() in cleared.stdout and not away.exists() and b"kept on this machine: nothing" in user.run(["devbox", "analytics", "status"], endpoint).stdout, "and disable removes it and prints the code", cleared.stdout)
+    receiver.take()
+    turn_on()
+    user.run(act, endpoint)
+    check(len(receiver.take()) == 1, "a new enable after all that counts")
+    (STATE / "lock").write_text("another process")
+    r = user.run(["devbox", "analytics", "preview"], endpoint)
+    (STATE / "lock").unlink()
+    check(r.returncode == 0 and b"could not be read right now" in r.stderr and b"are off" not in r.stderr and json.loads(r.stdout)["id"] == "0" * 32, "preview behind a lock that is not let go says that it could not read the state", r.stderr)
+    off()
+
     section("Paused while another command records")
     turn_on()
     (work / "paused.mjs").write_text(PAUSED_MJS)
@@ -812,6 +912,65 @@ def main():
     receiver.delete_mode = None
     r = user.run(["devbox", "analytics", "delete"], endpoint)
     check(r.returncode == 0 and len(receiver.take()) == 2 and not STATE.exists(), "a repeat after the receiver is back finishes it", r.stderr)
+
+    section("The time that disable, delete, reset and enable take here")
+    # What the program needs to start is not theirs: `status` does nothing else.
+    starting = min(user.run(["devbox", "analytics", "status"], endpoint).seconds for _ in range(5))
+    print(f"      status takes {starting:.2f} s")
+    turn_on()
+    user.run(act, endpoint)
+    receiver.take()
+    receiver.delete_delay = 2.4
+    r = user.run(["devbox", "analytics", "delete"], endpoint)
+    receiver.delete_delay = 0
+    check(r.returncode == 0 and len(receiver.take()) == 1 and not STATE.exists() and r.seconds - starting - 2.4 <= 2, f"delete waits for a 204 that takes 2.4 s and exits 0 after {r.seconds:.2f} s", r.stderr)
+    for what, code, says in (("disable", 0, b""), ("reset", 1, b"nothing changed"), ("delete", 1, b"usage counts are off, but")):
+        turn_on()
+        user.run(act, endpoint)
+        receiver.take()
+        before = state()
+        (STATE / "lock").write_text("another process")
+        r = user.run(["devbox", "analytics", what], endpoint)
+        check(r.returncode == code and says in r.stderr and not receiver.take() and r.seconds - starting <= 2.1, f"{what} behind a lock that is not let go exits {code} after {r.seconds:.2f} s", r.stdout + r.stderr)
+        if what == "reset":
+            check(state() == before, "and the identifier is the last one", state())
+        else:
+            (STATE / "lock").unlink(missing_ok=True)
+            user.run(act, endpoint)
+            check(not receiver.take() and user.run(["devbox", "analytics", "status"], endpoint).stdout.startswith(b"usage counts: off"), "and counts are off, also once the lock is free")
+        (STATE / "lock").unlink(missing_ok=True)
+        off()
+    turn_on()
+    (STATE / "state.json").write_text("{}")
+    (STATE / "lock").write_text("another process")
+    begun = time.monotonic()
+    got, screen = user.terminal(enable, code_on, endpoint)
+    took = time.monotonic() - begun
+    check(got == 1 and "so they stay off" in screen and json.loads((STATE / "state.json").read_text()) == {} and took - starting <= 2.5, f"enable behind it exits 1 after {took:.2f} s, and counts stay off", screen[-300:])
+    off()
+
+    section("A 410 while another process has the lock")
+    turn_on()
+    receiver.mode, receiver.late = 410, threading.Event()
+    sending = subprocess.Popen(["pylot", *act], cwd=user.dir / "project", env={**user.env, **endpoint}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    until = time.monotonic() + 20
+    while not receiver.seen and time.monotonic() < until:
+        time.sleep(0.005)
+    (STATE / "lock").write_text("another process")
+    receiver.late.set()
+    sending.wait(20)
+    receiver.mode, receiver.late = 204, None
+    check(len(receiver.take()) == 1 and (STATE / "state.json").exists(), "the choice could not be removed")
+    (STATE / "lock").unlink()
+    forgotten = state()
+    forgotten.pop("today", None)
+    (STATE / "state.json").write_text(json.dumps(forgotten))
+    for command in (act, ["mcp"]):
+        user.run(command, endpoint, stdin=mcp_in if command == ["mcp"] else None)
+    r = user.run(["devbox", "analytics", "status"], endpoint)
+    check(not receiver.take() and b"off (the receiver said that this identifier was deleted)" in r.stdout, "and still no process sends under that identifier once the lock is free", r.stdout)
+    off()
+    check(not STATE.exists(), "disable removes what was left")
 
     section("A deletion that fails while a 410 is on its way")
     turn_on()

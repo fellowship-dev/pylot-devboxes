@@ -1912,6 +1912,22 @@ describe("opt-in counts", () => {
     expect(JSON.stringify((await t.call("turn", { devbox: ID_A, turn: TURN })).structuredContent)).not.toContain(ENDED);
   });
 
+  it("has noted what a call started by the time its answer arrives, and everything else after that", async () => {
+    const notes: Reached[] = [];
+    const t = await counting({ note: (e: Reached) => void notes.push(e) });
+    t.provider.set(ID_A, { runtime: { version: "2.1.0", capabilities: ["status.runtime", "turn.sse.resume", "exec"] } });
+    for (const [name, args, began] of [["prompt", { devbox: ID_A, text: "private words" }, TURN], ["exec", { devbox: ID_A, argv: ["true"] }, EXEC_ID], ["up", { recipe: "web" }, `boot:${NEW_ID}`]] as const) {
+      await t.call(name, args);
+      expect(notes.splice(0).map((e) => e.began).filter(Boolean), name).toEqual([began]);
+      await flush();
+      expect(notes.splice(0), name).toEqual([]);
+    }
+    await t.call("down", { devbox: NEW_ID });
+    expect(notes.splice(0)).toEqual([]);
+    await flush();
+    expect(notes).toMatchObject([{ did: "cleanup" }]);
+  });
+
   it("repeating what another call asked for, perhaps while counts were off, is no operation and no stop of its own", async () => {
     const t = await counting();
     t.provider.set(ID_A, { state: "terminating" });
