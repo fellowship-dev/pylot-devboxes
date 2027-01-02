@@ -1,5 +1,6 @@
 // D1 and KV. Every value reaches SQL as a bound parameter, because Cloudflare
 // keeps the text of D1 queries for its own query metrics.
+import { gate } from "./gate.mjs";
 import { BOOLEANS, ENUMS, SCHEMA, routeName, surfaceName, toRow, utcDay } from "./payload.mjs";
 
 export const DAY_ROWS_DAYS = 35;
@@ -128,6 +129,18 @@ async function listAll(env, prefix, use) {
   return total;
 }
 
+/** `{ id: until }` of every deletion that D1 or KV has, with the later expiry of the two. Throws rather than leave one out. */
+export async function deletions(env) {
+  const found = {};
+  const add = (id, until) => {
+    if (!Number.isSafeInteger(until)) throw new Error("A deletion record has no second at which it ends");
+    found[id] = Math.max(found[id] ?? 0, until);
+  };
+  for (const { id, until } of (await env.DB.prepare("SELECT id, until FROM deleted").all()).results) add(id, until);
+  await listAll(env, TOMBSTONE, keys => keys.forEach(key => add(key.id, key.expiration)));
+  return found;
+}
+
 /** Puts KV's deletions and labels back into D1, which a restore may have undone. */
 async function reapply(env) {
   const labels = await listAll(env, LABEL, keys => env.DB.prepare(
@@ -166,6 +179,7 @@ export async function settle(env) {
 /** The daily schedule. Logs are off, so its mark is how an operator sees that it works. */
 export async function maintain(env) {
   await settle(env);
+  await gate(env, { expire: true }); // the copy a restore holds ends like the records it was made from
   await env.DB.prepare("INSERT OR REPLACE INTO counters (day, name, n) VALUES (?1, 'maintenance', 1)").bind(utcDay()).run();
 }
 
@@ -173,18 +187,31 @@ export async function maintain(env) {
 // the window, `fail_stage` from the last of them. How it began and its first
 // useful day are anchored on every row (see ANCHOR), so they reach further back
 // than the rows do, and an install that was useful before is not a new one.
+//
+// A row can be older than a rule in payload.mjs. So what the figures promise about
+// each other is made true here, whatever the rows say: a useful day is a ready one,
+// and a time counts only on a useful day.
 const USEFUL = "(useful_command | useful_turn | artifact)";
 const PER_INSTALL = `SELECT d.id AS id, COALESCE(l.label, 'unlabelled') AS cohort,
     MIN(d.start) AS start, MIN(d.install) AS install,
     substr(MAX(d.day || d.fail_stage), 11) AS fail_stage,
     MAX(d.route & 1) | MAX(d.route & 2) | MAX(d.route & 4) AS route,
     MAX(d.surface & 1) | MAX(d.surface & 2) AS surface,
-    MAX(d.mcp_ops) AS mcp_ops, MAX(d.ttfu) AS ttfu,
-    MAX(d.create_attempted) AS create_attempted, MAX(d.ready) AS ready, MAX${USEFUL} AS useful,
+    MAX(d.mcp_ops) AS mcp_ops, MAX(CASE WHEN ${USEFUL} THEN d.ttfu ELSE 0 END) AS ttfu,
+    MAX(d.create_attempted) AS create_attempted, MAX(d.ready | ${USEFUL}) AS ready, MAX${USEFUL} AS useful,
     MAX(d.artifact) AS artifact, MAX(d.cleanup) AS cleanup, MIN(d.first_useful) AS first_useful,
     MAX(${USEFUL} AND d.day > d.first_useful AND d.day <= date(d.first_useful, '+${RETURN_DAYS} days')) AS returned
   FROM days d LEFT JOIN labels l ON l.id = d.id
   WHERE d.day BETWEEN ?1 AND ?2 GROUP BY d.id`;
+
+// The same for a value that is no longer, or never was, in its list. An identifier
+// whose beginning is not known is not counted as a first enrollment.
+const listed = (key, value, otherwise) => ENUMS[key].includes(value) ? value : otherwise;
+const within = (key, i) => Math.min(Math.max(i, 0), ENUMS[key].length - 1);
+const inLists = row => ({
+  ...row, start: listed("start", row.start, "rotation"), install: listed("install", row.install, "unknown"),
+  fail_stage: listed("fail_stage", row.fail_stage, "unknown"), mcp_ops: within("mcp_ops", row.mcp_ops), ttfu: within("ttfu", row.ttfu),
+});
 const FUNNEL = ["create_attempted", "ready", "useful", "artifact", "cleanup"];
 
 const GAPS = [
@@ -204,7 +231,7 @@ const GAPS = [
 export async function readout(env, cohort) {
   await settle(env);
   const today = utcDay(), from = utcDay(1 - WINDOW_DAYS), mature = utcDay(-RETURN_DAYS);
-  const inWindow = (await env.DB.prepare(PER_INSTALL).bind(from, today).all()).results;
+  const inWindow = (await env.DB.prepare(PER_INSTALL).bind(from, today).all()).results.map(inLists);
   const installs = inWindow.filter(row => cohort === "all" || row.cohort === cohort);
   // Everything except `observed`, `by_start` and `continuations` is about first enrollments.
   const enrolled = installs.filter(row => row.start === "enrollment");
@@ -218,7 +245,7 @@ export async function readout(env, cohort) {
     const rows = installs.filter(row => row.start === start);
     return { ids: rows.length, with_useful: size(rows, row => row.useful) };
   };
-  const first = enrolled.filter(row => row.first_useful >= from);
+  const first = enrolled.filter(row => row.useful && row.first_useful >= from);
 
   const marks = (await env.DB.prepare("SELECT day, name, n FROM counters ORDER BY day").all()).results;
   const gaps = [...GAPS];

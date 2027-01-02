@@ -18,7 +18,7 @@ const KEYS = ["v", "id", "day", ...Object.keys(ENUMS), ...BOOLEANS];
 const ROUTE_BITS = { unknown: 0, cloudflare: 1, aws: 2, local: 4, mixed: 7 };
 const SURFACE_BITS = { cli: 1, mcp: 2, both: 3 };
 export const routeName = bits => Object.keys(ROUTE_BITS).find(name => ROUTE_BITS[name] === bits) ?? "mixed";
-export const surfaceName = bits => Object.keys(SURFACE_BITS).find(name => SURFACE_BITS[name] === bits);
+export const surfaceName = bits => Object.keys(SURFACE_BITS).find(name => SURFACE_BITS[name] === bits) ?? "both";
 
 /** The UTC day `offset` days from now, as YYYY-MM-DD. */
 export const utcDay = (offset = 0) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
@@ -32,8 +32,8 @@ export const isHex = (value, length) => typeof value === "string" && value.lengt
 
 /**
  * What Pylot itself keeps true in every report: a useful result needs a devbox
- * that was ready, and the time to the first one is reported with it. A merge and
- * the readout only add to what a day says, so neither can undo this.
+ * that was ready, and the time to the first one is reported with it. Rows stored
+ * before this rule may not keep it, so the readout does not rely on it.
  */
 function consistent(body) {
   const useful = USEFUL.some(key => body[key]);

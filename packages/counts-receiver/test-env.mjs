@@ -59,13 +59,12 @@ function kv() {
 }
 
 function gates() {
-  const objects = new Map();
+  const objects = new Map(), stored = new Map();
   const create = () => {
-    const stored = new Map();
-    return new Gate({ storage: { kv: { get: key => stored.get(key), put: (key, value) => { stored.set(key, value); } } } });
+    return new Gate({ storage: { kv: { get: key => stored.get(key), put: (key, value) => { stored.set(key, structuredClone(value)); }, delete: key => stored.delete(key) } } });
   };
   return {
-    failing: false,
+    failing: false, stored,
     idFromName: name => name,
     get(id) {
       if (!objects.has(id)) objects.set(id, create());

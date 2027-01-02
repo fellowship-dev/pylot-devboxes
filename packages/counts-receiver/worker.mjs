@@ -2,7 +2,7 @@
 // beyond the ones named here, logs nothing, and answers with fixed text only.
 import { hasExactly, idOf, isHex, sha256, validDay } from "./payload.mjs";
 import { gate, whileOpen } from "./gate.mjs";
-import { COHORTS, LABELS, deleteId, maintain, purge, readout, setLabel, settle, storeDay } from "./store.mjs";
+import { COHORTS, LABELS, deleteId, deletions, maintain, purge, readout, setLabel, settle, storeDay } from "./store.mjs";
 
 export { Gate } from "./gate.mjs";
 
@@ -90,8 +90,9 @@ async function read(request, env, query) {
 /**
  * `{}` reads the gate and `{"open"}` opens or closes it. `{"hold"}` closes it for
  * one restore or migration, and answers with the generation in `changes`. From
- * then on only that generation is heard: `ready` once the work in the database is
- * confirmed, and after that `open`.
+ * then on only that generation is heard: `copy` keeps the deletion records in the
+ * gate's object, `sending` says that a restore is about to be sent and needs that
+ * copy, `ready` that the work in the database is confirmed, and after that `open`.
  */
 async function setGate(request, env) {
   const body = await readBody(request);
@@ -100,11 +101,20 @@ async function setGate(request, env) {
     || hasExactly(body, ["hold"]) && HOLDS.includes(body.hold)
     || Number.isSafeInteger(body?.generation) && (
       hasExactly(body, ["open", "generation"]) && body.open === true
-      || hasExactly(body, ["ready", "generation"]) && body.ready === true
+      || ["copy", "sending", "ready"].some(key => hasExactly(body, [key, "generation"]) && body[key] === true)
       || hasExactly(body, ["hold", "generation"]) && HOLDS.includes(body.hold));
   if (!valid) return 400;
-  const state = await gate(env, body);
+  const { copy, ...change } = body;
+  const state = await gate(env, copy ? { ...change, records: await deletions(env) } : change);
   return state ? json(state) : 409;
+}
+
+/** The deletion records that the restore holding the gate kept, for the operator who finishes it. */
+async function copyOf(request, env) {
+  const body = await readBody(request);
+  if (!hasExactly(body, ["generation"]) || !Number.isSafeInteger(body.generation)) return 400;
+  const records = await gate(env, { read: true, generation: body.generation });
+  return records ? json(records) : 409;
 }
 
 const ROUTES = {
@@ -112,6 +122,7 @@ const ROUTES = {
   "/v1/delete": { method: "POST", run: remove },
   "/v1/readout": { method: "GET", run: read, token: "READOUT_TOKEN" },
   "/v1/admin/gate": { method: "POST", run: setGate, token: "ADMIN_TOKEN" },
+  "/v1/admin/gate/copy": { method: "POST", run: copyOf, token: "ADMIN_TOKEN" },
   "/v1/admin/label": { method: "POST", run: label, token: "ADMIN_TOKEN" },
   "/v1/admin/purge": { method: "POST", run: purgeLabel, token: "ADMIN_TOKEN" },
   "/v1/admin/reapply-deletions": { method: "POST", run: async (_, env) => json(await settle(env)), token: "ADMIN_TOKEN" },

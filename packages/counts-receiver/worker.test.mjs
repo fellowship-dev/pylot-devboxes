@@ -328,7 +328,8 @@ test("a restore holds the gate: nobody else can open it, close it or start anoth
   assert.deepEqual(await gateAnswer({}), held);
   assert.deepEqual([await send(1), await readoutStatus()], [503, 503]);
 
-  assert.deepEqual(await gateAnswer({ ready: true, generation: 1 }), { ...held, hold: { ...held.hold, ready: true } });
+  assert.equal((await gateAnswer({ copy: true, generation: 1 })).hold.copied, 0);
+  assert.deepEqual(await gateAnswer({ ready: true, generation: 1 }), { ...held, hold: { ...held.hold, ready: true, copied: 0 } });
   for (const change of refused.slice(0, 7)) assert.equal(await gateAnswer(change), 409, JSON.stringify(change));
   assert.deepEqual([await send(1), await readoutStatus()], [503, 503]);
   assert.deepEqual(await gateAnswer({ open: true, generation: 1 }), { open: true, changes: 2 });
@@ -344,6 +345,7 @@ test("whoever looked at the gate before a restore cannot open it during or after
   const { changes: seen } = await gateAnswer({ open: false }); // an operator begins to verify
   const { changes: generation } = await gateAnswer({ hold: "restore" });
   assert.equal(await gateAnswer({ open: true, generation: seen }), 409);
+  await gateAnswer({ copy: true, generation });
   await gateAnswer({ ready: true, generation });
   assert.equal(await gateAnswer({ open: true, generation: seen }), 409);
   await gateAnswer({ open: true, generation });
@@ -358,12 +360,13 @@ test("an abandoned restore can be taken over by its number after ten minutes, by
   assert.equal(await gateAnswer({ hold: "restore", generation: 0 }), 409); // nothing to take over
   assert.deepEqual(await gateAnswer({}), { open: true, changes: 0 });
   await gateAnswer({ hold: "restore" });
+  await gateAnswer({ copy: true, generation: 1 });
   mock.timers.setTime(START + 599_000);
   assert.equal(await gateAnswer({ hold: "restore", generation: 1 }), 409);
   mock.timers.setTime(START + 600_000);
   assert.equal(await gateAnswer({ hold: "restore" }), 409); // not without the number
   assert.equal(await gateAnswer({ open: true, generation: 1 }), 409); // and time alone opens nothing
-  const taken = { open: false, changes: 2, hold: { for: "restore", ready: false, since: START / 1000 + 600 } };
+  const taken = { open: false, changes: 2, hold: { for: "restore", ready: false, since: START / 1000 + 600, copied: 0 } };
   assert.deepEqual(await gateAnswer({ hold: "restore", generation: 1 }), taken);
   assert.equal(await gateAnswer({ hold: "restore", generation: 1 }), 409);
   for (const change of [{ ready: true, generation: 1 }, { open: true, generation: 1 }, { open: true, generation: 2 }]) {
@@ -371,6 +374,99 @@ test("an abandoned restore can be taken over by its number after ten minutes, by
   }
   await gateAnswer({ ready: true, generation: 2 });
   assert.deepEqual(await gateAnswer({ hold: "restore", generation: 2 }), { ...taken, changes: 3 }); // confirmed: no wait
+});
+
+const copyOf = async generation => { const r = await admin(env, "/v1/admin/gate/copy", { generation }); return r.status === 200 ? r.json() : r.status; };
+
+test("no restore is sent, and no restore's gate opens, without the deletion records from before it", async () => {
+  await gateAnswer({ hold: "restore" });
+  const closed = async () => {
+    assert.equal(await copyOf(1), 409);
+    for (const change of [{ sending: true, generation: 1 }, { ready: true, generation: 1 }, { open: true, generation: 1 }]) {
+      assert.equal(await gateAnswer(change), 409, JSON.stringify(change));
+    }
+  };
+  await closed();
+  env.DELETED.failing = true; // the records cannot all be listed, so there is no copy
+  assert.equal(await gateAnswer({ copy: true, generation: 1 }), 503);
+  env.DELETED.failing = false;
+  env.DB.query("INSERT INTO deleted VALUES ('a', '2027-04-10')"); // nor with one whose end is not known
+  assert.equal(await gateAnswer({ copy: true, generation: 1 }), 503);
+  env.DB.query("DELETE FROM deleted");
+  await closed();
+  mock.timers.setTime(START + 600_000);
+  await gateAnswer({ hold: "restore", generation: 1 }); // a take-over makes none either
+  assert.equal(await gateAnswer({ ready: true, generation: 2 }), 409);
+  assert.equal(await gateAnswer({ copy: true, generation: 1 }), 409);
+  assert.equal((await gateAnswer({ copy: true, generation: 2 })).hold.copied, 0);
+  for (const change of ["sending", "ready", "open"]) assert.notEqual(await gateAnswer({ [change]: true, generation: 2 }), 409, change);
+});
+
+test("the deletion records from before a restore survive it and the operator who made them", async () => {
+  await send(1); await send(2); await send(3);
+  const saved = snapshot();
+  for (const n of [1, 2]) await post(env, "/v1/delete", { secret: secret(n) });
+  env.DB.query("UPDATE deleted SET until = until + 7 WHERE id = ?", idOf(1)); // the later expiry counts, in either store
+  env.DB.query("UPDATE deleted SET until = until - 7 WHERE id = ?", idOf(2));
+  env.DB.query("INSERT INTO deleted VALUES ('over', ?)", START / 1000);
+  const until = START / 1000 + 40 * 86_400, records = { [idOf(1)]: until + 7, [idOf(2)]: until };
+  await gateAnswer({ hold: "restore" });
+  const state = await gateAnswer({ copy: true, generation: 1 });
+  assert.equal(state.hold.copied, 2);
+  assert.doesNotMatch(JSON.stringify(await gateAnswer({})), /[0-9a-f]{32}/); // the state of the gate names nobody
+  await gateAnswer({ sending: true, generation: 1 });
+  restore(saved);
+  env.DELETED.entries.clear(); // and nothing of them is left anywhere else
+  assert.equal((await gateAnswer({ copy: true, generation: 1 })).hold.copied, 2); // a second look only adds
+
+  mock.timers.setTime(START + 600_000); // that operator never comes back
+  assert.equal((await gateAnswer({ hold: "restore", generation: 1 })).hold.copied, 2);
+  assert.deepEqual(await copyOf(2), records);
+  assert.deepEqual([await copyOf(1), await copyOf(3)], [409, 409]);
+  await gateAnswer({ ready: true, generation: 2 });
+  assert.deepEqual(await copyOf(2), records);
+  await gateAnswer({ open: true, generation: 2 });
+  assert.deepEqual([await copyOf(2), await copyOf(3)], [409, 409]);
+  assert.deepEqual([...env.GATE.stored.keys()], ["gate"]); // it goes when the gate opens
+  await gateAnswer({ hold: "restore" });
+  assert.equal(await copyOf(4), 409); // and does not pass for the next restore's
+});
+
+test("a restore that was sent stays on record until it is confirmed, whoever holds the gate", async () => {
+  await gateAnswer({ hold: "migration" });
+  await gateAnswer({ copy: true, generation: 1 });
+  const sent = { generation: 1, at: START / 1000 };
+  assert.deepEqual((await gateAnswer({ sending: true, generation: 1 })).hold.sent, sent);
+  mock.timers.setTime(START + 600_000);
+  assert.deepEqual((await gateAnswer({ hold: "restore", generation: 1 })).hold.sent, sent);
+  assert.equal(await gateAnswer({ sending: true, generation: 1 }), 409); // the first operator wakes up too late to send
+  mock.timers.setTime(START + 1_200_000);
+  assert.deepEqual((await gateAnswer({ hold: "restore", generation: 2 })).hold.sent, sent);
+  const confirmed = await gateAnswer({ ready: true, generation: 3 });
+  assert.deepEqual([confirmed.hold.ready, "sent" in confirmed.hold], [true, false]);
+  const again = await gateAnswer({ sending: true, generation: 3 }); // another restore has to be confirmed anew
+  assert.deepEqual([again.hold.ready, again.hold.sent.generation, await gateAnswer({ open: true, generation: 3 })], [false, 3, 409]);
+});
+
+test("the copy of the deletion records ends like the records, also while the gate stays closed", async () => {
+  await post(env, "/v1/delete", { secret: secret(1) });
+  mock.timers.setTime(START + DAY);
+  await post(env, "/v1/delete", { secret: secret(2) });
+  await gateAnswer({ hold: "restore" });
+  await runSchedule(env);
+  assert.deepEqual([...env.GATE.stored.keys()], ["gate"]);
+  await gateAnswer({ copy: true, generation: 1 });
+  mock.timers.setTime(START + 40 * DAY - 1);
+  await runSchedule(env);
+  assert.deepEqual(Object.keys(env.GATE.stored.get("copy")).sort(), [idOf(1), idOf(2)].sort());
+  mock.timers.setTime(START + 40 * DAY);
+  assert.deepEqual(Object.keys(await copyOf(1)), [idOf(2)]); // not given even before the schedule
+  await runSchedule(env);
+  assert.deepEqual(Object.keys(env.GATE.stored.get("copy")), [idOf(2)]);
+  mock.timers.setTime(START + 41 * DAY);
+  await runSchedule(env);
+  assert.deepEqual(env.GATE.stored.get("copy"), {});
+  assert.deepEqual((await gateAnswer({})).hold.copied, 2); // the count is not about anyone
 });
 
 test("rows of the earlier tables move into the present ones, and nothing ends earlier than it did", () => {
@@ -572,11 +668,22 @@ test("how an identifier began is what its earliest day said, also after that day
   assert.deepEqual((await readout(env)).installs.by_start, { enrollment: 0, reset: 0, rotation: 1 });
 });
 
+const shapes = () => ({
+  "installs.by_start": ENUMS.start, "installs.by_install": ENUMS.install, fail_stage: ENUMS.fail_stage, ttfu: ENUMS.ttfu,
+  "mcp.ops_buckets": ENUMS.mcp_ops, route: ENUMS.route, surface: ENUMS.surface, funnel: ["create_attempted", "ready", "useful", "artifact", "cleanup"],
+  return: ["mature_with_useful", "second_useful_day_within_14d", "not_yet_mature"], labels: ["unlabelled", "internal", "synthetic"],
+});
+
 /** Everything that holds between the figures of any readout. The maintainers' reading refuses one where it does not. */
 function assertAgrees(result, where) {
   const { installs, continuations, funnel, mcp, labels, return: back } = result;
   const sum = counts => Object.values(counts).reduce((a, b) => a + b, 0);
   const holds = (test, what) => assert.ok(test, `${where}: ${what} in ${JSON.stringify(result)}`);
+  for (const [part, keys] of Object.entries(shapes())) {
+    const counts = part.split(".").reduce((value, key) => value[key], result);
+    holds(Object.keys(counts).sort().join() === [...keys].sort().join(), `${part} has its keys and no other`);
+    holds(Object.values(counts).every(n => Number.isSafeInteger(n) && n >= 0), `${part} has whole counts`);
+  }
   const enrolled = installs.by_start.enrollment;
   holds(labels[result.cohort] === installs.observed, "the label's count is what was observed");
   holds(sum(installs.by_start) === installs.observed, "the starts add up");
@@ -595,16 +702,69 @@ function assertAgrees(result, where) {
   }
 }
 
-test("no sequence of accepted reports makes the figures of a readout disagree", async () => {
-  let seed = 20_270_101;
-  const random = () => { // mulberry32: the same reports on every run
+/** Random choices that are the same on every run (mulberry32). */
+function chooser(seed) {
+  const random = () => {
     let t = seed = seed + 0x6D2B79F5 | 0;
     t = Math.imul(t ^ t >>> 15, t | 1);
     t ^= t + Math.imul(t ^ t >>> 7, t | 61);
     return ((t ^ t >>> 14) >>> 0) / 4_294_967_296;
   };
-  const pick = list => list[Math.floor(random() * list.length)];
-  const often = chance => random() < chance;
+  return { random, pick: list => list[Math.floor(random() * list.length)], often: chance => random() < chance };
+}
+
+/** Writes a row straight into the database, past every check of a report. */
+const storeRow = row => env.DB.query(`INSERT OR REPLACE INTO days (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => "?")})`, ...Object.values(row));
+
+test("a row from before a rule for reports neither breaks the readout nor is changed", async () => {
+  const plain = { day: today(), start: "enrollment", install: "new_profile", route: 1, surface: 1, create_attempted: 1, ready: 0, useful_command: 0, useful_turn: 0, artifact: 0, cleanup: 0, fail_stage: "none", mcp_ops: 0, ttfu: 0, first_useful: null };
+  storeRow({ ...plain, id: idOf(1), useful_command: 1, ttfu: 2, first_useful: today() }); // useful without ready
+  storeRow({ ...plain, id: idOf(2), ttfu: 3 }); // a time without a useful result
+  storeRow({ ...plain, id: idOf(3), install: "new_install" }); // a value the first version took
+  storeRow({ ...plain, id: idOf(4), first_useful: today() }); // a first useful day without one
+  const before = rows(), result = await readout(env);
+  assertAgrees(result, "rows from before the rules");
+  assert.deepEqual(result.funnel, { create_attempted: 4, ready: 1, useful: 1, artifact: 0, cleanup: 0 });
+  assert.deepEqual([result.ttfu.none, result.ttfu.le5m, result.return.not_yet_mature], [3, 1, 1]);
+  assert.deepEqual(result.installs.by_install, { new_profile: 3, existing_profile: 0, unknown: 1 });
+  assert.deepEqual(rows(), before);
+});
+
+test("whatever rows are stored, the figures of a readout agree", async () => {
+  const { random, pick, often } = chooser(20_270_102);
+  const seen = { useful_not_ready: 0, time_not_useful: 0, unlisted: 0, first_not_useful: 0, returned: 0, continued: 0 };
+  for (let round = 0; round < 400; round++) {
+    env = makeEnv();
+    await admin(env, "/v1/admin/label", { id: idOf(0), label: "synthetic" });
+    for (let i = Math.floor(random() * 14); i >= 0; i--) {
+      const bit = chance => Number(often(chance));
+      const row = {
+        id: idOf(Math.floor(random() * 7)), day: daysAgo(Math.floor(random() * 37) - 1),
+        start: often(0.7) ? "enrollment" : pick([...ENUMS.start, "upgrade", ""]), install: pick([...ENUMS.install, "new_install", "existing_install"]),
+        route: Math.floor(random() * 10), surface: Math.floor(random() * 6),
+        ...Object.fromEntries(BOOLEANS.map(key => [key, bit(0.3)])),
+        fail_stage: pick([...ENUMS.fail_stage, "disk"]), mcp_ops: pick([-1, 0, 0, 1, 2, 3, 4, 5, 99]), ttfu: pick([-1, 0, 0, 1, 3, 6, 7, 99]),
+        first_useful: often(0.4) ? null : daysAgo(Math.floor(random() * 50) - 2),
+      };
+      storeRow(row);
+      const useful = USEFUL.some(key => row[key]);
+      seen.useful_not_ready += useful && !row.ready;
+      seen.time_not_useful += !useful && row.ttfu > 0;
+      seen.unlisted += !ENUMS.install.includes(row.install) || row.surface % 4 === 0 || row.ttfu > 6;
+      seen.first_not_useful += !useful && row.first_useful !== null;
+    }
+    for (const cohort of ["unlabelled", "synthetic"]) {
+      const result = await readout(env, cohort);
+      assertAgrees(result, `round ${round}`);
+      seen.returned += result.return.second_useful_day_within_14d > 0;
+      seen.continued += result.continuations.rotation.with_useful > 0;
+    }
+  }
+  for (const [what, n] of Object.entries(seen)) assert.ok(n > 30, `${what}: ${n}`);
+});
+
+test("no sequence of accepted reports makes the figures of a readout disagree", async () => {
+  const { random, pick, often } = chooser(20_270_101);
   const seen = { accepted: 0, refused: 0, expired: 0, timed: 0, tight: 0, returned: 0 };
   for (let round = 0; round < 8; round++) {
     env = makeEnv();
@@ -677,7 +837,7 @@ test("a purge removes one label's rows, and a client that keeps sending stays la
 });
 
 test("private operations need their own token", async () => {
-  const privates = [["GET", "/v1/readout?cohort=all", READOUT_TOKEN], ["POST", "/v1/admin/label", ADMIN_TOKEN], ["POST", "/v1/admin/purge", ADMIN_TOKEN], ["POST", "/v1/admin/reapply-deletions", ADMIN_TOKEN], ["POST", "/v1/admin/gate", ADMIN_TOKEN]];
+  const privates = [["GET", "/v1/readout?cohort=all", READOUT_TOKEN], ["POST", "/v1/admin/label", ADMIN_TOKEN], ["POST", "/v1/admin/purge", ADMIN_TOKEN], ["POST", "/v1/admin/reapply-deletions", ADMIN_TOKEN], ["POST", "/v1/admin/gate", ADMIN_TOKEN], ["POST", "/v1/admin/gate/copy", ADMIN_TOKEN]];
   for (const [method, path, right] of privates) {
     const other = right === ADMIN_TOKEN ? READOUT_TOKEN : ADMIN_TOKEN;
     for (const authorization of [undefined, "", right, "Bearer", "Bearer ", "Bearer undefined", "bearer " + right, "Bearer " + right + "x", "Bearer " + right.slice(1), "Bearer " + other]) {
@@ -697,9 +857,11 @@ test("private operations need their own token", async () => {
   }
   for (const bad of [{ open: "false" }, { open: null }, { open: 0 }, { open: true, id: idOf(1) }, { closed: true }, [], "x", null,
     { generation: 0 }, { open: true, generation: "0" }, { open: true, generation: null }, { open: false, generation: 0 }, { ready: true },
-    { ready: false, generation: 0 }, { hold: "other" }, { hold: true }, { hold: "restore", generation: 0.5 }, { hold: "restore", open: true }]) {
-    assert.equal((await admin(env, "/v1/admin/gate", bad)).status, 400);
+    { ready: false, generation: 0 }, { hold: "other" }, { hold: true }, { hold: "restore", generation: 0.5 }, { hold: "restore", open: true },
+    { copy: true }, { copy: false, generation: 0 }, { copy: { a: 1 }, generation: 0 }, { sending: true }, { records: {}, generation: 0 }, { copied: 0, generation: 0 }, { read: true, generation: 0 }, { expire: true }]) {
+    assert.equal((await admin(env, "/v1/admin/gate", bad)).status, 400, JSON.stringify(bad));
   }
+  for (const bad of [{}, { generation: "0" }, { generation: null }, { generation: 0, read: true }, []]) assert.equal((await admin(env, "/v1/admin/gate/copy", bad)).status, 400);
   assert.deepEqual(await (await admin(env, "/v1/admin/gate")).json(), { open: true, changes: 0 });
 });
 
