@@ -44,20 +44,16 @@ and the digest recorded during acceptance. Tag that head. After publishing,
 compare the GitHub and npm downloads against the same digest before
 publishing a security advisory.
 
-For 2.27.0, upgrade the clients, then deploy the Worker from the same
-package. Each also works with the other's 2.26.0 version, so nothing breaks
-in between. The Worker changes in one place: its answer to `submit-once` says
-whether that request made the turn (`created`). [Setup](../handbook/cloudflare.md#setup)
-deploys the Worker from the installed package, so a new Cloudflare owner has
-this from the start. Existing operators can keep a Worker from 2.22.0 or
-newer. If a person turned on the [opt-in counts](../reference/usage-counts.md),
-turns started with `submit-once` are then not counted, whether they succeed or
-fail. Starts, commands, other turns, copied files and stops still are. The
-Cloudflare guest runtime does not change, so no recipe needs a rebuild. Counts
-stay off after the upgrade until a person enables them. On AWS, execution
-traces are off unless `telemetry` is set to true. To keep them, run
-`pylot devbox config set telemetry true` before the next `up`. The stack
-needs no redeployment for this.
+For 2.27.0, install the 2.27.0 client. You can keep a Cloudflare Worker from
+2.22.0 through 2.26.0. With those Workers, completions of turns started by
+`submit-once` are missing from the [opt-in counts](../reference/usage-counts.md).
+Other eligible observations still count. To include those turns, deploy the
+Worker bundled with 2.27.0 using the
+[Worker upgrade procedure](../handbook/cloudflare.md#upgrade-a-worker). A 2.26.0
+client also works with that Worker. The guest runtime needs no rebuild. Counts
+stay off after the upgrade until a person enables them. On AWS, set `telemetry`
+to true before the next boot if you want traces and it is not already true. No
+stack redeployment is required for this setting.
 
 For 2.26.0, upgrade the client. The [Intel Mac quickstart](../handbook/local-quickstart.md#intel-macs)
 uses Gondolin 0.15.0 and QEMU for the built-in local workspace. The Intel
@@ -251,7 +247,8 @@ These checks apply to 2.27.0 and every later release. They cover the promises
 in the [2027-01-01 telemetry amendment](../decisions/0008-telemetry.md#amendment-2027-01-01-opt-in-daily-counts-for-the-maintainers).
 Use fictional data and a test receiver until the production readback. Keep a
 receipt with the version, tarball digest, commands, exit codes and request
-counts. The table names what performs each check:
+counts. The table says what to run or observe. It records no completed run. Test
+names are in quotes:
 
 - **Silence check:** the exact release tarball, installed in clean homes with its
   traffic recorded. It needs a disposable Linux account and `strace`:
@@ -265,54 +262,67 @@ counts. The table names what performs each check:
 - **Receiver tests:** `node --test packages/counts-receiver/*.test.mjs`, on the source that is deployed.
 - **Observed:** no public command does this. An operator does it on the receiver
   or in the records named, and writes down what was seen.
+- **By hand:** no automated check covers this. The row gives the steps and the
+  exact thing to observe.
 
-| Check | Performed by | Pass when |
+| Check | Run or observe | Pass when |
 |---|---|---|
 | Silence without consent | Silence check | Zero requests and no counts file under the account's home after: a fresh install, an upgrade from 2.26.0, setup without a terminal, ordinary CLI and MCP use, a refused `enable`, `status` and `preview`. |
 | No other way to consent | Silence check, CLI tests | A flag, a variable, piped input, CI, a recognized agent environment and a wrong code each fail to record consent. No MCP tool mentions the counts. |
+| No configuration key or repository file grants consent | By hand | In a clean home with counts off, set `PYLOT_ANALYTICS_ENDPOINT` to a test receiver. Run `pylot devbox config set analytics true`. Then put `analytics: true` in `~/.config/pylot-devboxes/config.yaml` and run `pylot devbox up web`. Take the line out, put it in a `config.yaml` in the root of a repository, copy an enabled `analytics` directory from another home beside it, and run `pylot devbox up web` there. Observe that the first command says `cannot set "analytics"` and the second says `unknown key "analytics"`, that `pylot devbox analytics status` then begins with `usage counts: off`, that `~/.local/state/pylot-devboxes/analytics` does not exist, and that the receiver got no request. |
 | State that someone else placed | CLI tests, Silence check | With an enabled state in a directory named by `PYLOT_DEVBOXES_STATE_DIR`, `XDG_STATE_HOME` or `HOME`, `status` reads as off. A state in the right place also reads as off if it is or is reached through a symbolic link, belongs to another user or has a mode other than 600. With a link or another mode, a command then makes no request. |
 | Consent copied between homes | Silence check | A whole counts directory copied to another home, key included, reads as off and sends nothing. So does a backup put back after `disable`. The original still counts. |
 | Endpoint override | Silence check, CLI tests | `PYLOT_ANALYTICS_ENDPOINT` accepts loopback addresses only and refuses every other one, the published address included. The disclosure then names "local test receiver, not Fellowship". The override neither creates a consent for Fellowship nor reuses one. |
-| Disclosure | `pylot devbox analytics --help`, Silence check, CLI tests | The recipient, infrastructure provider, endpoint, schema, purposes, retention and field list match the [data dictionary](../reference/usage-counts.md) and the deployed receiver. Changing any of them makes `status` read as off. The text states that Pylot cannot detect an agent that controls a terminal, that software already running as the account can write the files, the small-population warning, up to 65 days of recoverable rows, and the dated ranges Fellowship keeps. |
-| Preview | Silence check, CLI tests | The body captured at the receiver equals the `preview` output byte for byte. It has exactly the keys in the data dictionary and no CLI version. The request has no cookie, authorization header or query string, and a redirect is not followed. |
+| Disclosure | `pylot devbox analytics --help`, Silence check, CLI tests, observed on the deployed receiver | The recipient, infrastructure provider, endpoint, schema, purposes, retention and field list match the [data dictionary](../reference/usage-counts.md). Compare them against the deployed receiver during production readback. Changing any of them makes `status` read as off. The text states that Pylot cannot detect an agent that controls a terminal, that software already running as the account can write the files, the small-population warning, up to 65 days of recoverable rows, and the dated ranges Fellowship keeps. |
+| Preview | Silence check, CLI tests | The captured body equals the JSON printed by `preview`, excluding its terminating newline. It has exactly the keys in the data dictionary and no CLI version. The request has no cookie, authorization header or query string, and a redirect is not followed. |
 | Product unaffected | Silence check, Cloudflare client tests | With a receiver that hangs, fails, redirects, is closed (`503`) or is unreachable, output and exit codes are unchanged and no second attempt follows. |
 | One time limit | Silence check, CLI tests | With the lock held by another process and a receiver that hangs, recording never waits, and recording and sending together take at most 1,500 ms of a command. |
-| Disable | Silence check, CLI tests | Every deletion code kept on the machine is printed, all local counts state is gone at once and later commands make zero requests, including from a process that was already counting. |
-| Another process is about to send | Silence check, CLI tests, Cloudflare client tests | While another command writes its request, `disable`, `delete` and `reset` return only after that, and no request begins once they have exited 0. |
-| A sender that was suspended | Silence check, CLI tests, Cloudflare client tests | `disable`, `delete` and `reset` name each such process and exit 1, and a new `enable` is refused and records nothing, every time until the process is done or gone. Then `disable` exits 0 and leaves no file. All the waiting of one command takes about 2 seconds at most. A process that was killed is not waited for. |
+| Disable | Silence check, CLI tests | The stored deletion codes are printed, the consent is gone at once and later commands make zero requests, including from a process that was already counting. No local counts state is left, except the files of processes that it could not confirm had stopped. Then it names them and exits 1. |
+| Another process is about to send | Silence check, CLI tests, Cloudflare client tests | While another command writes its request, `disable`, `delete` and `reset` return only after that, and no summary request begins once they have exited 0. |
+| A sender that was suspended | Silence check, CLI tests, Cloudflare client tests | `disable`, `delete` and `reset` name each such process and exit 1, and a new `enable` is refused and records nothing, every time until the process is done or gone. Then `disable` exits 0 and leaves no file. A process that was killed is not waited for. |
+| Two seconds on this machine | CLI tests ("the two seconds on this machine, shared by everything a command does there", "all steps of one delete together wait for at most two seconds"), Silence check ("The time that disable, delete, reset and enable take here") | Once the program has started, `disable`, `delete`, `reset` and `enable` share one limit of 2 seconds for the lock, other senders and their own writes. With the lock held by another process, `disable` exits 0. `delete` turns counts off, asks for no deletion, keeps the codes and exits 1. `reset` and `enable` change nothing and exit 1. Work that finishes late exits 1 and says how long it took. |
+| Time for the receiver to delete | CLI tests ("a receiver that is slow and answers is waited for, and that is not time of this machine", "delete waits for at most 10 seconds for one answer and 30 for all, and keeps the codes it did not get to"), Silence check ("The time that disable, delete, reset and enable take here") | A `204` after 2.4 seconds is waited for, and `delete` exits 0. One request waits for at most 10 seconds and all of one `delete` together for at most 30. Codes it did not get to stay on the machine. |
 | One command paused | Silence check, CLI tests | With `PYLOT_ANALYTICS=off`, a command neither records nor sends, also while another command does. |
-| Reset | Silence check | The previous deletion code is printed. The next body carries a new `id` with `start` set to `reset`. |
+| Reset | Silence check, CLI tests | The previous deletion code is printed, and kept on the machine if a send was attempted under it. The next body carries a new `id` with `start` set to `reset`. |
 | Identifier lifetime | Silence check, CLI tests | With a controlled clock, the `id` is the same 13 days after its first useful day and another one on the next day. Without a useful day it is the same 15 days after creation and another one on the next. It never lasts beyond 30 days. The next body has `start` set to `rotation`. |
-| Delete while on | CLI tests, Silence check | Counts are off before the first request. Every code is printed, and one `delete` asks for the current and every earlier `id`. With `204` for each, no local state is left. |
+| Delete while on | CLI tests, Silence check | Counts are off and every code is printed before the first request. While the receiver answers, one `delete` asks for the current and every earlier `id`. After a receiver fails to answer, the remaining codes for it are kept for a later attempt. With `204` for each, no local state is left. |
 | Deletion codes survive a failed delete | Silence check, CLI tests | After a `503`, no answer, or a `410` that arrives meanwhile, each code without its own `204` is still on the machine and was printed. Counts stay off, and a repeated `delete` finishes it and leaves no file. |
 | Delete after disabling | Silence check, CLI tests, Receiver tests | A printed code deletes its rows with `--code` and no consent. After a `503` the code is the only thing on the machine, and nothing is counted. A repeated `delete` with its `204`, or `disable`, removes it. |
-| Deleted identifier | Receiver tests, Silence check, CLI tests, observed on staging | No row remains. The marker is in both D1 and KV for 40 days. A new send gets `410` and stores nothing, and the `410` turns counts off on the machine that sent it if that identifier is still in use there. |
+| Deleted identifier | Receiver tests, Silence check, CLI tests, observed on staging | No row remains. The marker is in both D1 and KV and is due for removal from each after 40 days. A new send gets `410` and stores nothing, and the `410` turns counts off on the machine that sent it if that identifier is still in use there. |
+| A `410` while the lock is held | CLI tests ("a 410 while another process has the lock"), Silence check ("A 410 while another process has the lock") | With the lock held by another process, a `410` for the identifier in use still turns counts off for every Pylot process, before and after the lock is free. `status` says that the identifier was deleted. A newer identifier keeps counting. `disable`, `delete` or a new `enable` clears what is left. |
 | What counts, and on which day | Silence check, CLI tests, Cloudflare client tests | A result counts once, on the UTC day it ended, and not again on a later day, after 2,048 newer results or after a reset. A `submit-once` counts only when the Worker answers `created`, so one first sent while counts were paused, off or under another identifier never does. |
-| Strict order | CLI tests | An end at the very instant of an `enable` or `reset` counts nothing. `ttfu` is `none` unless the first start came before the result was asked for, and the same millisecond does not show that. A failure counts as open only if it ended after the last success at its stage. |
+| Strict order | CLI tests ("an end at the very instant of an enable or reset does not count, and one a millisecond later does", "a turn or command that was asked for in the very millisecond of an enable or reset does not count, and one a millisecond later does", "does not take a start attempt and a request in one millisecond for the start that came first", "by when each ended, in whatever order they are seen") | A turn or command that was asked for or ended in the same millisecond as an `enable` or `reset` counts nothing. `ttfu` is `none` unless the first start came before the result was asked for, and for two commands the same millisecond does not show that. A failure counts as open only if it ended after the last success at its stage. |
+| Two changes in one millisecond | CLI tests ("two enables or resets in one millisecond are two: what looked between them records nothing after the second") | A command that began under one `enable` or `reset` records nothing after the next one, even if both have the same time. |
 | Receiver privacy | Receiver tests, observed on the deployed receiver | The settings read back show Workers Logs, invocation logs, traces, Logpush and tail captures off, with observability and traces set off explicitly. Stored columns hold no IP address or free text. An extra key, an oversized body and a query string are rejected. |
 | Contradictory reports | Receiver tests | A useful command, turn or artifact without `ready`, and a `ttfu` without a useful result, each get `400` and store nothing. Every kind of day the CLI can report is accepted. |
-| Caps | Receiver tests | Per UTC day, new identifier 1,001 and write 20,001 get `429` and store nothing. So does deletion 1,001 of an identifier the receiver has nothing about. One that has rows or a label is still deleted. |
-| Expiry | Receiver tests, observed on staging | With backdated rows, the daily schedule removes day rows after 35 days. A first useful day goes with the identifier's last row. No figure about what an installation did outlives its rows. |
-| Maintenance gate | Receiver tests, observed on staging | While the gate is closed, a report, a deletion and a readout each get `503` and change nothing. A second restore or migration is refused, and only the number of the one that holds the gate opens it, after its work is confirmed. |
+| Caps | Receiver tests | Per UTC day, new identifier 1,001 and write 20,001 get `429` and store nothing. Once the 1,000-deletion budget is exhausted, so does a deletion of an identifier with no rows, label or deletion marker. Known identifiers can still be deleted, subject to request rate limits. |
+| Expiry | Receiver tests, observed on staging | Day rows are due for removal 35 days after their UTC day. With backdated rows, daily cleanup and a readout each remove the expired ones. They also do when KV does not answer, and a readout then gives no figures. A readout after a missed cleanup says so. A first useful day goes with the identifier's last row. No figure about what an installation did outlives its rows. |
+| Maintenance gate | Receiver tests, observed on staging | A valid report, a deletion and an authorized readout that reach a closed gate each get `503` before work begins and change nothing. A deletion already in flight when the gate closes may have taken effect when it gets `503`. A second restore or migration is refused, and only the number of the one that holds the gate opens it, after its work is confirmed. |
 | Restore and reapply | Receiver tests, observed on staging | No restore is sent without a complete copy of the deletion markers in the gate's storage. Restore the database to a point before a deletion and before an expiry. The gate stays closed until the deletions are back, and then none of those rows is in the database or in a readout. The copy is gone once the gate is open. The provider's recovery period is still the disclosed 30 days. |
-| Changed tables | Receiver tests, observed on staging | A deploy over tables that differ from the expected schema stops before it uploads code. A migration moves every row, and no deletion marker ends earlier than before. |
+| Changed tables | Receiver tests, observed on staging | Rehearse deployment through the maintainers' operator tool and confirm that a schema mismatch stops it before upload. A migration moves every row, and no deletion marker ends earlier than before. |
 | Readout | Receiver tests | A seeded fixture returns exactly its expected readout. Headline figures count `start` `enrollment` only, resets and rotations are apart, and re-enrollment, lost sends, failures before enrollment and failures recovered the same day are listed as gaps. |
 | Saved summaries hold only ranges | Observed in the maintainers' records | From a fixture with 19 enrolled installations, the saved summary holds the range "15 to 19" and nothing else. From one with 20 or more, every figure is a range of five or "10,000 or more", no breakdown adds up to a total, and a failure stage or time is named only when at least 5 installations share it. Neither holds an exact count. |
 | AWS execution traces | CLI tests, scenarios 1 and 1a of the [telemetry acceptance procedure](validation/telemetry-capture-acceptance.md) | With `telemetry` unset or false, a booted devbox writes no trace events. With it set to true they appear. |
+| AWS traces stay off after an upgrade from 2.26.0 | By hand | Install 2.26.0 in a clean home and leave `telemetry` unset there and in the environment. Upgrade to the candidate and run `pylot devbox capture`. Boot a devbox, run one turn and read its stream in the log group `/aws/lambda-microvms/<namespace>-<recipe>`. Observe `metadata: off (default; control: telemetry)`, and no `trace.start` or `tool.call` event in the stream. |
+| An earlier trace choice survives the upgrade | By hand | With 2.26.0, run `pylot devbox config set telemetry true`. Upgrade to the candidate, run `pylot devbox capture`, boot a devbox and run one turn. Observe `metadata: ON (file; control: telemetry)` and a `trace.start` event in its stream. Repeat with `false`. Observe `metadata: off (file; control: telemetry)` and no trace event. |
 | Access and separation | Receiver tests, observed on the deployed receiver | Private readout and admin routes refuse a missing or wrong token. Synthetic test identifiers are labelled before their first upload and again after each rotation or reset, absent from the unlabelled readout, and purged afterwards. They are enrolled by script only in disposable environments, which is not evidence of a person's consent. |
 
-**Stop the release** if any request or counts file appears without consent, if
-consent can be recorded any other way, read from a file someone else placed or
-carried to another home, if the endpoint can be moved off loopback, if a sent
-body differs from its preview, if a request begins after a `disable` that exited
-0, if a deletion code is dropped without its `204` or a `disable` that prints
-it, if a row survives deletion, expiry or a restore, if the gate opens before
-the deletions are back, if a cap does not hold, if a saved summary holds an
-exact count, or anything but the enrolled range below 20, if an IP address or
-free text is stored or logged, if the product waits on the receiver beyond 1,500
-ms, or if a check was not run. Do not open the production receiver until its
-privacy readback passes. Report an unverified promise as a gap in the receipt
-and hold the release on it.
+**Stop the release** if ordinary use creates counts state or sends a summary
+without valid consent, or if consent is accepted through an invalid ownership,
+location or seal. A requested deletion may save its code and contact the receiver
+while counts are off. A later `delete` can retry that code.
+
+Also stop it if consent can be recorded any other way, if the endpoint can be
+moved off loopback, if a sent body differs from its preview, if a summary request
+begins after a `disable` that exited 0, if a code that waits for its deletion is
+dropped without its `204` or a `disable` that prints it, if a row survives its
+deletion, if an expired row survives a successful cleanup or readout, if a
+deleted row is still there after a restore when the gate opens, if a cap does not
+hold, if a saved summary holds an exact count, or anything but the enrolled range
+below 20, if an IP address or free text is stored or logged, if the product waits
+on the receiver beyond 1,500 ms, or if a check was not run. Do not open the
+production receiver until its privacy readback passes. Report an unverified
+promise as a gap in the receipt and hold the release on it.
 
 ### Check a bundled Cloudflare candidate
 
