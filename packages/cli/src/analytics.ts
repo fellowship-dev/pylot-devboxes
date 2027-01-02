@@ -66,6 +66,11 @@ const LOCK_WAIT_MS = 250;
  */
 export const LOCAL_MS = 2_000;
 const WAIT_MS = 1_900;
+/**
+ * How soon after the code was typed an `enable` has to have its key (Files.enroll). From then on a `disable` or `delete`
+ * finds it. One that was started after the code was typed cannot be done before that: its program takes longer to start.
+ */
+const ANSWER_MS = 250;
 /** How far the clock of a devbox may be ahead of this machine's. */
 const AHEAD_MS = 2 * 60_000;
 const MAX_STARTED = 256;
@@ -159,6 +164,8 @@ interface State {
   consent: AnalyticsConsent;
   /** Ties `consent` to this home, this user and this enable or reset (Files.sealOf). */
   seal: string;
+  /** Which key file this enable or reset has (Files.keyFile). */
+  key: string;
   secret: string;
   start: AnalyticsStart;
   /** UTC day the secret was created. */
@@ -191,6 +198,7 @@ interface State {
 }
 
 const SECRET = /^[0-9a-f]{64}$/;
+const KEY = /^[0-9a-f]{16}$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const newSecret = () => randomBytes(32).toString("hex");
 
@@ -207,6 +215,7 @@ function isState(x: unknown): x is State {
     typeof c?.schemaVersion === "number" && !Number.isNaN(Date.parse(c.consentedAt)) &&
     [c.recipient, c.endpoint, c.binding, s.seal].every((t) => typeof t === "string") &&
     SECRET.test(s.secret) &&
+    KEY.test(s.key) &&
     (ANALYTICS_STARTS as readonly string[]).includes(s.start) &&
     DAY.test(s.created) &&
     (s.install === undefined || (ANALYTICS_INSTALLS as readonly string[]).includes(s.install)) &&
@@ -235,6 +244,10 @@ const mine = (info: { uid: number | bigint }) => !process.getuid || Number(info.
 const SENDER = /^sending-(\d+)-[0-9a-f]{16}$/;
 /** Says that the receiver has deleted this identifier (Files.refuse). */
 const REFUSED = /^deleted-[0-9a-f]{32}$/;
+/** The key of an enable or reset (Files.keyFile). */
+const KEY_FILE = /^enrollment\.key-[0-9a-f]{16}$/;
+/** What `write` makes before it gives a file its name. */
+const UNFINISHED = /\.[0-9a-f]{12}\.tmp$/;
 /** Those of this process. It does not wait for itself: whatever it does next looks at the consent again first. */
 const own = new Set<string>();
 
@@ -282,11 +295,47 @@ class Files {
     return join(this.dir, "state.json");
   }
   /**
-   * The key of this enable or reset: random, so that no two of them are the same, whatever the clock says. It is never
-   * written into the state file, so a copy of that file alone is worth nothing. Without it there is no consent.
+   * The key of one enable or reset: random, in a file with a random name of its own, so that no two of them are the same,
+   * whatever the clock says. The state file has the name and never the key, so a copy of that file alone is worth nothing.
+   *
+   * Without its key a consent is none, and no key is ever made again. That is what makes turning off final, without a lock:
+   * `off` removes every key there is. Whatever was under way then, with the lock or waiting for it, has lost its own and can
+   * only store a state that names a key that is gone. This holds because each makes its key first. An `enable` makes it as
+   * soon as the code is typed. A `reset` makes it before it looks at the consent, so one that is too late for `off` to see
+   * its new key finds the old one gone.
    */
-  private get key() {
-    return join(this.dir, "enrollment.key");
+  private keyFile(name: string) {
+    return join(this.dir, `enrollment.key-${name}`);
+  }
+  /** Makes a key. Undefined when the directory is not there any more. */
+  private claim(): string | undefined {
+    const name = randomBytes(8).toString("hex");
+    try {
+      writeFileSync(this.keyFile(name), newSecret(), { mode: 0o600, flag: "wx" });
+      return name;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw err;
+    }
+  }
+  private has(key: string): boolean {
+    return existsSync(this.keyFile(key));
+  }
+  private forget(key: unknown): void {
+    if (typeof key === "string" && KEY.test(key)) rmSync(this.keyFile(key), { force: true });
+  }
+  /** Turns counting off for everything that runs now: no consent, and none that is about to be stored, has a key afterwards. */
+  private off(): void {
+    for (let keys: string[]; (keys = this.names(KEY_FILE)).length; ) for (const name of keys) rmSync(join(this.dir, name), { force: true });
+  }
+  /** The files here with such a name. */
+  private names(like: RegExp): string[] {
+    try {
+      return readdirSync(this.dir).filter((name) => like.test(name));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw err;
+    }
   }
   /** Codes whose deletion the receiver has not confirmed. Only a 204, or a `disable` that prints them, removes one. */
   private get deleting() {
@@ -357,8 +406,8 @@ class Files {
    * and creation time). A copy in another home, of another user, or of a whole
    * directory that was since removed has another seal and reads as off.
    */
-  private sealOf(c: AnalyticsConsent): string | undefined {
-    const key = this.open(this.key, true);
+  private sealOf(c: AnalyticsConsent, name: string): string | undefined {
+    const key = this.open(this.keyFile(name), true);
     if (!key || !SECRET.test(key.text)) return undefined;
     return createHmac("sha256", key.text)
       .update(JSON.stringify([this.home, uid(), String(key.info.ino), String(key.info.birthtimeNs), c.schemaVersion, c.consentedAt, c.recipient, c.endpoint, c.binding]))
@@ -374,7 +423,7 @@ class Files {
   private sealed(): State | undefined {
     if (!this.walk().there) return undefined;
     const s = this.json(this.file, true);
-    if (!isState(s) || s.seal !== this.sealOf(s.consent)) return undefined;
+    if (!isState(s) || s.seal !== this.sealOf(s.consent, s.key)) return undefined;
     // A day in another format is dropped; the secret still has to be there for `delete`.
     return s.today === undefined || AnalyticsDaySchema.safeParse(s.today).success ? s : { ...s, today: undefined };
   }
@@ -415,7 +464,11 @@ class Files {
     }
   }
   private forgetRefusals(): void {
-    for (const name of readdirSync(this.dir)) if (REFUSED.test(name)) rmSync(join(this.dir, name), { force: true });
+    for (const name of this.names(REFUSED)) rmSync(join(this.dir, name), { force: true });
+  }
+  /** Something is here although there is no state and no code: a command is at work, or one was killed. */
+  get leftover(): boolean {
+    return this.walk().there && !existsSync(this.file) && !existsSync(this.deleting) && this.names(/^(?!sending-)/).length > 0;
   }
 
   private codesIn(dir: string): { current?: Code & { sentDay?: string; whole: boolean }; previous: Retired[]; undeleted: Code[] } {
@@ -433,19 +486,25 @@ class Files {
     return this.walk().there ? this.codesIn(this.dir) : { previous: [], undeleted: [] };
   }
 
-  /** Atomic, and only in a directory that is still there. False, and nothing is changed, if `still` says so at the last moment. */
-  private write(file: string, content: string, still: () => boolean = () => true): boolean {
+  /** Atomic. False, and nothing is changed, if `still` says so at the last moment, or if the directory or the unfinished file was taken away. Needs the lock. */
+  private writeJson(file: string, content: unknown, still: () => boolean = () => true): boolean {
     const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
-    writeFileSync(tmp, content, { mode: 0o600, flag: "wx" });
-    if (still()) renameSync(tmp, file);
-    else {
+    try {
+      writeFileSync(tmp, JSON.stringify(content) + "\n", { mode: 0o600, flag: "wx" });
+      if (still()) {
+        renameSync(tmp, file);
+        return true;
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    } finally {
       rmSync(tmp, { force: true });
-      return false;
     }
-    return true;
+    return false;
   }
-  private writeJson(file: string, content: unknown, still?: () => boolean): boolean {
-    return this.write(file, JSON.stringify(content) + "\n", still);
+  /** With the lock: takes away what a process that was killed, or has lost the lock, had not finished writing. So it cannot finish it. */
+  private sweep(): void {
+    for (const name of this.names(UNFINISHED)) rmSync(join(this.dir, name), { force: true });
   }
 
   /** Runs f while no other process changes anything here. Undefined when the directory is not there, or when the lock stays taken. */
@@ -490,10 +549,8 @@ class Files {
    * Runs f on the state while no other process can, and stores what it
    * returns. Undefined when no consent was given here, when the lock is
    * still taken after `waitMs`, or when it was lost before the state was stored. With 0 it is tried once.
-   * `anew` is for another identifier: it gets another key, so a process that looked before, or still
-   * writes what it read before, has nothing that counts.
    */
-  update<T>(f: (s: State) => { state?: State; result: T }, waitMs: number, anew = false): T | undefined {
+  update<T>(f: (s: State) => { state?: State; result: T }, waitMs: number): T | undefined {
     if (!this.present()) return undefined;
     return this.locked((held) => {
       const s = this.read();
@@ -501,9 +558,7 @@ class Files {
       const { state, result } = f(s);
       if (!state) return result;
       // The directory may have been removed and made again by a new enable: that one is not ours to write.
-      if (!held()) return undefined;
-      if (anew) this.write(this.key, newSecret());
-      return this.writeJson(this.file, anew ? { ...state, seal: this.sealOf(state.consent) } : state, held) ? result : undefined;
+      return this.writeJson(this.file, state, held) ? result : undefined;
     }, waitMs);
   }
 
@@ -686,35 +741,86 @@ class Files {
     }
   }
 
-  /** Records a consent given here just now, under a new key. Codes that wait for their deletion stay. */
-  enroll(s: Omit<State, "seal">): void {
-    const { there, problem } = this.walk(true);
-    if (!there) throw new UserError(`usage counts stay off: ${problem ?? `${this.dir} cannot be created`}`);
-    chmodSync(this.dir, 0o700);
-    const done = this.locked(() => {
-      rmSync(this.file, { force: true });
+  /**
+   * The first thing after a person typed the code, at `answered` by performance.now(): a key for the consent that `enroll`
+   * then stores. From here on, a `disable` or `delete` finds something to turn off. If this process was suspended since the
+   * code was typed, one may have been done before, and then this key would be one too many.
+   */
+  answer(answered: number): string {
+    let key: string | undefined;
+    do {
+      const { there, problem } = this.walk(true);
+      if (problem) throw new UserError(`usage counts stay off: ${problem}`);
+      try {
+        if (there) chmodSync(this.dir, 0o700);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
+      if (there) key = this.claim(); // Else another command removed the directory at this moment.
+    } while (key === undefined && this.left() > 0);
+    if (key !== undefined && performance.now() - answered <= ANSWER_MS) return key;
+    if (key !== undefined) this.giveUp(key);
+    throw new UserError("this command was held up after you typed the code, and you may have turned usage counts off since, so they stay off. Nothing was recorded; try again");
+  }
+  /** Nothing is stored under this key after all. */
+  giveUp(key: string): void {
+    this.forget(key);
+    this.removeEmpty();
+  }
+
+  /** Records a consent given here just now, under the key made for it (`answer`). Codes that wait for their deletion stay. */
+  enroll(s: Omit<State, "seal" | "key">, key: string): void {
+    const overtaken = "usage counts were turned off by another command after you typed the code, so they stay off; to turn them on, run pylot devbox analytics enable again";
+    const done = this.locked((held) => {
+      this.sweep();
+      const last = (this.json(this.file, false) as State | undefined)?.key;
+      if (!this.writeJson(this.file, { ...s, key, seal: this.sealOf(s.consent, key) }, () => held() && this.has(key))) return false;
       this.forgetRefusals();
-      this.write(this.key, newSecret());
-      this.writeJson(this.file, { ...s, seal: this.sealOf(s.consent) });
-      return this.sealed() !== undefined; // A `delete` of this moment takes the key away.
+      this.forget(last);
+      return true;
     }, this.left());
-    if (!done) throw new UserError("another Pylot process is using the usage counts file, so they stay off; try again");
+    if (!done) throw new UserError(this.has(key) ? "another Pylot process is using the usage counts file, so they stay off; try again" : overtaken);
     this.settled();
+    if (!this.read()) throw new UserError(overtaken);
   }
 
-  /** Another identifier under the same consent, after which the senders of before are looked for. Undefined, as from `update`, if there was none. */
-  replace<T>(f: (s: State) => { state?: State; result: T }): T | undefined {
-    const result = this.update(f, this.left(), true);
-    if (result !== undefined) this.settled();
-    return result;
+  /**
+   * Another identifier under the same consent and a new key, after which the senders of before are looked for. A process
+   * that looked before, or still writes what it read before, has nothing that counts. `stored` is false if nothing was
+   * changed, because the lock was lost or counting was turned off meanwhile. Undefined if `f` was not even asked, or had no state.
+   */
+  replace<T>(f: (s: State) => { state: State; result: T } | undefined): { stored: boolean; result: T } | undefined {
+    if (!this.read()) return undefined;
+    const r = this.locked((held) => {
+      this.sweep();
+      const key = this.claim(); // Before the look at the consent: see keyFile.
+      if (key === undefined) return undefined;
+      let s: State | undefined;
+      let stored = false;
+      try {
+        s = this.read();
+        const next = s && f(s);
+        if (!next) return undefined;
+        stored = this.writeJson(this.file, { ...next.state, key, seal: this.sealOf(next.state.consent, key) }, () => held() && this.has(key));
+        return { stored, result: next.result };
+      } finally {
+        this.forget(stored ? s?.key : key);
+      }
+    }, this.left());
+    if (r?.stored) this.settled();
+    return r;
   }
 
-  /** Off, with only these codes left; with none, nothing. Does not wait for other processes that are about to send. */
-  private keepOnly(codes: Code[]): void {
-    if (codes.length) this.writeJson(this.deleting, distinct(codes));
-    else rmSync(this.deleting, { force: true });
-    for (const file of [this.file, this.key]) rmSync(file, { force: true });
+  /** Only these codes stay; with none, nothing. The state goes, and the `keys` given. False, and nothing is changed, if the codes could not be stored. Does not wait for other processes that are about to send. */
+  private keepOnly(codes: Code[], keys: string[] = []): boolean {
+    this.sweep();
+    if (codes.length) {
+      if (!this.writeJson(this.deleting, distinct(codes))) return false;
+    } else rmSync(this.deleting, { force: true });
+    rmSync(this.file, { force: true });
+    for (const key of keys) this.forget(key);
     this.forgetRefusals();
+    return true;
   }
 
   /**
@@ -726,24 +832,26 @@ class Files {
   revoke(extra: Code[]): Code[] {
     for (;;) {
       const { there } = this.walk(extra.length > 0);
+      if (there) this.off(); // Whoever has the lock can write the state once more, but that has no key.
       if (!there || (!extra.length && !existsSync(this.file) && !existsSync(this.deleting))) {
         this.settled(); // An earlier command may have left one.
+        if (there) this.removeEmpty();
         return distinct(extra);
       }
-      rmSync(this.key, { force: true }); // Off. Whoever has the lock can write the state once more, but not this key.
       const all = this.locked(() => {
         const { current, previous, undeleted } = this.codes();
         const codes = distinct([...(current ? [current] : []), ...previous, ...undeleted, ...extra]);
-        this.keepOnly(codes);
-        return codes;
+        return this.keepOnly(codes) ? codes : undefined;
       }, this.left());
       if (all) {
         this.settled();
+        if (this.names(KEY_FILE).length) return this.revoke(all); // An `enable` came while this waited, and this is about to say that counts are off.
         if (!all.length) this.removeEmpty();
         return all;
       }
-      if (this.walk().there || !this.left()) {
+      if (this.walk().there) {
         this.settled();
+        this.off(); // The same.
         throw new UserError(`usage counts are off, but another Pylot process is using their file, so the receiver was not asked to delete anything. Run pylot devbox analytics delete again${extra.length ? " with the same --code, which is not kept here yet" : ""}. The codes of this machine are still kept`);
       }
       // Turned off meanwhile, which printed the codes that were here. What was given still has to be kept.
@@ -756,8 +864,7 @@ class Files {
       const s = this.sealed();
       if (!s || analyticsId(s.secret) !== id) return false;
       const codes = [...s.previous, ...this.codes().undeleted];
-      this.keepOnly(codes);
-      return !codes.length;
+      return this.keepOnly(codes, [s.key]) && !codes.length;
     }, waitMs);
     // This is the end of a command, so it does not wait for others that are about to send. Then the directory stays, for a `disable` to find them.
     if (empty) this.removeEmpty();
@@ -818,6 +925,8 @@ class Files {
       for (const name of names) if (!this.lingering.some(({ file }) => file === join(dir, name))) rmSync(join(dir, name), { recursive: true, force: true });
       this.removeEmpty(dir);
     }
+    // An `enable` came while this waited, and this is about to say that counts are off.
+    if (leftovers && this.walk().there && this.names(KEY_FILE).length) return [...new Set([...codes.map((c) => c.secret), ...(this.remove(true) ?? [])])];
     return gone.length ? distinct(codes).map((c) => c.secret) : undefined;
   }
 }
@@ -1251,7 +1360,9 @@ export interface CountsStatus {
   enrolled?: { since: string; id: string; created: string; lastDay: string; sentDay?: string; earlier: number };
   /** Identifiers whose deletion was asked for and not confirmed. */
   undeleted: number;
-  /** While off: what the last change could not rule out, as of now. */
+  /** Files of a command that is at work or was killed, with nothing of the above. */
+  leftover?: boolean;
+  /** While off: what the last change could not rule out, as of now. Empty if that was not asked for. */
   lingering: Lingering[];
 }
 
@@ -1426,34 +1537,45 @@ export class Counts {
     if (answer === 410) this.files.revokeDeleted(sent.id, Math.max(0, until - performance.now()));
   }
 
-  status(): CountsStatus {
+  /** What is in the way to the directory. */
+  get blocked(): string | undefined {
+    return this.files.problem;
+  }
+
+  /** Without `look` it does not ask the system about other processes, which takes time that a command that changes something does not have (`lingering` has what that found). */
+  status(look = true): CountsStatus {
     const s = this.files.read();
-    const blocked = this.files.problem;
+    const { blocked } = this;
     return {
       consent: evaluateAnalyticsConsent(s?.consent, this.disclosure),
       disclosure: this.disclosure,
       dir: this.files.dir,
       undeleted: this.files.codes().undeleted.length,
-      lingering: s || blocked ? [] : this.files.pending(),
+      lingering: s || blocked || !look ? [] : this.files.pending(),
       ...(this.problem ? { problem: this.problem } : {}),
       ...(blocked ? { blocked } : {}),
       ...(!s && this.files.present() ? (this.files.deleted ? { deleted: true } : { foreign: true }) : {}),
+      ...(this.files.leftover ? { leftover: true } : {}),
       ...(s
         ? { enrolled: { since: s.consent.consentedAt, id: analyticsId(s.secret), created: s.created, lastDay: lastDay(s), ...(s.sentDay ? { sentDay: s.sentDay } : {}), earlier: s.previous.length } }
         : {}),
     };
   }
 
-  /** The exact body for today. Without a current consent it is an example: no identifier exists, and nothing is written. */
-  preview(): { body: string; example: boolean; empty: boolean } {
-    const s = this.allowed(this.files.read())
+  /**
+   * The exact body for today. Without a current consent it is an example with nobody's identifier, and nothing is
+   * written. It is also an example, and `unread`, if counts are on but another process keeps the lock.
+   */
+  preview(): { body: string; example: boolean; empty: boolean; unread?: true } {
+    const on = () => this.allowed(this.files.read());
+    const s = on()
       ? this.files.update((current) => {
           const now = this.now(); // Not before the wait: the day may end during it, and another process may have begun the next.
           const state = roll(current, now);
           return { state, result: { today: state.today, blank: blankDay(state, utcDay(now)) } };
         }, LOCK_WAIT_MS)
       : undefined;
-    if (!s) return { body: exampleBody(this.now()), example: true, empty: true };
+    if (!s) return { body: exampleBody(this.now()), example: true, empty: true, ...(on() ? { unread: true } : {}) };
     return { body: analyticsBody(s.today ?? s.blank), example: false, empty: s.today === undefined };
   }
 
@@ -1484,7 +1606,18 @@ export class Counts {
     const code = Array.from({ length: 6 }, () => letters[randomInt(letters.length)]).join("");
     io.write(`\nTo turn this on, type ${code} and press Enter. Anything else leaves it off: `);
     const typed = (await this.files.apart(() => io.readLine()))?.trim().toUpperCase();
+    const answered = performance.now();
     if (typed !== code) throw new UserError("the code did not match, so usage counts stay off. Nothing was recorded");
+    const key = this.files.answer(answered);
+    try {
+      this.record(key);
+    } catch (err) {
+      this.files.giveUp(key);
+      throw err;
+    }
+  }
+  /** Stores what a person just accepted. */
+  private record(key: string): void {
     const now = this.now();
     const day = utcDay(now);
     const stateDir = defaultStateDir(this.opts.env, this.profileHome);
@@ -1497,7 +1630,7 @@ export class Counts {
     this.files.enroll({
       v: 1, consent: consentFor(this.disclosure, now), secret: newSecret(), start: "enrollment", created: day, ...(install ? { install } : {}),
       stages: [], ops: 0, started: [], counted: notToday(before?.counted ?? []), previous: [...last, ...previous].filter((p) => p.until >= day),
-    });
+    }, key);
   }
 
   /** Off at once: removes everything kept here. Returns the deletion codes, which exist nowhere else afterwards. */
@@ -1511,16 +1644,24 @@ export class Counts {
     }
   }
 
-  /** A new identifier, unconnected to the last one, whose deletion code is returned. Undefined, and then nothing changed, when counting is off or the lock stays taken. */
-  reset(): string | undefined {
+  /**
+   * A new identifier `id`, unconnected to the last one. `codes` are all the deletion codes this command had, the last
+   * identifier's first: another command that turned counts off at the same time may not have seen each. Without `id`
+   * nothing was changed: the lock was lost, or counts were turned off meanwhile. Undefined when counts were off before, or the lock stays taken.
+   */
+  reset(): { id?: string; codes: string[] } | undefined {
     this.files.begin();
     try {
-      return this.files.replace((s) => {
-        if (!this.allowed(s)) return { result: undefined };
+      const r = this.files.replace((s) => {
+        if (!this.allowed(s)) return undefined;
         const now = this.now();
         // What began before belongs to the last identifier, whenever it ends.
-        return { state: { ...replaceSecret(s, "reset", utcDay(now)), started: [], resetAt: now.toISOString() }, result: s.secret };
+        const state: State = { ...replaceSecret(s, "reset", utcDay(now)), started: [], resetAt: now.toISOString() };
+        return { state, result: { id: analyticsId(state.secret), made: state.secret, codes: [...new Set([s.secret, ...s.previous.map((p) => p.secret)])] } };
       });
+      if (!r) return undefined;
+      const { id, made, codes } = r.result;
+      return r.stored ? { id, codes: [...codes, made] } : { codes };
     } finally {
       this.files.end();
     }
