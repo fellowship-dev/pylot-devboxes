@@ -12,6 +12,7 @@ import { describeDisclosure } from "./analytics-command.js";
 import { identity, look } from "./analytics-sender.js";
 import { run, type Deps } from "./app.js";
 
+const ample = () => 1_000;
 const T0 = Date.parse("2027-01-05T12:00:00Z");
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -107,7 +108,7 @@ const crowd = (h: { file: string; read(): { counted: unknown[] } }) => {
 };
 
 /** `pylot devbox analytics` in the home `h`. */
-function cliOf(h: ReturnType<typeof home>, who = person()) {
+function cliOf(h: ReturnType<typeof home>, who = person(), c: Counts = h.counts()) {
   const [out, err] = [[] as string[], [] as string[]];
   const deps = {
     config: { config: { provider: "lambda-microvm", recipesDir: "/r" }, sources: {}, file: "/c", fileFound: false },
@@ -115,7 +116,7 @@ function cliOf(h: ReturnType<typeof home>, who = person()) {
     bundler: {}, resolveSha: async () => undefined, runtimeClient: () => { throw new Error("unused"); }, recipes: {},
     clock: { now: () => new Date(h.clock.t), sleep: async () => {} },
     out: { write: (s: string) => void out.push(s), error: (s: string) => void err.push(s), color: false },
-    analytics: { counts: h.counts(), io: () => who.io },
+    analytics: { counts: c, io: () => who.io },
     version: "2.27.0",
   } as unknown as Deps;
   return { run: (...args: string[]) => run(deps, ["devbox", "analytics", ...args]), out: () => out.splice(0).join(""), err: () => err.splice(0).join("") };
@@ -743,6 +744,45 @@ describe("what a day holds", () => {
           through(h.counts(), { did: "useful_turn", key: "t1", endedAt: new Date(since + ms).toISOString() });
           expect(!h.counts().preview().empty, `${ms} ms after the ${reset ? "reset" : "enable"}`).toBe(useful);
         }
+      }
+    });
+
+    it("two enables or resets in one millisecond are two: what looked between them records nothing after the second", async () => {
+      const twice: [string, (h: Awaited<ReturnType<typeof enrolled>>) => unknown][] = [
+        ["reset", (h) => h.counts().reset()],
+        ["enable", async (h) => { h.counts().disable(); await h.counts().enroll(person().io, describeDisclosure); }],
+      ];
+      for (const [what, change] of twice) {
+        const h = await enrolled();
+        await change(h);
+        const c = h.counts();
+        const between = c.standing()!;
+        await change(h);
+        expect(c.standing()!.under, what).not.toBe(between.under);
+        c.note(cli({ did: "artifact" }), between);
+        c.note(cli({ began: "t" }), between);
+        expect([h.read().today, h.read().started], what).toEqual([undefined, []]);
+        c.note(cli({ did: "artifact" }), c.standing());
+        expect(h.read().today, what).toMatchObject({ artifact: true });
+      }
+    });
+
+    it("a turn or command that was asked for in the very millisecond of an enable or reset does not count, and one a millisecond later does", async () => {
+      const changes: [string, (h: Awaited<ReturnType<typeof enrolled>>) => unknown][] = [
+        ["reset", (h) => h.counts().reset()],
+        ["enable", async (h) => { h.counts().disable(); await h.counts().enroll(person().io, describeDisclosure); }],
+      ];
+      for (const [what, change] of changes) for (const attempt of [false, true]) for (const later of [0, 1]) for (const end of ["recorded", "watched"]) {
+        const h = await enrolled();
+        await change(h);
+        h.clock.t += later;
+        const c = h.counts();
+        const by = c.standing()!;
+        if (attempt) c.note(cli({ did: "create_attempted" }), by);
+        c.note(cli({ began: "t" }), by);
+        h.clock.t += 1_000;
+        c.note(cli({ did: "useful_turn", key: "t", ...(end === "recorded" ? at(h) : { watchedAt: h.clock.t }) }), by);
+        expect(h.read().today?.useful_turn ?? false, `${what}, ${attempt ? "after a start attempt, " : ""}${later} ms, ${end}`).toBe(later === 1);
       }
     });
 
@@ -1546,7 +1586,7 @@ describe("turning it off, starting over and deleting", () => {
       writeFileSync(file, written, { mode: 0o600 });
       return file;
     };
-    const saying = (over: object = {}) => JSON.stringify({ v: 1, ...identity(), ...over });
+    const saying = (over: object = {}) => JSON.stringify({ v: 1, ...identity(ample), ...over });
     /** A process that says it is about to send, and how it goes on. */
     async function sender(h: Awaited<ReturnType<typeof enrolled>>, goesOn = "") {
       const child = spawn(process.execPath, ["-e", `const fs = require("fs"); process.stdin.once("data", (d) => { const file = String(d); ${goesOn} }); console.log("here"); setTimeout(() => {}, 60_000);`]);
@@ -1554,7 +1594,7 @@ describe("turning it off, starting over and deleting", () => {
       const exit = once(child, "exit");
       await once(child.stdout, "data");
       const pid = child.pid!;
-      const file = marker(h.state, pid, saying({ start: look(pid).start }));
+      const file = marker(h.state, pid, saying({ start: look(pid, ample).start }));
       child.stdin.write(file);
       return { pid, file, kill: async () => { child.kill("SIGKILL"); await exit; } };
     }
@@ -1688,7 +1728,7 @@ describe("turning it off, starting over and deleting", () => {
     const ended = async () => { const child = spawn(process.execPath, ["-e", ""]); await once(child, "exit"); return child.pid!; };
     const cases: [string, "live" | "ended", () => string, string | undefined][] = [
       ["one whose number another process has now", "live", () => saying({ start: "another start" }), undefined],
-      ["one from before this machine was started again", "live", () => saying({ boot: "earlier" }), identity().machine === undefined ? "elsewhere" : undefined], // Not every container has a machine id.
+      ["one from before this machine was started again", "live", () => saying({ boot: "earlier" }), identity(ample).machine === undefined ? "elsewhere" : undefined], // Not every container has a machine id.
       ["one of an earlier version that ended", "ended", () => "1", undefined],
       ["one of an earlier version whose number is in use", "live", () => "1", "unidentified"],
       ["one that could not tell when it started", "live", () => saying({ start: undefined }), "unidentified"],
@@ -1704,7 +1744,7 @@ describe("turning it off, starting over and deleting", () => {
       const pid = which === "live" ? live : await ended();
       const c = h.counts();
       marker(h.state, pid, written());
-      if (why) Object.assign((c as unknown as { files: object }).files, { begin() { Object.assign(this, { patience: 20 }); } }); // It is not the waiting that is tested.
+      if (why) Object.assign((c as unknown as { files: object }).files, { begin() { Object.assign(this, { until: performance.now() + 20 }); } }); // It is not the waiting that is tested.
       c.disable();
       expect(c.lingering.map((l) => [l.pid, l.why])).toEqual(why ? [[pid, why]] : []);
       const left = h.files().filter((f) => f.includes("sending-"));
@@ -1798,6 +1838,184 @@ describe("turning it off, starting over and deleting", () => {
       await kill();
       expect(h.counts().disable()).toEqual({ removed: true, codes: [] });
       expect(h.files()).toEqual([]);
+    });
+  });
+
+  describe("the two seconds on this machine, shared by everything a command does there", () => {
+    const LIMIT = 2_000;
+    /** The lock, taken by a process that does not give it back. */
+    const hold = (h: { state: string }) => { writeFileSync(join(h.state, "lock"), "another process", { mode: 0o600 }); return () => rmSync(join(h.state, "lock"), { force: true }); };
+    const timed = async <T>(f: () => T | Promise<T>) => { const begun = performance.now(); const result = await f(); return { result, ms: performance.now() - begun }; };
+    /** performance.now() runs ahead by what `by` says. */
+    function ahead() {
+      const real = performance.now.bind(performance);
+      const skew = { by: 0 };
+      const spy = vi.spyOn(performance, "now").mockImplementation(() => real() + skew.by);
+      cleanup.push(() => spy.mockRestore());
+      return skew;
+    }
+
+    it("reset behind a taken lock changes nothing, says so and exits 1", async () => {
+      const h = await enrolled();
+      const before = readFileSync(h.file, "utf8");
+      const release = hold(h);
+      const { result, ms } = await timed(() => h.counts().reset());
+      expect([result, ms <= LIMIT, readFileSync(h.file, "utf8") === before], String(ms)).toEqual([undefined, true, true]);
+      const t = cliOf(h);
+      expect(await t.run("reset")).toBe(1);
+      expect(t.err()).toContain("nothing changed and the identifier is still the last one");
+      expect(t.out()).toBe("");
+      release();
+      expect(await t.run("reset")).toBe(0);
+    }, 20_000);
+
+    it("reset does not say it is done when the lock was lost before it stored anything", async () => {
+      const h = await enrolled();
+      const before = readFileSync(h.file, "utf8");
+      const lost = new Counts({ env: { PYLOT_ANALYTICS_ENDPOINT: "http://127.0.0.1:9/v1/day" }, home: h.dir, now: () => { writeFileSync(join(h.state, "lock"), "another process"); return new Date(h.clock.t); } });
+      expect(lost.reset()).toBeUndefined();
+      expect(readFileSync(h.file, "utf8")).toBe(before);
+    });
+
+    it("delete behind a taken lock turns counts off first, asks for nothing, keeps every code and exits 1", async () => {
+      const r = await receiver();
+      const h = await enrolled(r.endpoint);
+      const { secret } = h.read();
+      const running = h.counts();
+      running.note(cli({ did: "ready" }));
+      const release = hold(h);
+      const t = cliOf(h);
+      const { result, ms } = await timed(() => t.run("delete", "--code", "e".repeat(64)));
+      expect(result).toBe(1);
+      expect(ms).toBeLessThanOrEqual(LIMIT);
+      expect(t.err()).toMatch(/usage counts are off, but another Pylot process is using their file.*not kept here yet/);
+      release();
+      await running.flush();
+      expect(r.seen).toEqual([]);
+      expect(h.counts().status().consent.state).toBe("off");
+      expect(await t.run("status")).toBe(0);
+      expect(t.out()).toContain("turned off by a delete that could not finish");
+      expect(await t.run("delete")).toBe(0);
+      expect(r.seen.map((s) => [s.url, JSON.parse(s.body)])).toEqual([["/v1/delete", { secret }]]);
+      expect(h.files()).toEqual([]);
+    }, 20_000);
+
+    it("whoever has the lock cannot turn counts on again, or an identifier back, with what it read before", async () => {
+      const r = await receiver();
+      const h = await enrolled(r.endpoint);
+      const was = readFileSync(h.file, "utf8");
+      const old = h.counts().status().enrolled!.id;
+      h.counts().reset();
+      writeFileSync(h.file, was, { mode: 0o600 });
+      expect(h.counts().status().enrolled?.id).not.toBe(old);
+      h.counts().note(cli({ did: "ready" }));
+      await h.counts().delete(() => undefined);
+      r.seen.splice(0);
+      const g = await enrolled(r.endpoint);
+      const then = readFileSync(g.file, "utf8");
+      const release = hold(g);
+      await expect(g.counts().delete(() => undefined)).rejects.toThrow("usage counts are off");
+      writeFileSync(g.file, then, { mode: 0o600 });
+      release();
+      const c = g.counts();
+      expect(c.status().consent.state).toBe("off");
+      c.note(cli({ did: "ready" }));
+      await c.flush();
+      expect(r.seen).toEqual([]);
+    }, 20_000);
+
+    it("disable needs no lock, and enable behind one stays off", async () => {
+      const h = await enrolled();
+      hold(h);
+      const { result, ms } = await timed(() => h.counts().disable());
+      expect(result.removed).toBe(true);
+      expect(ms).toBeLessThan(1_000);
+      expect(h.files()).toEqual([]);
+      const g = await enrolled();
+      writeFileSync(g.file, readFileSync(g.file, "utf8").replace(/"seal":"./, '"seal":"x')); // Off.
+      hold(g);
+      const t = cliOf(g);
+      const on = await timed(() => t.run("enable"));
+      expect(on.result).toBe(1);
+      expect(on.ms).toBeLessThanOrEqual(LIMIT);
+      expect(t.err()).toContain("so they stay off");
+      expect(g.counts().status().consent.state).toBe("off");
+    }, 20_000);
+
+    it("a confirmed deletion whose code cannot be forgotten in time is not reported as done", async () => {
+      const r = await receiver((res) => { writeFileSync(join(h.state, "lock"), "another process", { mode: 0o600 }); res.writeHead(204).end(); });
+      const h = await enrolled(r.endpoint);
+      const t = cliOf(h);
+      const { result, ms } = await timed(() => t.run("delete"));
+      expect(result).toBe(1);
+      expect(ms).toBeLessThan(LIMIT + 500); // The answer comes on top.
+      expect(t.err()).toContain("confirmed 1 deletion(s)");
+      expect(t.out()).not.toContain("confirmed the deletion");
+      rmSync(join(h.state, "lock"));
+      expect(await h.counts().disable()).toMatchObject({ removed: true, codes: [JSON.parse(r.seen[0]!.body).secret] });
+    }, 20_000);
+
+    it("a receiver that is slow and answers is waited for, and that is not time of this machine", async () => {
+      const r = await receiver((res) => void setTimeout(() => res.writeHead(204).end(), 2_400));
+      const h = await enrolled(r.endpoint);
+      const t = cliOf(h);
+      const { result, ms } = await timed(() => t.run("delete"));
+      expect(ms).toBeGreaterThan(2_300);
+      expect([result, t.err(), h.files()]).toEqual([0, "", []]);
+    }, 20_000);
+
+    it("delete waits for at most 10 seconds for one answer and 30 for all, and keeps the codes it did not get to", async () => {
+      const skew = ahead();
+      const r = await receiver((res) => { skew.by += 9_000; res.writeHead(204).end(); });
+      const h = await enrolled(r.endpoint);
+      for (let i = 0; i < 4; i++) {
+        writeFileSync(h.file, JSON.stringify({ ...h.read(), sentDay: "2027-01-05" }), { mode: 0o600 }); // Only then a reset keeps its code.
+        h.counts().reset();
+      }
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      const c = h.counts();
+      let shown: string[] = [];
+      const done = await c.delete((codes) => { shown = codes; });
+      const limits = timers.mock.calls.map(([, ms]) => ms ?? 0).filter((ms) => ms > 1_000);
+      timers.mockRestore();
+      expect(shown).toHaveLength(5);
+      expect(r.seen).toHaveLength(4);
+      expect(limits).toHaveLength(4);
+      expect(limits.slice(0, 3)).toEqual([10_000, 10_000, 10_000]);
+      expect(limits[3]).toBeLessThanOrEqual(3_000);
+      expect(done).toEqual({ left: 1, kept: true });
+      expect(c.late).toBeUndefined();
+      expect(JSON.parse(readFileSync(join(h.state, "deleting.json"), "utf8"))).toEqual([{ secret: shown[4], endpoint: r.endpoint }]);
+      expect(await h.counts().delete(() => undefined)).toMatchObject({ left: 0 });
+      // The page and the help say so.
+      const t = cliOf(h);
+      await t.run("delete", "--help");
+      const page = readFileSync(new URL("../../../openwiki/reference/usage-counts.md", import.meta.url), "utf8");
+      for (const text of [t.out() + t.err(), page]) for (const said of ["at most 2 seconds", "at most 10 seconds", "at most 30"]) expect(text).toContain(said);
+    });
+
+    it("a command that took longer here is not reported as done in time", async () => {
+      const skew = ahead();
+      for (const what of ["disable", "reset", "delete"]) {
+        const h = await enrolled((await receiver()).endpoint);
+        skew.by = 0;
+        const c = h.counts();
+        const files = (c as unknown as { files: { settled(): void } }).files;
+        const real = files.settled.bind(files);
+        files.settled = () => { real(); skew.by = 3_000; };
+        const t = cliOf(h, person(), c);
+        expect(await t.run(what), what).toBe(1);
+        expect(t.err(), what).toMatch(/is done, but it took 3\.\d seconds on this machine and not at most 2/);
+        expect(h.counts().status().consent.state, what).toBe(what === "reset" ? "active" : "off");
+      }
+    });
+
+    it("a lock of a process that died does not stay for ever because the clock was set back since", async () => {
+      const h = await enrolled();
+      hold(h);
+      const future = new Date(Date.now() + 3_600_000);
+      utimesSync(join(h.state, "lock"), future, future);
+      expect(h.counts().reset()).toMatch(/^[0-9a-f]{64}$/);
     });
   });
 
@@ -2110,6 +2328,89 @@ describe("turning it off, starting over and deleting", () => {
       await c.flush();
       expect(h.counts().status()).toMatchObject({ consent: { state: "off" }, undeleted: 1 });
       expect(h.counts().disable().codes).toEqual([first]);
+    });
+  });
+
+  describe("a 410 while another process has the lock", () => {
+    /** One process that gets a 410 for its summary, and what happens before that answer. */
+    async function refused(before: (h: Awaited<ReturnType<typeof enrolled>>) => unknown) {
+      const r = await receiver((res, body) => { if (body.includes('"v"') && !first) { first = true; void Promise.resolve(before(h)).then(() => res.writeHead(410).end()); } else res.writeHead(204).end(); });
+      let first = false;
+      const h = await enrolled(r.endpoint);
+      const c = h.counts();
+      c.note(cli({ did: "create_attempted" }));
+      const id = c.status().enrolled!.id;
+      const begun = performance.now();
+      await c.flush();
+      expect(performance.now() - begun).toBeLessThanOrEqual(1_500);
+      expect(r.seen.splice(0)).toHaveLength(1);
+      return { h, r, c, id };
+    }
+    const lock = (h: { state: string }) => join(h.state, "lock");
+    const marks = (h: { files(): string[] }) => h.files().filter((f) => f.includes("deleted-"));
+
+    it("stops the identifier for every process, before and after the lock is free", async () => {
+      const { h, r, c } = await refused((x) => writeFileSync(lock(x), "another process", { mode: 0o600 }));
+      for (const free of [false, true]) {
+        if (free) rmSync(lock(h));
+        for (const one of [c, h.counts()]) {
+          expect(one.standing()).toBeUndefined();
+          expect(one.status()).toMatchObject({ consent: { state: "off" }, deleted: true });
+          one.note(cli({ did: "artifact" }));
+          Object.assign(one, { dirty: true });
+          await one.flush();
+        }
+        expect(r.seen).toEqual([]);
+      }
+      const t = cliOf(h);
+      await t.run("status");
+      expect(t.out()).toMatch(/^usage counts: off \(the receiver said that this identifier was deleted\)/);
+      expect(await t.run("disable")).toBe(0);
+      expect(h.files()).toEqual([]);
+    });
+
+    it("a new enable, or a delete, clears what is left of it", async () => {
+      const { h, r } = await refused((x) => writeFileSync(lock(x), "another process", { mode: 0o600 }));
+      rmSync(lock(h));
+      expect(marks(h)).toHaveLength(1);
+      await h.counts().enroll(person().io, describeDisclosure);
+      expect(marks(h)).toEqual([]);
+      const c = h.counts();
+      c.note(cli({ did: "ready" }));
+      await c.flush();
+      expect(r.seen.splice(0)).toHaveLength(1);
+      const other = await refused((x) => writeFileSync(lock(x), "another process", { mode: 0o600 }));
+      rmSync(lock(other.h));
+      expect(await other.h.counts().delete(() => undefined)).toMatchObject({ left: 0 });
+      expect(other.h.files()).toEqual([]);
+    });
+
+    it("leaves a newer identifier alone, and nothing behind after disable", async () => {
+      for (const [what, change] of [
+        ["reset", (h) => { h.counts().reset(); writeFileSync(lock(h), "another process", { mode: 0o600 }); }],
+        ["disable and enable", async (h) => { h.counts().disable(); await h.counts().enroll(person().io, describeDisclosure); writeFileSync(lock(h), "another process", { mode: 0o600 }); }],
+      ] as [string, (h: Awaited<ReturnType<typeof enrolled>>) => unknown][]) {
+        const { h, r, id } = await refused(change);
+        rmSync(lock(h));
+        expect(marks(h), what).toEqual([]);
+        const c = h.counts();
+        expect(c.status().enrolled!.id, what).not.toBe(id);
+        h.clock.t += 1;
+        c.note(cli({ did: "artifact" }));
+        await c.flush();
+        expect(r.seen, what).toHaveLength(1);
+      }
+      const { h } = await refused((x) => x.counts().disable());
+      expect(h.files()).toEqual([]);
+    });
+
+    it("stops the process that was told even where nothing can be written", async () => {
+      const away = (h: { state: string }) => `${h.state}-away`;
+      const { h, r, c } = await refused((x) => renameSync(x.state, away(x)));
+      renameSync(away(h), h.state);
+      c.note(cli({ did: "artifact" }));
+      await c.flush();
+      expect(r.seen).toEqual([]);
     });
   });
 

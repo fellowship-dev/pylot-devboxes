@@ -65,7 +65,7 @@ With few participants, someone who knows when you enrolled or your setup might r
 
 ## When it is sent
 
-After a command or MCP operation that changed the day's summary, and after its output. Looking (`ls`, `status`, `logs`, `capture`) changes nothing. Recording never waits. Recording and sending together, the wait for the file's lock included, take at most 1.5 seconds of a command and never change its output or exit code. A redirect is not followed. Nothing is retried, queued or sent in the background: a summary that could not be sent goes out with the next change on the same day, or never.
+After a command or MCP operation that changed the day's summary, and after its output. (What an MCP call started is noted in the local file just before its answer, so that whoever gets the answer can look at once.) Looking (`ls`, `status`, `logs`, `capture`) changes nothing. Recording never waits. Recording and sending together, the wait for the file's lock included, take at most 1.5 seconds of a command and never change its output or exit code. A redirect is not followed. Nothing is retried, queued or sent in the background: a summary that could not be sent goes out with the next change on the same day, or never.
 
 So a summary that is not stored because the receiver is briefly closed for maintenance (it answers `503`) is lost, not retried. The same goes for one refused by a limit (`429`), and for one that a slow connection does not get through in 1.5 seconds. If two Pylot processes record at the same instant, one of the two observations can be lost.
 
@@ -110,13 +110,13 @@ The secret is also the deletion code. It stays on this machine until you delete,
 - `pylot devbox analytics delete` turns counts off, prints the codes and asks the receiver to delete the rows of every identifier still kept here. A code is forgotten only when the receiver has confirmed that deletion (`204`). After any other answer, or none, it stays here and you can run the command again. Nothing is counted meanwhile.
 - `pylot devbox analytics delete --code <code>` does the same with a printed code as well, after `disable` or from another machine. It also turns counts off. The code is written to this machine before it is sent, even if counts were never on here, so that an unconfirmed deletion can be repeated without it. A confirmed deletion removes it, and so does `disable`.
 
-If the receiver says that the identifier in use was deleted (`410`), Pylot turns counts off on this machine. Codes that still wait for a deletion stay.
+If the receiver says that the identifier in use was deleted (`410`), Pylot turns counts off on this machine. It first leaves an empty file with that identifier in its name, which needs no lock, and from then on no Pylot process counts or sends under it. Then it removes the choice. If another process has the file's lock for so long that this cannot be done, the choice stays there and reads as off, and `status` says why. The next `disable`, `delete` or `enable` clears it. A `410` for an earlier identifier changes nothing for a later one. Codes that still wait for a deletion stay.
 
 ### What "at once" means
 
 After `disable` has returned with exit code 0, no Pylot process begins a request with a summary any more: no name lookup, no connection, nothing written. The same holds for `delete`, and for the last identifier after `reset` or after a new `enable`. The one exception is a request that another command was already making when you ran it. At most that one summary per such command still arrives. It was handed to the system before `disable` returned.
 
-How it works: a command or MCP server that is about to send first leaves a small file that says which process it is, and only then looks at your choice. It looks again before it connects and again before it writes the request, each time also whether its file is still there. If anything changed, it sends nothing. It removes the file when the request is written or given up. `disable` first removes your choice and then looks for these files. It exits 0 only if every one of these processes has said that it is done, or does not exist any more. Each sender gives up within 1.5 seconds, and all steps of one command together wait for at most 2.
+How it works: a command or MCP server that is about to send first leaves a small file that says which process it is, and only then looks at your choice. It looks again before it connects and again before it writes the request, each time also whether its file is still there. If anything changed, it sends nothing. It removes the file when the request is written or given up. `disable` first removes your choice and then looks for these files. It exits 0 only if every one of these processes has said that it is done, or does not exist any more. Each sender gives up within 1.5 seconds, so that is enough time for it ([below](#how-long-these-commands-take)).
 
 If a process was suspended at just that point, its file is still there after that. Counts are off all the same, but `disable` names the process and exits 1, because it could still send that one summary when it goes on. `delete` and `reset` do the same. The file stays. So every later `disable`, `delete` or `reset` exits 1 as well, and a new `enable` is refused with exit code 1 and records nothing, until that process is done or gone. To rule the summary out, end the process (`kill -9` with the number that is shown) and run `disable` again. In the one case where a process begins to send while you read what `enable` shows, your choice is recorded, and `enable` names the process and exits 1.
 
@@ -127,6 +127,21 @@ A process that was killed is not waited for or reported. A number alone does not
 - The directory cannot be looked at, for example because it is behind a symbolic link.
 
 In the first two cases the message names the file to remove once you know that the process has ended.
+
+macOS gives the start of a process to the second only. If the process was killed and another program got its number within that same second, Pylot takes that program for the one that was about to send. You then see "Pylot process N was about to send a summary" and exit code 1 from `disable`, `delete` and `reset`, and `enable` is refused, for as long as that program runs. So look what it is before you end it (`ps -p N -o command=`). If it is not Pylot or Node.js, leave it alone and remove the `sending-N-…` file instead: it is in the directory `analytics` or `analytics.removed-…` [named below](#what-is-kept-on-this-machine).
+
+### How long these commands take
+
+`disable`, `delete`, `reset` and `enable` take at most 2 seconds on this machine, from when the program has started (starting Node.js comes before that and often takes up to a second). One clock covers all their steps: waiting for the file's lock, waiting for processes that are about to send, asking the system about them, and writing. Each step gets what the ones before it left. When the time is over, the command does not guess. It says what it could not confirm and exits 1:
+
+- `disable` needs no lock. It turns counts off first and then looks for processes that may still send.
+- `delete` also turns counts off first, without the lock. If another process keeps the lock, `delete` then says that counts are off and that it asked for no deletion. The codes of this machine stay here, and you run it again.
+- `reset` and `enable` need the lock. If another process keeps it, nothing changes: the identifier is still the last one, or counts stay off.
+- If everything was done but it took more than 2 seconds, for example because the machine was asleep or its disk was busy, the command says how long it took and exits 1 as well, because until then a summary could still be sent. A disk that does not answer at all holds up any program, and this one too.
+
+Two things are not part of the 2 seconds: the time you take to read and answer `enable`, and the receiver's answers to `delete`. Each deletion request waits for an answer for at most 10 seconds, and all requests of one `delete` together for at most 30. A slow receiver that answers within that time is fine, and the command exits 0. A code that was not confirmed by then stays on this machine, and you can run `delete` again. Counts are off all that time.
+
+A process that died while it had the lock can hold up `reset`, `enable` and the deletion request for up to 5 seconds. After that the next command clears the lock.
 
 The request that `delete` makes is not a summary. It carries only the deletion code.
 
@@ -144,10 +159,11 @@ What you accept covers what you were shown. If a later release changes the recip
 
 ## What is kept on this machine
 
-Only while counts are on, a deletion is unconfirmed or a process [may still send](#what-at-once-means): `~/.local/state/pylot-devboxes/analytics` in the home directory of your operating system account, whatever `HOME`, `XDG_STATE_HOME` or `PYLOT_DEVBOXES_STATE_DIR` say. The files are readable by you alone:
+Only while counts are on, a deletion is unconfirmed, the clean-up after a `410` or a `delete` could not finish, or a process [may still send](#what-at-once-means): `~/.local/state/pylot-devboxes/analytics` in the home directory of your operating system account, whatever `HOME`, `XDG_STATE_HOME` or `PYLOT_DEVBOXES_STATE_DIR` say. The files are readable by you alone:
 
 - `state.json` has what you accepted, the secret and when it was made, earlier secrets, the day's summary, when each stage last failed and last succeeded that day, the time of the first start attempt, whether there was a useful result, the time of the last `reset`, digests of the turns, commands and boots that started here and have not been seen to end, with a moment just before each was asked for, and digests of the last 2,048 results and operations counted, with the day of each. These digests are never sent. They stay through a new day and a new identifier. A `reset` forgets those still going, which then never count, and keeps those counted, so that a repeat is not counted twice while it is in the list. That a result never makes a second useful day does not depend on the list, but on the time it ended.
-- `enrollment.key` is a random key made by `enable`. It seals what you accepted to this home directory, this user and this `enable`.
+- `enrollment.key` is a random key made by `enable`, and a new one by each `reset`. It seals what you accepted to this home directory, this user and this `enable` or `reset`. So no two of them are the same, even within one millisecond, and what an earlier one left does not count. `delete` removes it first, which turns counts off.
+- `deleted-…` is an empty file that is there only after the receiver said that the identifier in its name was deleted, and until the choice is removed. `lock` is there for the moment in which a process changes these files.
 - `sending-…` is there only while a command or MCP server sends, or was killed or suspended while it did. Its name has the number of that process. It holds when that process started, which start of the system that was in, on Linux also the container's process space, and a digest of the machine's name and id. None of that is ever sent. One that a killed process left behind is removed by the next command that sends, or by the next `disable`, `delete`, `reset` or `enable`. If `disable` or `delete` has to leave one, it is in a directory `analytics.removed-…` beside this one, with nothing else, and `status` shows it.
 - `deleting.json` has the codes of deletions the receiver has not confirmed, and the receiver each belongs to. It is the one file that can be written without your consent to counts: after `delete --code` it holds the code you passed, and nothing else about you or this machine. Nothing is counted because of it, and it is used only when you run `delete`. It is gone after the last confirmed deletion, or after `disable`.
 
@@ -173,14 +189,14 @@ For reviewers. Every event passes `Counts.note` in [`packages/cli/src/analytics.
 | `start`, `id` | `enroll`, `reset`, `roll` in `analytics.ts` | the same | the same |
 | `install` | `installKind` in `analytics.ts`, from the age of the profile's files | the same | the same |
 
-A turn or command counts only if it was started on this machine while counts were on, and only on the UTC day it ended, whichever of the command line and the MCP server sees that end. So waiting for it again or reading it again can only repeat a day that was already counted, and never adds another. One that began or ended before the last `enable` or `reset`, or at that very instant, counts nothing either. A boot has no recorded end, so it counts only if its end is seen on the UTC day it began, once, and again only after a `resume` or `rerun`. Looking at any other one counts nothing.
+A turn or command counts only if it was started on this machine while counts were on, and only on the UTC day it ended, whichever of the command line and the MCP server sees that end. So waiting for it again or reading it again can only repeat a day that was already counted, and never adds another. One that was asked for or ended before the last `enable` or `reset`, or in the same millisecond, counts nothing either. A boot has no recorded end, so it counts only if its end is seen on the UTC day it began, once, and again only after a `resume` or `rerun`. Looking at any other one counts nothing.
 
 ### What was in force before the first request decides
 
 Each command and each MCP tool call notes three things before it sends its first request: whether counts are on, under which `enable` or `reset`, and the UTC day (`Counts.standing`). They decide for everything that it records, however long it waits:
 
 - If counts were off then, it records nothing, even if a person turns them on before the answer arrives. What it started is not noted as started here, so no later command counts it either.
-- If counts were reset, or turned off or on again, since then, it records nothing from that moment on.
+- If counts were reset, or turned off or on again, since then, it records nothing from that moment on. That goes by the random key of each `enable` and `reset`, not by the time.
 - What has no time of its own (a start, a devbox created or ready, copied files, a confirmed stop, a failure without a recorded end, an MCP operation) counts only if it is still the same UTC day. A turn or command with a recorded end counts on the day of that end.
 
 `try --live` and the commands it runs are one command in this sense. On Cloudflare the turn's record must also say that it was made after the last `enable` or `reset`.
@@ -226,6 +242,7 @@ It is also not counted when:
 - It is a turn on Cloudflare whose record does not say when it was made.
 - It was started with `submit-once`, and the answer to the first request was lost, or the Worker is from before this release and does not say which request made the turn.
 - It is the stop of a devbox that an earlier `down` had asked for and not seen confirmed, or that had stopped by itself.
+- It was asked for in the same millisecond as the last `enable` or `reset`, which does not show which came first.
 - Its record has no end time, or one without a time zone, in another form or more than 2 minutes ahead of this machine's clock, or the record cannot be read.
 - On AWS or a local devbox, `wait` followed it while it was still going and nothing read its record later that day.
 - On AWS or a local devbox, midnight UTC, a `reset` or a new `enable` came between the submit and the end that `prompt --wait` saw, even if the turn itself had ended before, and nothing read its record later that day.
@@ -234,13 +251,13 @@ Each of these can hide a useful day. None can add one.
 
 `ttfu` is `none` when the first start was attempted after the first useful result was asked for, even if the start came before that result ended. It is also `none` when another command asked for that result in the same millisecond as the start, since that does not show which came first.
 
-The times come from clocks, and the counts cannot tell when one is wrong. If the clock of a devbox puts an end on another day, or on the other side of an `enable`, the result is missed, or it is counted on that other day, which can then look useful when it was not. It never counts on two days. In the same way, `fail_stage` can name a stage that had recovered, or miss one that had not, when the two were on devboxes whose clocks differ. `ttfu` compares the clock of this machine with that of the devbox, and for `prompt --wait` on AWS or a local devbox it includes any time this machine slept before it saw the end.
+The times come from clocks, and the counts cannot tell when one is wrong. That includes the days of an identifier: if this machine's clock was ahead when it was made and is set right later, it lasts that much longer. If the clock of a devbox puts an end on another day, or on the other side of an `enable`, the result is missed, or it is counted on that other day, which can then look useful when it was not. It never counts on two days. In the same way, `fail_stage` can name a stage that had recovered, or miss one that had not, when the two were on devboxes whose clocks differ. `ttfu` compares the clock of this machine with that of the devbox, and for `prompt --wait` on AWS or a local devbox it includes any time this machine slept before it saw the end.
 
 Also not counted: a command that ends because its configuration file cannot be read, a command interrupted with Ctrl-C before its end, and a result nobody asked for (a turn started without waiting and never looked at again).
 
 ## Check it yourself
 
-[`scripts/analytics-silence-check.py`](../../scripts/analytics-silence-check.py) packs the command line, installs it in a disposable Linux box and records its traffic with a local receiver and with `strace`: default use, an upgrade from 2.26.0, setup without a terminal, refused enables, preview, use after `disable`, and then an enable on a pseudo-terminal whose request must equal `preview` byte for byte. It also copies a consent to another home and through a link, sees one MCP command end from both surfaces in both orders, repeats a `submit-once` after midnight, also when the local list has forgotten it, and one that was first sent while counts were paused, off or under another identifier, turns counts off while another command writes its request, and while one and the MCP server are suspended at that point, fails and repeats a deletion by code, pauses a command while another one records, adds up how long the recorder lets itself wait behind a held lock and for a receiver that hangs, and lets a deletion and a late `410` cross.
+[`scripts/analytics-silence-check.py`](../../scripts/analytics-silence-check.py) packs the command line, installs it in a disposable Linux box and records its traffic with a local receiver and with `strace`: default use, an upgrade from 2.26.0, setup without a terminal, refused enables, preview, use after `disable`, and then an enable on a pseudo-terminal whose request must equal `preview` byte for byte. It also copies a consent to another home and through a link, sees one MCP command end from both surfaces in both orders, repeats a `submit-once` after midnight, also when the local list has forgotten it, and one that was first sent while counts were paused, off or under another identifier, turns counts off while another command writes its request, and while one and the MCP server are suspended at that point, measures `disable`, `delete`, `reset` and `enable` behind a lock that is not let go, and `delete` with a receiver that is slow to answer, fails and repeats a deletion by code, pauses a command while another one records, adds up how long the recorder lets itself wait behind a held lock and for a receiver that hangs, and lets a deletion and a late `410` cross, and a `410` arrive while another process has the lock.
 
 ```bash
 npm ci && npm run build

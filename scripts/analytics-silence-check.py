@@ -11,7 +11,7 @@ another address is seen too. Enabling goes through a real pseudo-terminal.
 The state is in the home directory of the operating system account, which no
 variable moves, so this runs only in a disposable Linux box or CI account.
 Without --tarball it packs this checkout first (run `npm run build` before).
-It takes about 6 minutes, and twice that on a machine that also runs the tests.
+It takes about 7 minutes, and twice that on a machine that also runs the tests.
 """
 
 import argparse
@@ -228,11 +228,11 @@ for (;;) {
 
 
 class Receiver:
-    """Records requests. `mode` is an HTTP status, or "hang". `late` holds the answer to a summary back until it is set."""
+    """Records requests. `mode` is an HTTP status, or "hang". `late` holds the answer to a summary back until it is set, and `delete_delay` that to a deletion for as many seconds."""
 
     def __init__(self):
         self.seen, self.mode, self.server = [], 204, None
-        self.delete_mode, self.late = None, None
+        self.delete_mode, self.late, self.delete_delay = None, None, 0
         self.port = self.start(0)
 
     def start(self, port):
@@ -247,6 +247,7 @@ class Receiver:
                 mode = outer.mode
                 if self.path == "/v1/delete":
                     mode = outer.delete_mode or mode
+                    time.sleep(outer.delete_delay)
                 elif outer.late:
                     outer.late.wait(10)
                 if mode == "hang":
@@ -812,6 +813,65 @@ def main():
     receiver.delete_mode = None
     r = user.run(["devbox", "analytics", "delete"], endpoint)
     check(r.returncode == 0 and len(receiver.take()) == 2 and not STATE.exists(), "a repeat after the receiver is back finishes it", r.stderr)
+
+    section("The time that disable, delete, reset and enable take here")
+    # What the program needs to start is not theirs: `status` does nothing else.
+    starting = min(user.run(["devbox", "analytics", "status"], endpoint).seconds for _ in range(5))
+    print(f"      status takes {starting:.2f} s")
+    turn_on()
+    user.run(act, endpoint)
+    receiver.take()
+    receiver.delete_delay = 2.4
+    r = user.run(["devbox", "analytics", "delete"], endpoint)
+    receiver.delete_delay = 0
+    check(r.returncode == 0 and len(receiver.take()) == 1 and not STATE.exists() and r.seconds - starting - 2.4 <= 2, f"delete waits for a 204 that takes 2.4 s and exits 0 after {r.seconds:.2f} s", r.stderr)
+    for what, code, says in (("disable", 0, b""), ("reset", 1, b"nothing changed"), ("delete", 1, b"usage counts are off, but")):
+        turn_on()
+        user.run(act, endpoint)
+        receiver.take()
+        before = state()
+        (STATE / "lock").write_text("another process")
+        r = user.run(["devbox", "analytics", what], endpoint)
+        check(r.returncode == code and says in r.stderr and not receiver.take() and r.seconds - starting <= 2.1, f"{what} behind a lock that is not let go exits {code} after {r.seconds:.2f} s", r.stdout + r.stderr)
+        if what == "reset":
+            check(state() == before, "and the identifier is the last one", state())
+        else:
+            (STATE / "lock").unlink(missing_ok=True)
+            user.run(act, endpoint)
+            check(not receiver.take() and user.run(["devbox", "analytics", "status"], endpoint).stdout.startswith(b"usage counts: off"), "and counts are off, also once the lock is free")
+        (STATE / "lock").unlink(missing_ok=True)
+        off()
+    turn_on()
+    (STATE / "state.json").write_text("{}")
+    (STATE / "lock").write_text("another process")
+    begun = time.monotonic()
+    got, screen = user.terminal(enable, code_on, endpoint)
+    took = time.monotonic() - begun
+    check(got == 1 and "so they stay off" in screen and json.loads((STATE / "state.json").read_text()) == {} and took - starting <= 2.5, f"enable behind it exits 1 after {took:.2f} s, and counts stay off", screen[-300:])
+    off()
+
+    section("A 410 while another process has the lock")
+    turn_on()
+    receiver.mode, receiver.late = 410, threading.Event()
+    sending = subprocess.Popen(["pylot", *act], cwd=user.dir / "project", env={**user.env, **endpoint}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    until = time.monotonic() + 20
+    while not receiver.seen and time.monotonic() < until:
+        time.sleep(0.005)
+    (STATE / "lock").write_text("another process")
+    receiver.late.set()
+    sending.wait(20)
+    receiver.mode, receiver.late = 204, None
+    check(len(receiver.take()) == 1 and (STATE / "state.json").exists(), "the choice could not be removed")
+    (STATE / "lock").unlink()
+    forgotten = state()
+    forgotten.pop("today", None)
+    (STATE / "state.json").write_text(json.dumps(forgotten))
+    for command in (act, ["mcp"]):
+        user.run(command, endpoint, stdin=mcp_in if command == ["mcp"] else None)
+    r = user.run(["devbox", "analytics", "status"], endpoint)
+    check(not receiver.take() and b"off (the receiver said that this identifier was deleted)" in r.stdout, "and still no process sends under that identifier once the lock is free", r.stdout)
+    off()
+    check(not STATE.exists(), "disable removes what was left")
 
     section("A deletion that fails while a 410 is on its way")
     turn_on()
