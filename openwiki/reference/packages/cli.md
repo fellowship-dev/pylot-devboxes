@@ -19,7 +19,7 @@ sources:
 ---
 # @pylot-devboxes/cli
 
-> Published 2.26.0 enables AWS execution metadata by default. To decline, run `pylot devbox config set telemetry false` and check `pylot devbox capture` before booting. The new off-by-default behavior described here applies to the candidate only.
+> Published 2.26.0 enables AWS execution metadata by default. To decline, run `pylot devbox config set telemetry false` and check `pylot devbox capture` before booting. AWS execution metadata defaults to off in Pylot 2.27.0 and later. An explicit setting carries forward when upgrading.
 
 This reference covers the published AWS CLI. The [Cloudflare
 setup](../../handbook/cloudflare.md) installs a launcher that routes
