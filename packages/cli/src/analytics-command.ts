@@ -87,6 +87,7 @@ export function registerAnalytics(parent: Command, { counts, io, out, action }: 
           out.write(`identifier: ${e.id}, created ${e.created}, used until ${e.lastDay}${e.earlier ? `; ${e.earlier} earlier kept so that delete covers them` : ""}\n`);
           out.write(`last sent: ${e.sentDay ? `for ${e.sentDay}` : "nothing yet"}\nkept on this machine: ${s.dir}\n`);
         } else if (s.foreign || s.deleted) out.write(`kept on this machine: ${s.dir}; to remove it: pylot devbox analytics disable\n`);
+        else if (s.leftover) out.write(`kept on this machine: files of a command that is at work or was ended before it was done (${s.dir}); to remove them: pylot devbox analytics disable\n`);
         else if (!s.undeleted && !s.lingering.length) out.write("kept on this machine: nothing\n");
         if (s.lingering.length) out.write(`kept until no process can send any more: ${s.lingering.map((l) => l.file).join(", ")}. ${mayStillSend(s.lingering)}\n`);
         if (s.undeleted) out.write(`kept for deletion: ${s.undeleted} code(s) the receiver has not confirmed (${s.dir}); run pylot devbox analytics delete\n`);
@@ -102,8 +103,9 @@ export function registerAnalytics(parent: Command, { counts, io, out, action }: 
         const c = counts();
         const p = c.preview();
         out.write(p.body + "\n");
-        if (p.example) out.error("An example: usage counts are off, there is no identifier, and nothing was written or sent. Turn them on: pylot devbox analytics enable\n");
-        else out.error(`Nothing was sent by this command. ${p.empty ? "Nothing has been counted today, so nothing is sent until a command reaches a step" : "This is the body of today's request"}: POST ${c.disclosure.endpoint} with content-type application/json and user-agent pylot-counts\n`);
+        if (p.unread) out.error("An example, and not today's body: the current state could not be read right now, because another Pylot process is using it. The identifier is nobody's, and nothing was written or sent. Try again in a moment\n");
+        else if (p.example) out.error("An example: usage counts are off, the identifier is nobody's, and nothing was written or sent. Turn them on: pylot devbox analytics enable\n");
+        else out.error(`Nothing was sent by this command. ${p.empty ? "Nothing has been counted today, so nothing is sent until a command reaches a step" : "This is the body of today's request"}: POST ${c.disclosure.endpoint} with the headers host, content-type application/json, content-length, user-agent pylot-counts and connection close\n`);
       }),
     );
 
@@ -114,7 +116,7 @@ export function registerAnalytics(parent: Command, { counts, io, out, action }: 
     .action(
       action(async () => {
         const c = counts();
-        const s = c.status();
+        const s = c.status(false);
         if (s.consent.state === "active" && !s.problem) {
           out.write(`usage counts are already on since ${s.enrolled!.since}; nothing changed\n`);
           return;
@@ -136,7 +138,7 @@ export function registerAnalytics(parent: Command, { counts, io, out, action }: 
         const r = c.disable();
         const problem = unsettled(c);
         if (!r.removed) {
-          const { blocked } = c.status();
+          const { blocked } = c;
           out.write(`usage counts are off; ${blocked ? `${blocked}, so nothing there was used or touched` : "there was nothing to remove"}\n`);
           if (problem) throw new UserError(problem);
           return;
@@ -157,10 +159,18 @@ export function registerAnalytics(parent: Command, { counts, io, out, action }: 
     .action(
       action(async () => {
         const c = counts();
-        if (c.status().consent.state !== "active") throw new UserError("usage counts are off, so there is no identifier to reset");
-        const code = c.reset();
-        if (!code) throw new UserError(c.status().consent.state === "active" ? "another Pylot process is using the usage counts file, so nothing changed and the identifier is still the last one; try again" : "usage counts were turned off meanwhile, so there is no identifier to reset");
-        out.write(`New identifier: ${c.status().enrolled!.id}\nTo delete what was sent under the last one: pylot devbox analytics delete --code ${code}\nThat code also stays on this machine until those rows expire, so that a plain delete covers them.\n`);
+        const on = () => c.status(false).consent.state === "active";
+        const { problem: refused } = c.status(false);
+        if (refused) throw new UserError(`nothing was changed: the endpoint ${refused}`);
+        if (!on()) throw new UserError("usage counts are off, so there is no identifier to reset");
+        const r = c.reset();
+        if (!on()) {
+          // Whoever did that has shown or kept the codes it found. These are the ones found here.
+          if (r) out.write(`To delete what was sent, if the command that turned counts off did not:\n${r.codes.map((code) => `  pylot devbox analytics delete --code ${code}\n`).join("")}`);
+          throw new UserError([`usage counts were turned off meanwhile, so ${r?.id ? "the new identifier is not used" : "there is no identifier to reset"}.`, unsettled(c)].filter(Boolean).join(" "));
+        }
+        if (!r?.id) throw new UserError("another Pylot process is using the usage counts file, so nothing changed and the identifier is still the last one; try again");
+        out.write(`New identifier: ${r.id}\nTo delete what was sent under the last one: pylot devbox analytics delete --code ${r.codes[0]}\nThat code also stays on this machine until those rows expire, so that a plain delete covers them.\n`);
         const problem = unsettled(c);
         if (problem) throw new UserError(problem);
       }),
@@ -190,8 +200,8 @@ export function registerAnalytics(parent: Command, { counts, io, out, action }: 
         if (r.uncleared) out.error(`error: the receiver confirmed ${r.uncleared} deletion(s), but another Pylot process is using the usage counts file, so the code${r.uncleared > 1 ? "s are" : " is"} still kept on this machine: run pylot devbox analytics delete again\n`);
         if (!r.left && r.uncleared) return EXIT.FAILED;
         if (!r.left) {
-          const s = c.status();
-          out.write(`The receiver confirmed the deletion.${s.blocked || s.enrolled || s.deleted || s.foreign || s.undeleted || s.lingering.length ? "" : " Nothing about usage counts is left on this machine."}\n`);
+          const s = c.status(false);
+          out.write(`The receiver confirmed the deletion.${s.blocked || s.enrolled || s.deleted || s.foreign || s.undeleted || s.leftover || c.lingering.length ? "" : " Nothing about usage counts is left on this machine."}\n`);
           return problem ? EXIT.FAILED : EXIT.DONE;
         }
         out.error(`error: the receiver did not confirm the deletion (${r.status === undefined ? "no answer in time" : `HTTP ${r.status}`}). ${r.kept ? "Every code it did not confirm is kept on this machine: run pylot devbox analytics delete again later" : `Try again later: pylot devbox analytics delete --code ${code ?? "<code>"}`}\n`);

@@ -44,7 +44,7 @@ One JSON object about one UTC day, with exactly these keys. The command line val
 | `id` | 32 hex characters | Random identifier. See [the identifier](#the-identifier) |
 | `day` | `YYYY-MM-DD` | The UTC day described, with no time of day |
 | `start` | `enrollment`, `reset`, `rotation` | Why the current identifier was created: you turned counts on, you reset it, or the last one ended |
-| `install` | `new_profile`, `existing_profile`, `unknown` | Whether the files of this Pylot profile were first created within a day of turning counts on. A cleared or second profile looks new |
+| `install` | `new_profile`, `existing_profile`, `unknown` | Whether the files of this Pylot profile were first created within a day of turning counts on. Clearing or adding a profile can change this |
 | `route` | `cloudflare`, `aws`, `local`, `mixed`, `unknown` | Where devboxes ran that day |
 | `surface` | `cli`, `mcp`, `both` | The command line, the MCP server, or both |
 | `create_attempted` | `true`, `false` | A devbox start was attempted |
@@ -59,7 +59,7 @@ One JSON object about one UTC day, with exactly these keys. The command line val
 
 Never sent: prompts, responses, model names, commands, arguments, output, file names, paths or contents, repository, branch, recipe or account names, devbox, turn or session ids, error messages, credentials, your name, your host name, a hardware id or the Pylot version.
 
-The request is a `POST` with `content-type: application/json`, `user-agent: pylot-counts` and no cookie or authorization. Like any HTTPS request it shows your IP address to Cloudflare while it is handled. The receiver does not store or log it.
+The request is a `POST` with the headers `host`, `content-type: application/json`, `content-length`, `user-agent: pylot-counts` and `connection: close`. It has no others, so no cookie or authorization. Like any HTTPS request it shows your IP address to Cloudflare while it is handled. The receiver does not store or log it.
 
 With few participants, someone who knows when you enrolled or your setup might recognise your row. Cloudflare account administrators can read rows.
 
@@ -75,7 +75,7 @@ Everything the receiver stores:
 
 | Data | Kept |
 |---|---|
-| The row of a day: the day's values except the format version, which the receiver checks on receipt | 35 days after that day |
+| The row of a day: the day's values except the format version, which the receiver checks on receipt | due for removal 35 days after that day |
 | The identifier's first useful day, on each of its rows | until the last of those rows is deleted |
 | A marker that an identifier was deleted, in the database and in a separate store | 40 days |
 | A label the maintainers put on their own and on test identifiers, to leave them out of the results, in both stores | 100 days after it was set, or until the identifier is deleted |
@@ -86,7 +86,9 @@ Everything the receiver stores:
 | While a restore keeps it closed: a copy of the deletion markers, with their identifiers | until the receiver opens again. Once a marker's own 40 days end, it cannot be read from the copy any more, and it is removed within about an hour |
 | While a change of the tables keeps it closed: the earlier tables, with the same data | until they have been compared with the new ones |
 
-Cloudflare can recover any earlier state of the database, and of the copy made for a restore, for up to 30 more days, so a row can exist for up to 65 days in all, and a deletion marker for up to 70. After such a recovery the receiver stays closed until the deletions have been applied again. The copy of the deletion markers for that is only in the receiver. The maintainers' commands for a restore or a change of the tables work with the markers and write no identifier to their computer.
+A daily cleanup, and each readout that the maintainers take, remove from the database what is due: rows, markers, labels and daily numbers. If a cleanup fails, they can stay until the next one that succeeds.
+
+Cloudflare can recover any earlier state of the database, and of the copy made for a restore, for up to 30 days. So an earlier copy can exist there for up to 30 days after something was removed, by a cleanup or because you asked for it. After such a recovery the receiver stays closed until the deletions have been applied again. The copy of the deletion markers for that is only in the receiver. The maintainers' commands for a restore or a change of the tables work with the markers and write no identifier to their computer.
 
 Exact figures exist only in the receiver, where they expire with the rows. Fellowship also keeps dated readings of them, each of the last 30 days, in its private project records. These are kept indefinitely. They leave out the installations the maintainers labelled as their own or as tests. They hold no identifiers, and these are all the figures they can hold:
 
@@ -97,11 +99,17 @@ Exact figures exist only in the receiver, where they expire with the rows. Fello
 
 ## The identifier
 
-It is the start of a SHA-256 digest of a random secret made when you turn counts on. It does not come from you, your account or this machine. It is used for 14 days counted from its first useful day (a day with a useful command, a useful turn or copied files), that day included, so it ends 13 days after that day. With no useful day in its first 16 days, it ends there. So it lasts at most 30 days, and another one then takes its place.
+It is the first 32 hex characters of the SHA-256 digest of the UTF-8 text `pylot-counts-id:` followed by the secret as 64 lowercase hex characters. The secret is random and made when you turn counts on. So you can get the identifier from a deletion code yourself (on macOS with `shasum -a 256` instead of `sha256sum`):
+
+```bash
+printf 'pylot-counts-id:%s' "$code" | sha256sum | cut -c 1-32
+```
+
+It does not come from you, your account or this machine. It is used for 14 days counted from its first useful day (a day with a useful command, a useful turn or copied files), that day included, so it ends 13 days after that day. With no useful day in its first 16 days, it ends there. So it lasts at most 30 days, and another one then takes its place.
 
 The maintainers count how many installations have a second useful day within 14 days of the first. Because the identifier ends, that count can see at most the 13 days after the first useful day. A return on a later day, or under another identifier, is missed.
 
-The secret is also the deletion code. It stays on this machine until you delete, when it is sent so that the receiver can find the rows. Codes of earlier identifiers stay here until their rows have expired.
+The secret is the deletion code. It stays on this machine until you delete, when it is sent so that the receiver can find the rows. Codes of earlier identifiers stay here until their rows have expired.
 
 ## Turn it off, reset or delete
 
@@ -130,6 +138,16 @@ In the first two cases the message names the file to remove once you know that t
 
 macOS gives the start of a process to the second only. If the process was killed and another program got its number within that same second, Pylot takes that program for the one that was about to send. You then see "Pylot process N was about to send a summary" and exit code 1 from `disable`, `delete` and `reset`, and `enable` is refused, for as long as that program runs. So look what it is before you end it (`ps -p N -o command=`). If it is not Pylot or Node.js, leave it alone and remove the `sending-N-…` file instead: it is in the directory `analytics` or `analytics.removed-…` [named below](#what-is-kept-on-this-machine).
 
+### Commands that overlap
+
+Once `disable` or `delete` has said that counts are off, nothing that was already under way turns them on again. Only a code that you type into `enable` after that does. It makes no difference whether the other command had the file's lock, waited for it or was suspended:
+
+- A `reset` changes nothing any more, or its new identifier does not count. It says so, prints every deletion code it had and exits 1.
+- An `enable` in which you had already typed the code stays off, says so and exits 1. One that still shows you its text goes on, and the code you then type is a new choice.
+- What a command or MCP server writes after having read your choice earlier does not count.
+
+How it works: each `enable` and `reset` first makes a key file of its own with a random name, and what you accepted counts only while the key it names is there. `reset` makes its key before it looks at your choice, and `enable` at once when you have typed the code. `disable` and `delete` remove every key they find, until there is none, and look once more before they say that counts are off. No key is ever made again. If an `enable` could not make its key within a quarter of a second after you typed the code, for example because it was suspended, it stays off and asks you to try again, since a `disable` may have been done in between. If you type the code while a `disable` or `delete` is just finishing, within that quarter of a second either of the two can come last.
+
 ### How long these commands take
 
 `disable`, `delete`, `reset` and `enable` take at most 2 seconds on this machine, from when the program has started (starting Node.js comes before that and often takes up to a second). One clock covers all their steps: waiting for the file's lock, waiting for processes that are about to send, asking the system about them, and writing. Each step gets what the ones before it left. When the time is over, the command does not guess. It says what it could not confirm and exits 1:
@@ -137,7 +155,7 @@ macOS gives the start of a process to the second only. If the process was killed
 - `disable` needs no lock. It turns counts off first and then looks for processes that may still send.
 - `delete` also turns counts off first, without the lock. If another process keeps the lock, `delete` then says that counts are off and that it asked for no deletion. The codes of this machine stay here, and you run it again.
 - `reset` and `enable` need the lock. If another process keeps it, nothing changes: the identifier is still the last one, or counts stay off.
-- If everything was done but it took more than 2 seconds, for example because the machine was asleep or its disk was busy, the command says how long it took and exits 1 as well, because until then a summary could still be sent. A disk that does not answer at all holds up any program, and this one too.
+- If everything was done but it took more than 2 seconds, for example because its disk was busy or the command was suspended, the command says how long it took and exits 1 as well, because until then a summary could still be sent. A disk that does not answer at all holds up any program, and this one too. Time that the whole machine sleeps is part of the 2 seconds on macOS. On Linux it is not, because the clock used there stands still meanwhile, as do all other processes.
 
 Two things are not part of the 2 seconds: the time you take to read and answer `enable`, and the receiver's answers to `delete`. Each deletion request waits for an answer for at most 10 seconds, and all requests of one `delete` together for at most 30. A slow receiver that answers within that time is fine, and the command exits 0. A code that was not confirmed by then stays on this machine, and you can run `delete` again. Counts are off all that time.
 
@@ -159,11 +177,11 @@ What you accept covers what you were shown. If a later release changes the recip
 
 ## What is kept on this machine
 
-Only while counts are on, a deletion is unconfirmed, the clean-up after a `410` or a `delete` could not finish, or a process [may still send](#what-at-once-means): `~/.local/state/pylot-devboxes/analytics` in the home directory of your operating system account, whatever `HOME`, `XDG_STATE_HOME` or `PYLOT_DEVBOXES_STATE_DIR` say. The files are readable by you alone:
+While counts are on, while a choice that no longer counts is still there, a deletion is unconfirmed, the clean-up after a `410` or a `delete` could not finish, a process [may still send](#what-at-once-means), or one was killed while it changed these files: `~/.local/state/pylot-devboxes/analytics` in the home directory of your operating system account, whatever `HOME`, `XDG_STATE_HOME` or `PYLOT_DEVBOXES_STATE_DIR` say. The files are readable by you alone:
 
-- `state.json` has what you accepted, the secret and when it was made, earlier secrets, the day's summary, when each stage last failed and last succeeded that day, the time of the first start attempt, whether there was a useful result, the time of the last `reset`, digests of the turns, commands and boots that started here and have not been seen to end, with a moment just before each was asked for, and digests of the last 2,048 results and operations counted, with the day of each. These digests are never sent. They stay through a new day and a new identifier. A `reset` forgets those still going, which then never count, and keeps those counted, so that a repeat is not counted twice while it is in the list. That a result never makes a second useful day does not depend on the list, but on the time it ended.
-- `enrollment.key` is a random key made by `enable`, and a new one by each `reset`. It seals what you accepted to this home directory, this user and this `enable` or `reset`. So no two of them are the same, even within one millisecond, and what an earlier one left does not count. `delete` removes it first, which turns counts off.
-- `deleted-…` is an empty file that is there only after the receiver said that the identifier in its name was deleted, and until the choice is removed. `lock` is there for the moment in which a process changes these files.
+- `state.json` has what you accepted, the name of its key file, the secret and when it was made, earlier secrets, the day's summary, when each stage last failed and last succeeded that day, the time of the first start attempt, whether there was a useful result, the time of the last `reset`, digests of the turns, commands and boots that started here and have not been seen to end, with a moment just before each was asked for, and digests of the last 2,048 results and operations counted, with the day of each. These digests are never sent. They stay through a new day and a new identifier. A `reset` forgets those still going, which then never count, and keeps those counted, so that a repeat is not counted twice while it is in the list. That a result never makes a second useful day does not depend on the list, but on the time it ended.
+- `enrollment.key-…` is a random key in a file with a random name, made by `enable`, and a new one by each `reset`. It seals what you accepted to this home directory, this user and this `enable` or `reset`. So no two of them are the same, even within one millisecond, and what an earlier one left does not count. It is there while counts are on, and from the moment you typed the code of an `enable` that is then stored or given up. For a moment there can be two: a `reset` removes the last one after it has stored its own. `disable` and `delete` remove [every one](#commands-that-overlap), and without it counts are off.
+- `deleted-…` is an empty file that is there only after the receiver said that the identifier in its name was deleted, and until the choice is removed. `lock`, and a file whose name ends in `.tmp`, are there for the moment in which a process changes these files. If one is killed just then, such a file or its key can stay. `disable` removes it, and if nothing else is there, `status` says so.
 - `sending-…` is there only while a command or MCP server sends, or was killed or suspended while it did. Its name has the number of that process. It holds when that process started, which start of the system that was in, on Linux also the container's process space, and a digest of the machine's name and id. None of that is ever sent. One that a killed process left behind is removed by the next command that sends, or by the next `disable`, `delete`, `reset` or `enable`. If `disable` or `delete` has to leave one, it is in a directory `analytics.removed-…` beside this one, with nothing else, and `status` shows it.
 - `deleting.json` has the codes of deletions the receiver has not confirmed, and the receiver each belongs to. It is the one file that can be written without your consent to counts: after `delete --code` it holds the code you passed, and nothing else about you or this machine. Nothing is counted because of it, and it is used only when you run `delete`. It is gone after the last confirmed deletion, or after `disable`.
 
@@ -257,7 +275,7 @@ Also not counted: a command that ends because its configuration file cannot be r
 
 ## Check it yourself
 
-[`scripts/analytics-silence-check.py`](../../scripts/analytics-silence-check.py) packs the command line, installs it in a disposable Linux box and records its traffic with a local receiver and with `strace`: default use, an upgrade from 2.26.0, setup without a terminal, refused enables, preview, use after `disable`, and then an enable on a pseudo-terminal whose request must equal `preview` byte for byte. It also copies a consent to another home and through a link, sees one MCP command end from both surfaces in both orders, repeats a `submit-once` after midnight, also when the local list has forgotten it, and one that was first sent while counts were paused, off or under another identifier, turns counts off while another command writes its request, and while one and the MCP server are suspended at that point, measures `disable`, `delete`, `reset` and `enable` behind a lock that is not let go, and `delete` with a receiver that is slow to answer, fails and repeats a deletion by code, pauses a command while another one records, adds up how long the recorder lets itself wait behind a held lock and for a receiver that hangs, and lets a deletion and a late `410` cross, and a `410` arrive while another process has the lock.
+[`scripts/analytics-silence-check.py`](../../scripts/analytics-silence-check.py) packs the command line, installs it in a disposable Linux box and records its traffic with a local receiver and with `strace`: default use, an upgrade from 2.26.0, setup without a terminal, refused enables, preview, use after `disable`, and then an enable on a pseudo-terminal whose request must equal `preview` byte for byte. It also copies a consent to another home and through a link, sees one MCP command end from both surfaces in both orders, repeats a `submit-once` after midnight, also when the local list has forgotten it, and one that was first sent while counts were paused, off or under another identifier, turns counts off while another command writes its request, and while one and the MCP server are suspended at that point, turns them off while a `reset` or an `enable` is suspended before it makes its key or stores the choice, measures `disable`, `delete`, `reset` and `enable` behind a lock that is not let go, and `delete` with a receiver that is slow to answer, fails and repeats a deletion by code, pauses a command while another one records, adds up how long the recorder lets itself wait behind a held lock and for a receiver that hangs, and lets a deletion and a late `410` cross, and a `410` arrive while another process has the lock.
 
 ```bash
 npm ci && npm run build
