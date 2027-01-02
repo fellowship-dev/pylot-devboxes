@@ -105,6 +105,21 @@ const crowd = (h: { file: string; read(): { counted: unknown[] } }) => {
   writeFileSync(h.file, JSON.stringify({ ...s, counted: Array.from({ length: 2_048 }, (_, i) => [`newer-${i}`, "2027-01-05"]) }), { mode: 0o600 });
 };
 
+/** `pylot devbox analytics` in the home `h`. */
+function cliOf(h: ReturnType<typeof home>, who = person()) {
+  const [out, err] = [[] as string[], [] as string[]];
+  const deps = {
+    config: { config: { provider: "lambda-microvm", recipesDir: "/r" }, sources: {}, file: "/c", fileFound: false },
+    provider: async () => { throw new Error("unused"); }, broker: async () => { throw new Error("unused"); },
+    bundler: {}, resolveSha: async () => undefined, runtimeClient: () => { throw new Error("unused"); }, recipes: {},
+    clock: { now: () => new Date(h.clock.t), sleep: async () => {} },
+    out: { write: (s: string) => void out.push(s), error: (s: string) => void err.push(s), color: false },
+    analytics: { counts: h.counts(), io: () => who.io },
+    version: "2.27.0",
+  } as unknown as Deps;
+  return { run: (...args: string[]) => run(deps, ["devbox", "analytics", ...args]), out: () => out.splice(0).join(""), err: () => err.splice(0).join("") };
+}
+
 describe("without a person's enable", () => {
   it("every command and event leaves the disk untouched and sends nothing", async () => {
     const r = await receiver();
@@ -854,6 +869,101 @@ describe("what a day holds", () => {
     expect(stage({ did: "ready" })).toBe("none");
   });
 
+  describe("a failure that a success followed is over, whatever the local list still holds", () => {
+    const min = (n: number) => new Date(T0 + n * MIN).toISOString();
+    const turn = (key: string, how: "done" | "failed", n: number) => ({ ...(how === "done" ? { did: "useful_turn" } : { failed: "turn" }), key, endedAt: min(n) }) as const;
+    const command = (key: string, how: "done" | "failed", n: number) => ({ ...(how === "done" ? { did: "useful_command" } : { failed: "command" }), key, endedAt: min(n) }) as const;
+
+    it.each([["turn", turn], ["command", command]] as const)("seeing the %s that failed again, after 2,048 newer results", async (stage, one) => {
+      const h = await enrolled();
+      const c = h.counts();
+      h.clock.t = T0 + 10 * MIN;
+      through(c, one("a", "failed", 1));
+      expect(body(c).fail_stage).toBe(stage);
+      h.clock.t += MIN;
+      through(c, one("b", "done", 2));
+      expect(body(c).fail_stage).toBe("none");
+      h.clock.t += MIN;
+      crowd(h);
+      through(c, one("a", "failed", 1));
+      expect(body(c).fail_stage).toBe("none");
+      // The other way round: an old success does not hide a newer failure.
+      through(c, one("c", "failed", 3));
+      crowd(h);
+      through(c, one("b", "done", 2));
+      expect(body(c).fail_stage).toBe(stage);
+    });
+
+    it("by when each ended, in whatever order they are seen", async () => {
+      const ends = [turn("a", "failed", 1), turn("b", "done", 2), command("c", "failed", 3), turn("d", "failed", 4), command("e", "done", 5)];
+      const orders = (xs: typeof ends): (typeof ends)[] => (xs.length < 2 ? [xs] : xs.flatMap((x, i) => orders(xs.toSpliced(i, 1)).map((rest) => [x, ...rest])));
+      const h = await enrolled();
+      h.clock.t = T0 + 10 * MIN;
+      const fresh = readFileSync(h.file, "utf8");
+      const seen = new Set<string>();
+      for (const order of orders(ends)) {
+        writeFileSync(h.file, fresh, { mode: 0o600 });
+        for (const e of order) through(h.counts(), e);
+        seen.add(body(h.counts()).fail_stage);
+      }
+      expect([...seen]).toEqual(["turn"]);
+    });
+
+    it("every stage: what has no time of its own comes after all that was seen before it", async () => {
+      const passes: [AnalyticsDay["fail_stage"], Reached["did"]][] = [["setup", "setup"], ["auth", "created"], ["quota", "created"], ["create", "created"], ["boot", "ready"], ["ready_timeout", "ready"], ["command", "useful_command"], ["turn", "useful_turn"], ["artifact", "artifact"], ["cleanup", "cleanup"], ["cleanup", "gone"], ["unknown", "artifact"]];
+      for (const [failed, did] of passes) {
+        const h = await enrolled();
+        const c = h.counts();
+        for (let i = 0; i < 2; i++) {
+          c.note(cli({ failed }));
+          expect(body(c).fail_stage, failed).toBe(failed);
+          crowd(h);
+          if (did === "useful_command" || did === "useful_turn") through(c, { did, key: `${did}-${i}` });
+          else c.note(cli({ did }));
+          expect(body(c).fail_stage, failed).toBe("none");
+          crowd(h);
+          h.clock.t += MIN;
+        }
+      }
+    });
+
+    it("and nothing else of the day comes back or is measured again either", async () => {
+      const h = await enrolled();
+      const c = h.counts();
+      const all = [{ did: "useful_command", key: "x", endedAt: min(4) }, { failed: "command", key: "y", endedAt: min(3) }, { did: "useful_turn", key: "z", endedAt: min(20) }] as const;
+      c.note(cli({ did: "create_attempted" }));
+      h.clock.t += 2 * MIN;
+      for (const e of all) { c.note(cli({ began: e.key })); }
+      h.clock.t = T0 + 30 * MIN;
+      for (const e of all) c.note(cli(e));
+      c.note(cli({ failed: "cleanup" }));
+      c.note(cli({ did: "cleanup" }));
+      const day = body(c);
+      expect(day).toMatchObject({ useful_command: true, useful_turn: true, cleanup: true, fail_stage: "none", ttfu: "le5m" });
+      for (const e of [...all, ...all.toReversed()]) {
+        crowd(h);
+        h.clock.t += MIN;
+        through(c, e);
+        expect(body(c)).toEqual(day);
+      }
+    });
+  });
+
+  it("recording without saying what was in force is refused in tests, and records nothing elsewhere", async () => {
+    const h = await enrolled();
+    const c = new Counts({ env: { PYLOT_ANALYTICS_ENDPOINT: "http://127.0.0.1:9/v1/day" }, home: h.dir, now: () => new Date(h.clock.t) });
+    const forgetful = c as unknown as { note(e: Reached): void };
+    expect(() => forgetful.note(cli({ did: "ready" }))).toThrow(/Counts\.standing/);
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      forgetful.note(cli({ did: "ready" }));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    c.note(cli({ did: "ready" }), undefined); // Counts were off when the command began.
+    expect(c.preview().empty).toBe(true);
+  });
+
   describe("one turn or command seen by both surfaces", () => {
     const end = { did: "useful_command", key: "t1" } as const;
     const orders: [string, ((e: Partial<Reached>) => Reached)[]][] = [["the command line first", [cli, mcp]], ["the MCP server first", [mcp, cli]], ["each several times", [cli, mcp, mcp, cli, mcp]]];
@@ -1257,6 +1367,32 @@ describe("sending", () => {
     expect(r.seen).toHaveLength(3);
   }, 20_000);
 
+  it("takes at most 1.5 seconds by the clock behind a held lock, with a receiver that hangs", async () => {
+    const r = await receiver(() => undefined);
+    const h = await enrolled(r.endpoint);
+    const lock = join(h.state, "lock");
+    const took: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      h.counts().reset();
+      const c = h.counts();
+      const by = c.standing();
+      let all = -performance.now();
+      c.note(cli({ did: "cleanup" }), by);
+      all += performance.now();
+      const other = spawn("sh", ["-c", 'echo ready; sleep 0.09; rm -f "$1"', "sh", lock]);
+      const gone = once(other, "exit");
+      writeFileSync(lock, "another process", { flag: "wx" });
+      await once(other.stdout, "data");
+      all -= performance.now();
+      await c.flush();
+      took.push(all + performance.now());
+      await gone;
+    }
+    expect(r.seen).toHaveLength(5);
+    // A busy machine only adds to this. A limit that is too long would show in every run.
+    expect(Math.min(...took), String(took)).toBeLessThanOrEqual(1_500);
+  }, 30_000);
+
   it("recording, a request that is still out and the next one share one time limit", async () => {
     const r = await receiver(() => undefined);
     const h = await enrolled(r.endpoint);
@@ -1359,6 +1495,80 @@ describe("turning it off, starting over and deleting", () => {
     await running.flush();
     expect(r.seen).toEqual([]);
     expect(h.files()).toEqual([]);
+  });
+
+  describe("while another process is about to send", () => {
+    // Two real processes that meet at each step are in packages/providers/cloudflare/counts.test.mjs.
+    const changes: [string, (c: Counts) => unknown][] = [["disable", (c) => c.disable()], ["reset", (c) => c.reset()], ["delete", (c) => c.delete(() => undefined)], ["enable", (c) => c.enroll(person().io, describeDisclosure)]];
+    /** A process that says it is about to send, and how it goes on. */
+    async function sender(h: Awaited<ReturnType<typeof enrolled>>, goesOn: string) {
+      const child = spawn(process.execPath, ["-e", `const fs = require("fs"), fd = fs.openSync(process.argv[1] + "/sending-" + process.pid + "-0123456789abcdef", "wx", 0o600); fs.writeSync(fd, "1"); console.log("about to"); ${goesOn}`, h.state]);
+      cleanup.push(() => child.kill("SIGKILL"));
+      const gone = once(child, "exit");
+      await once(child.stdout, "data");
+      return { pid: child.pid!, gone, kill: () => child.kill("SIGKILL") };
+    }
+
+    it.each(changes)("%s waits until it has sent or given up", async (_name, change) => {
+      const h = await enrolled((await receiver()).endpoint);
+      await sender(h, "setTimeout(() => fs.ftruncateSync(fd), 300); setTimeout(() => {}, 20_000);");
+      const c = h.counts();
+      const begun = performance.now();
+      await change(c);
+      expect(performance.now() - begun).toBeGreaterThan(200);
+      expect(c.lingering).toEqual([]);
+    });
+
+    it.each(changes)("%s does not hang on one that was killed, and does not wait for it twice", async (_name, change) => {
+      const h = await enrolled((await receiver()).endpoint);
+      const s = await sender(h, "setTimeout(() => {}, 20_000);");
+      s.kill();
+      await s.gone;
+      const c = h.counts();
+      const pauses = vi.spyOn(Atomics, "wait");
+      await change(c);
+      expect(pauses.mock.calls.length).toBeGreaterThan(0);
+      expect(c.lingering).toEqual([]);
+      pauses.mockClear();
+      h.counts().disable();
+      expect(pauses).not.toHaveBeenCalled();
+      pauses.mockRestore();
+      expect(h.files()).toEqual([]);
+    });
+
+    it.each(changes)("%s names one that neither sends nor gives up, and the command does not call that done", async (name, change) => {
+      const r = await receiver();
+      const h = await enrolled(r.endpoint);
+      const { pid } = await sender(h, "setTimeout(() => {}, 20_000);");
+      const c = h.counts();
+      const begun = performance.now();
+      await change(c);
+      expect(performance.now() - begun).toBeLessThan(6_000);
+      expect(c.lingering).toEqual([pid]);
+      if (name === "enable") return;
+      const g = await enrolled(r.endpoint);
+      const other = await sender(g, "setTimeout(() => {}, 20_000);");
+      const t = cliOf(g);
+      const code = await t.run(name);
+      const [out, err] = [t.out(), t.err()];
+      expect(code, out + err).toBe(1);
+      expect(err).toContain(`process ${other.pid} was about to send`);
+      expect(out).toMatch(/[0-9a-f]{64}/); // It is off or reset all the same, and the codes are shown.
+    }, 20_000);
+
+    it("a 410 does not wait for others, and leaves what a disable needs to find them", async () => {
+      const r = await receiver((res) => void res.writeHead(410).end());
+      const h = await enrolled(r.endpoint);
+      const { pid } = await sender(h, "setTimeout(() => {}, 20_000);");
+      const c = h.counts();
+      c.note(cli({ did: "ready" }));
+      expect(await allowed(() => c.flush())).toBeLessThanOrEqual(1_400);
+      expect(existsSync(h.file)).toBe(false);
+      const off = h.counts();
+      off.disable();
+      expect(off.lingering).toEqual([pid]);
+      expect(h.files()).toEqual([]);
+    });
   });
 
   it("disable works whatever the file looks like, and clears what an interrupted removal left", async () => {
@@ -1682,20 +1892,6 @@ describe("turning it off, starting over and deleting", () => {
 });
 
 describe("pylot devbox analytics", () => {
-  function cliOf(h: ReturnType<typeof home>, who = person()) {
-    const [out, err] = [[] as string[], [] as string[]];
-    const deps = {
-      config: { config: { provider: "lambda-microvm", recipesDir: "/r" }, sources: {}, file: "/c", fileFound: false },
-      provider: async () => { throw new Error("unused"); }, broker: async () => { throw new Error("unused"); },
-      bundler: {}, resolveSha: async () => undefined, runtimeClient: () => { throw new Error("unused"); }, recipes: {},
-      clock: { now: () => new Date(h.clock.t), sleep: async () => {} },
-      out: { write: (s: string) => void out.push(s), error: (s: string) => void err.push(s), color: false },
-      analytics: { counts: h.counts(), io: () => who.io },
-      version: "2.27.0",
-    } as unknown as Deps;
-    return { run: (...args: string[]) => run(deps, ["devbox", "analytics", ...args]), out: () => out.splice(0).join(""), err: () => err.splice(0).join("") };
-  }
-
   it("help shows everything enable shows, and writes nothing", async () => {
     const h = home();
     const t = cliOf(h);

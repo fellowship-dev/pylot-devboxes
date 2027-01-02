@@ -1906,10 +1906,19 @@ describe("opt-in counts", () => {
     expect((await t.seen("turn", { devbox: ID_A, turn: EXEC_ID })).notes).toEqual([{ failed: "command", key: EXEC_ID, endedAt: ENDED }]);
     expect((await t.seen("down", { devbox: ID_A })).notes).toEqual([{ did: "cleanup", op: `down:${ID_A}` }]);
     // Repeating it finds it gone: confirmed, and no second operation under any name.
-    expect((await t.seen("down", { devbox: ID_A })).notes).toEqual([{ did: "cleanup" }]);
+    expect((await t.seen("down", { devbox: ID_A })).notes).toEqual([{ did: "gone" }]);
     expect(t.flushes()).toBeGreaterThan(5);
     // The time is for the counts only: no answer shows it.
     expect(JSON.stringify((await t.call("turn", { devbox: ID_A, turn: TURN })).structuredContent)).not.toContain(ENDED);
+  });
+
+  it("repeating what another call asked for, perhaps while counts were off, is no operation and no stop of its own", async () => {
+    const t = await counting();
+    t.provider.set(ID_A, { state: "terminating" });
+    expect(await t.seen("down", { devbox: ID_A })).toEqual({ exit: 0, notes: [{ did: "gone" }] });
+    const set = { structured: { exit: 0, operation_id: "o1" } };
+    expect(observeResult("secrets_set", {}, set)).toEqual({ op: "secrets_set:o1" });
+    expect(observeResult("secrets_set", { operation_id: "o1" }, set)).toBeUndefined();
   });
 
   it("knows every tool: which are operations, which only start one and which only look", async () => {
@@ -1920,22 +1929,22 @@ describe("opt-in counts", () => {
       down: { ...box, verified: true }, abort: { ...box, turn: TURN, status: "aborted" }, secrets_set: { exit: 0, operation_id: "o1" }, recipe_sync: { exit: 0, results: [{ unchanged: false }] },
     };
     const kind = (name: string, idle?: true) => {
-      const o = observeResult(name, undefined, { structured: good[name] ?? { ...box, status: "done" }, ...(idle ? { idle } : {}) });
+      const o = observeResult(name, {}, { structured: good[name] ?? { ...box, status: "done" }, ...(idle ? { idle } : {}) });
       return o?.op ? "operation" : o?.began ? "starts one" : o ? "sees an end" : "looks";
     };
     expect(Object.fromEntries(tools.map((t) => [t.name, kind(t.name)]))).toEqual({
-      up: "operation", down: "operation", suspend: "operation", resume: "operation", persist: "operation", rerun: "operation", abort: "operation", secrets_set: "operation", recipe_sync: "operation",
+      up: "operation", down: "operation", suspend: "operation", resume: "operation", persist: "operation", rerun: "operation", secrets_set: "operation", recipe_sync: "operation",
       prompt: "starts one", exec: "starts one", wait: "sees an end", turn: "sees an end",
       ls: "looks", status: "looks", turns: "looks", logs: "looks", secrets_list: "looks", wake_check: "looks",
+      abort: "looks", // It cannot tell whether another call, perhaps while counts were off, had asked for the same.
     });
-    // A replay of these two is the same abort or update. The others can be done again another day.
-    const again = (name: string) => observeResult(name, undefined, { structured: good[name] ?? { ...box, status: "done" } })?.again;
-    expect(["up", "down", "abort", "secrets_set", "suspend", "resume", "persist", "rerun", "recipe_sync"].filter(again)).toEqual(["suspend", "resume", "persist", "rerun", "recipe_sync"]);
+    // A replay of secrets_set is the same update. The others can be done again another day.
+    const again = (name: string) => observeResult(name, {}, { structured: good[name] ?? { ...box, status: "done" } })?.again;
+    expect(["up", "down", "secrets_set", "suspend", "resume", "persist", "rerun", "recipe_sync"].filter(again)).toEqual(["suspend", "resume", "persist", "rerun", "recipe_sync"]);
     // A call that changed nothing is none, and neither is one that failed.
     for (const name of ["suspend", "resume", "down"]) expect(kind(name, true), name).not.toBe("operation");
-    expect(observeResult("recipe_sync", undefined, { structured: { exit: 0, results: [{ unchanged: true }] } })).toBeUndefined();
-    for (const name of ["suspend", "resume", "persist", "rerun", "abort", "secrets_set", "recipe_sync"]) expect(observeResult(name, undefined, { structured: { ...good[name], ...box, exit: 1 } }), name).toBeUndefined();
-    expect(observeResult("abort", undefined, { structured: { ...box, exit: 1, turn: TURN, status: "done" } })).toBeUndefined();
+    expect(observeResult("recipe_sync", {}, { structured: { exit: 0, results: [{ unchanged: true }] } })).toBeUndefined();
+    for (const name of ["suspend", "resume", "persist", "rerun", "secrets_set", "recipe_sync"]) expect(observeResult(name, {}, { structured: { ...good[name], ...box, exit: 1 } }), name).toBeUndefined();
   });
 
   it("names the stage of a failure and not a mistaken call", async () => {

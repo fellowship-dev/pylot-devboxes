@@ -100,7 +100,7 @@ export const ANALYTICS_FIELDS: readonly { key: keyof AnalyticsDay; values: strin
   { key: "cleanup", values: YES, meaning: "a devbox was confirmed stopped" },
   { key: "fail_stage", values: list(ANALYTICS_FAIL_STAGES), meaning: "the stage of the day's last failure that was not followed by a success at that stage, never the error" },
   { key: "mcp_ops", values: list(ANALYTICS_MCP_OPS), meaning: "how many MCP operations succeeded, as a range" },
-  { key: "ttfu", values: list(ANALYTICS_TTFU), meaning: "time from the first start attempt to the first useful result, as a range, on the day it happens; none if no start came before that result" },
+  { key: "ttfu", values: list(ANALYTICS_TTFU), meaning: "time from the first start attempt to the end of the first useful result, as a range, on the day it happens; none unless that attempt came before the result was asked for" },
 ];
 
 export interface AnalyticsDisclosure {

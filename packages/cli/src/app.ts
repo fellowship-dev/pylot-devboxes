@@ -1812,7 +1812,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         const { id, info } = resolved;
         during = "cleanup";
         if (!info || info.state === "terminated") {
-          if (info) reached({ did: "cleanup" });
+          if (info) reached({ did: "gone" });
           await ops.observeTerminated(info);
           out.error(`devbox ${shortId(id)} is already gone\n`);
           return;
@@ -1820,7 +1820,8 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         // KTD5: confirm within the deadline, counted from the start of the command.
         const r = await ops.down(id, { timeoutMs: Math.max(0, started + timeoutMs - clock.now().getTime()) });
         const reason = displayStateReason(r.stateReason);
-        reached(r.verified ? { did: "cleanup" } : { failed: "cleanup" });
+        // One that was already stopping was asked to by another command, perhaps while counts were off.
+        reached(r.verified ? { did: info.state === "terminating" ? "gone" : "cleanup" } : { failed: "cleanup" });
         if (!r.verified) {
           out.error(
             st.red(`termination requested, not verified within ${timeoutMs / 1000}s (last ${r.state ?? "unknown"}${reason ? `: ${reason}` : ""}); rerun pylot devbox down ${id}`) + "\n",

@@ -4366,6 +4366,15 @@ describe("what each command reports to the opt-in counts", () => {
     expect((await events(u, "devbox", "down", ID_A)).notes).toEqual([{ failed: "cleanup" }]);
   });
 
+  it("down of a devbox that was already stopping or stopped is not this command's stop", async () => {
+    for (const state of ["terminating", "terminated"] as const) {
+      const t = setup();
+      t.provider.boxes = [box(ID_A, { state })];
+      t.provider.terminateResults = [{ verified: true, state: "terminated" }];
+      expect(await events(t, "devbox", "down", ID_A), state).toEqual({ code: 0, notes: [{ did: "gone" }] });
+    }
+  });
+
   it("reading and looking report nothing", async () => {
     const t = withBuild();
     t.provider.boxes = [box(ID_A)];

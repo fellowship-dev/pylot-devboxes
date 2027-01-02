@@ -69,7 +69,7 @@ describe("the disclosure", () => {
 
   it("is the text that was reviewed: another digest turns counts off for everyone who accepted this one", () => {
     // Change this only together with a reviewed change of the recipient, address, format, purposes, retention or fields.
-    expect(disclosureBinding(ANALYTICS_DISCLOSURE)).toBe("24bf6cec76b24f79d5485d5e67f78965f7e6c79151d1ef1db94354f8bffaf9a5");
+    expect(disclosureBinding(ANALYTICS_DISCLOSURE)).toBe("bc34e0a63c936a31a4046b0e274498ab0e3a80f075f1ab3f1e0ce49ebb4a769e");
   });
 });
 
@@ -83,7 +83,7 @@ describe("consent", () => {
   });
 
   it("no consent to an earlier text still counts", () => {
-    for (const binding of ["b1dc1fbd08e1659e12117ab8e5c6f8fd8e6e8b231a792b291b55b2d6e1be067f"]) {
+    for (const binding of ["b1dc1fbd08e1659e12117ab8e5c6f8fd8e6e8b231a792b291b55b2d6e1be067f", "24bf6cec76b24f79d5485d5e67f78965f7e6c79151d1ef1db94354f8bffaf9a5"]) {
       expect(evaluateAnalyticsConsent({ ...consent, binding }, ANALYTICS_DISCLOSURE)).toEqual({ state: "renewal_required", send: false, reason: "disclosure" });
     }
   });

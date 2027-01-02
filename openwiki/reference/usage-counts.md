@@ -52,7 +52,7 @@ One JSON object about one UTC day, with exactly these keys. The command line val
 | `useful_turn` | `true`, `false` | An agent turn finished successfully that day, by the time in [the devbox's record or the command that submitted it](#when-a-turn-or-command-ended) |
 | `artifact` | `true`, `false` | Files were copied out of a devbox |
 | `cleanup` | `true`, `false` | A devbox was confirmed stopped |
-| `fail_stage` | `none`, `setup`, `auth`, `quota`, `create`, `boot`, `ready_timeout`, `command`, `turn`, `artifact`, `cleanup`, `unknown` | The stage of the day's last failure that no success at that stage followed. Never the error |
+| `fail_stage` | `none`, `setup`, `auth`, `quota`, `create`, `boot`, `ready_timeout`, `command`, `turn`, `artifact`, `cleanup`, `unknown` | The stage of the day's last failure that no success at that stage followed, [by when each ended](#which-came-last). Never the error |
 | `mcp_ops` | `0`, `1`, `2_5`, `6_20`, `21_plus` | How many MCP operations succeeded, as a range |
 | `ttfu` | `none`, `le2m`, `le5m`, `le15m`, `le1h`, `le1d`, `gt1d` | Time from the first start attempt after turning counts on to the end of the first useful result that is counted, as a range, on the day it happens. When the result was read does not matter. It is taken once. If no start was attempted before that result was asked for, as on a devbox that was already there, it is `none` then and stays so until counts are turned off and on again |
 
@@ -104,14 +104,24 @@ The secret is also the deletion code. It stays on this machine until you delete,
 
 ## Turn it off, reset or delete
 
-- `pylot devbox analytics disable` stops at once, removes everything kept on this machine and prints your deletion codes. They exist nowhere else afterwards. What was already sent expires as above.
+- `pylot devbox analytics disable` [stops at once](#what-at-once-means), removes everything kept on this machine and prints your deletion codes. They exist nowhere else afterwards. What was already sent expires as above.
 - `pylot devbox analytics reset` starts over with a new identifier and prints the code of the last one.
 - `pylot devbox analytics delete` turns counts off, prints the codes and asks the receiver to delete the rows of every identifier still kept here. A code is forgotten only when the receiver has confirmed that deletion (`204`). After any other answer, or none, it stays here and you can run the command again. Nothing is counted meanwhile.
 - `pylot devbox analytics delete --code <code>` does the same with a printed code as well, after `disable` or from another machine. It also turns counts off. The code is written to this machine before it is sent, even if counts were never on here, so that an unconfirmed deletion can be repeated without it. A confirmed deletion removes it, and so does `disable`.
 
 If the receiver says that the identifier in use was deleted (`410`), Pylot turns counts off on this machine. Codes that still wait for a deletion stay.
 
-To pause for one command without losing the setting, set `PYLOT_ANALYTICS=off`. That command then records and sends nothing, whatever other Pylot commands do meanwhile. The `analytics` commands themselves still do what you ask. No variable turns counts on.
+### What "at once" means
+
+After `disable` has returned with exit code 0, no Pylot process begins a request with a summary any more: no name lookup, no connection, nothing written. The same holds for `delete`, and for the last identifier after `reset` or after a new `enable`. The one exception is a request that another command was already making when you ran it. At most that one summary per such command still arrives. It was handed to the system before `disable` returned.
+
+How it works: a command that is about to send first leaves a small file beside the state, and only then looks at your choice, again before it connects and again before it writes the request. `disable` first removes your choice and then waits for those files. Each sender gives up within 1.5 seconds, and `disable` waits for at most 2. If a process was suspended at just that point and is still there after that, counts are off all the same, but `disable` says which process it is and exits 1, because that process could still send one summary when it goes on. One that was killed is not reported.
+
+The request that `delete` makes is not a summary. It carries only the deletion code.
+
+### Pausing one command
+
+To pause for one command without losing the setting, set `PYLOT_ANALYTICS=off`. That command then records and sends nothing, whatever other Pylot commands do meanwhile. What it asked for first (a turn, command, devbox, stop or update) is not counted later either, [also when another command asks for the same again](#asking-for-the-same-again). The `analytics` commands themselves still do what you ask. No variable turns counts on.
 
 ## Who can turn it on
 
@@ -125,8 +135,9 @@ What you accept covers what you were shown. If a later release changes the recip
 
 Only while counts are on or a deletion is unconfirmed: `~/.local/state/pylot-devboxes/analytics` in the home directory of your operating system account, whatever `HOME`, `XDG_STATE_HOME` or `PYLOT_DEVBOXES_STATE_DIR` say. The files are readable by you alone:
 
-- `state.json` has what you accepted, the secret and when it was made, earlier secrets, the day's summary, the time of the first start attempt, whether there was a useful result, the time of the last `reset`, digests of the turns, commands and boots that started here and have not been seen to end, with a moment just before each was asked for, and digests of the last 2,048 results and operations counted, with the day of each. These digests are never sent. They stay through a new day and a new identifier. A `reset` forgets those still going, which then never count, and keeps those counted, so that a repeat is not counted twice while it is in the list. That a result never makes a second useful day does not depend on the list, but on the time it ended.
+- `state.json` has what you accepted, the secret and when it was made, earlier secrets, the day's summary, when each stage last failed and last succeeded that day, the time of the first start attempt, whether there was a useful result, the time of the last `reset`, digests of the turns, commands and boots that started here and have not been seen to end, with a moment just before each was asked for, and digests of the last 2,048 results and operations counted, with the day of each. These digests are never sent. They stay through a new day and a new identifier. A `reset` forgets those still going, which then never count, and keeps those counted, so that a repeat is not counted twice while it is in the list. That a result never makes a second useful day does not depend on the list, but on the time it ended.
 - `enrollment.key` is a random key made by `enable`. It seals what you accepted to this home directory, this user and this `enable`.
+- `sending-…` is there only while a command sends, or was killed while it did. Its name has the number of that process. One that was left behind is removed after a day, or by the next `disable`, `delete`, `reset` or `enable`.
 - `deleting.json` has the codes of deletions the receiver has not confirmed, and the receiver each belongs to. It is the one file that can be written without your consent to counts: after `delete --code` it holds the code you passed, and nothing else about you or this machine. Nothing is counted because of it, and it is used only when you run `delete`. It is gone after the last confirmed deletion, or after `disable`.
 
 Counts are off when a file has other permissions or another owner, when the seal does not match, or when any directory between your home and the files is a symbolic link or belongs to someone else. So a choice copied from another home or put back from a backup does not count. `status` says which it is.
@@ -142,16 +153,16 @@ For reviewers. Every event passes `Counts.note` in [`packages/cli/src/analytics.
 | `useful_command` | `exec`, or `wait` and `turn` on a command, when it exits 0 | `wait` or `turn` on a command that exited 0 | `exec`, `run`, or `wait` on a command, when it exits 0 |
 | `useful_turn` | `prompt --wait`, `wait`, `turn` when the turn is `done` and [its end is known](#when-a-turn-or-command-ended) | `wait` or `turn` on a turn that is `done` | `prompt`, or `wait` on a turn that is `done` |
 | `artifact` | `pull` (local route; AWS has no copy command) | no tool copies files | `pull`, `run --pull` |
-| `cleanup` | `down` when the stop is verified or the box is already gone, `down --orphans`, and the stop after a failed start | `down` with `verified: true` | `down`, the stop at the end of `run` and of `up --down-on-failure` |
+| `cleanup` | `down` when the stop is verified and the box was not already stopping or gone, and the stop after a failed start | `down` with `verified: true`, in the same case | `down` in the same case, the stop at the end of `run` and of `up --down-on-failure` |
 | `fail_stage` | `failStage` in [`analytics-stage.ts`](../../packages/cli/src/analytics-stage.ts), from the error's type and the step in progress; `init` and `build` count as `setup` | the same function, in `observeFailure` | the error's `stage` from [`provider.mjs`](../../packages/providers/cloudflare/provider.mjs), else the step in progress |
-| `mcp_ops` | when it is the first to see the good end of a turn or command that was started through MCP | `observeResult`: `up`, `down`, `suspend`, `resume`, `persist`, `rerun`, `abort`, `secrets_set`, `recipe_sync` when they succeed and changed something, and the good end of a turn or command that was started through MCP. Each `up`, `down` and `abort`, each `secrets_set` operation id and each turn or command counts once, as long as it is among the last 2,048 results and operations counted here; the others once a day for each target. Listing, status, logs, reading a turn and waiting do not count | not set |
+| `mcp_ops` | when it is the first to see the good end of a turn or command that was started through MCP | `observeResult`: `up`, `down`, `suspend`, `resume`, `persist`, `rerun`, `secrets_set`, `recipe_sync` when they succeed and changed something, and the good end of a turn or command that was started through MCP. A `secrets_set` that is given an operation id never counts. Each `up`, `down` and `secrets_set` and each turn or command counts once, as long as it is among the last 2,048 results and operations counted here; the others once a day for each target. Listing, status, logs, reading a turn, waiting and `abort` do not count | not set |
 | `ttfu` | `applyReached`, from the first `create_attempted`, if that came before the result was asked for, to the end of that first useful result: the time in its record, the time the process that submitted it saw it end, or the time files were copied | the same | the same |
 | `route` | `routeOf` in `analytics-stage.ts` | the same | `cloudflare` |
 | `surface` | `cli`; for a turn, command or boot, what started it and what read its end | `mcp`; the same | `cli` |
 | `start`, `id` | `enroll`, `reset`, `roll` in `analytics.ts` | the same | the same |
 | `install` | `installKind` in `analytics.ts`, from the age of the profile's files | the same | the same |
 
-A turn or command counts only if it was started on this machine while counts were on, and only on the UTC day it ended, whichever of the command line and the MCP server sees that end. So waiting for it again, reading it again or repeating the same `submit-once` can only repeat a day that was already counted, and never adds another. One that began or ended before the last `enable` or `reset`, or at that very instant, counts nothing either. A boot has no recorded end, so it counts only if its end is seen on the UTC day it began, once, and again only after a `resume` or `rerun`. Looking at any other one counts nothing.
+A turn or command counts only if it was started on this machine while counts were on, and only on the UTC day it ended, whichever of the command line and the MCP server sees that end. So waiting for it again or reading it again can only repeat a day that was already counted, and never adds another. One that began or ended before the last `enable` or `reset`, or at that very instant, counts nothing either. A boot has no recorded end, so it counts only if its end is seen on the UTC day it began, once, and again only after a `resume` or `rerun`. Looking at any other one counts nothing.
 
 ### What was in force before the first request decides
 
@@ -161,7 +172,23 @@ Each command and each MCP tool call notes three things before it sends its first
 - If counts were reset, or turned off or on again, since then, it records nothing from that moment on.
 - What has no time of its own (a start, a devbox created or ready, copied files, a confirmed stop, a failure without a recorded end, an MCP operation) counts only if it is still the same UTC day. A turn or command with a recorded end counts on the day of that end.
 
-`try --live` and the commands it runs are one command in this sense. `submit-once` can answer with a turn that an earlier request made, so on Cloudflare the turn's record must also say that it was made after the last `enable` or `reset`.
+`try --live` and the commands it runs are one command in this sense. On Cloudflare the turn's record must also say that it was made after the last `enable` or `reset`.
+
+### Asking for the same again
+
+Some requests can be repeated and then get what the first one made. The first one may have been sent while counts were off or paused, or under another identifier, and then nothing on this machine may know of it. So only the request that did the work counts:
+
+- **`submit-once`** counts as the start of its turn only if the Worker answers that this very request made the turn. It says so once. A repeat gets the same turn without that, so it notes nothing, and no later command counts that turn because of it. What the first request noted stays valid.
+- **`down`** counts as a stop only if the devbox was not already stopping or stopped when the command first looked at it. Otherwise it only ends an earlier failure at that stage.
+- **`secrets_set`** through MCP counts as an operation only without an operation id. With one, it repeats an earlier update.
+- **`abort`** never counts, since the devbox does not say whether another call had asked for it already.
+- **`suspend`, `resume` and `recipe_sync`** through MCP do not count when they find nothing left to do.
+
+Everything else (`up`, `prompt`, `submit`, `exec`, `submit-exec`, `rerun`, `persist`) does new work each time.
+
+### Which came last
+
+For `fail_stage`, the time of the last failure and of the last success of each stage are kept until the day ends. A stage counts as failed only if its last failure ended after its last success. So seeing an old failure or success again, or late, changes nothing, however much was counted since. A turn or command has the time it ended. Everything else counts as after all that was seen before it.
 
 ### When a turn or command ended
 
@@ -186,6 +213,8 @@ It is also not counted when:
 - It is not seen on the UTC day it ended, for example a turn that ends in the evening and is first looked at the next morning, or it began before a `reset` and was not seen to end by then.
 - It is a devbox that began to boot before midnight UTC and was ready after it, or another step without a recorded time during whose command midnight passed.
 - It is a turn on Cloudflare whose record does not say when it was made.
+- It was started with `submit-once`, and the answer to the first request was lost, or the Worker is from before this release and does not say which request made the turn.
+- It is the stop of a devbox that an earlier `down` had asked for and not seen confirmed, or that had stopped by itself.
 - Its record has no end time, or one without a time zone, in another form or more than 2 minutes ahead of this machine's clock, or the record cannot be read.
 - On AWS or a local devbox, `wait` followed it while it was still going and nothing read its record later that day.
 - On AWS or a local devbox, midnight UTC, a `reset` or a new `enable` came between the submit and the end that `prompt --wait` saw, even if the turn itself had ended before, and nothing read its record later that day.
@@ -194,17 +223,13 @@ Each of these can hide a useful day. None can add one.
 
 `ttfu` is `none` when the first start was attempted after the first useful result was asked for, even if the start came before that result ended.
 
-If the first `submit-once` ran while `PYLOT_ANALYTICS=off` was set and counts were on, a repeat without it counts as the start of that turn.
-
-The times come from clocks, and the counts cannot tell when one is wrong. If the clock of a devbox puts an end on another day, or on the other side of an `enable`, the result is missed, or it is counted on that other day, which can then look useful when it was not. It never counts on two days. `ttfu` compares the clock of this machine with that of the devbox, and for `prompt --wait` on AWS or a local devbox it includes any time this machine slept before it saw the end.
-
-`mcp_ops` is less strict. An operation that is no turn or command, such as a `secrets_set` repeated with its operation id, can count again once 2,048 newer results have pushed it out of the local list, or after counts were turned off and on. That never makes a useful day.
+The times come from clocks, and the counts cannot tell when one is wrong. If the clock of a devbox puts an end on another day, or on the other side of an `enable`, the result is missed, or it is counted on that other day, which can then look useful when it was not. It never counts on two days. In the same way, `fail_stage` can name a stage that had recovered, or miss one that had not, when the two were on devboxes whose clocks differ. `ttfu` compares the clock of this machine with that of the devbox, and for `prompt --wait` on AWS or a local devbox it includes any time this machine slept before it saw the end.
 
 Also not counted: a command that ends because its configuration file cannot be read, a command interrupted with Ctrl-C before its end, and a result nobody asked for (a turn started without waiting and never looked at again).
 
 ## Check it yourself
 
-[`scripts/analytics-silence-check.py`](../../scripts/analytics-silence-check.py) packs the command line, installs it in a disposable Linux box and records its traffic with a local receiver and with `strace`: default use, an upgrade from 2.26.0, setup without a terminal, refused enables, preview, use after `disable`, and then an enable on a pseudo-terminal whose request must equal `preview` byte for byte. It also copies a consent to another home and through a link, sees one MCP command end from both surfaces in both orders, repeats a `submit-once` after midnight, also when the local list has forgotten it, fails and repeats a deletion by code, pauses a command while another one records, adds up how long the recorder lets itself wait behind a held lock and for a receiver that hangs, and lets a deletion and a late `410` cross.
+[`scripts/analytics-silence-check.py`](../../scripts/analytics-silence-check.py) packs the command line, installs it in a disposable Linux box and records its traffic with a local receiver and with `strace`: default use, an upgrade from 2.26.0, setup without a terminal, refused enables, preview, use after `disable`, and then an enable on a pseudo-terminal whose request must equal `preview` byte for byte. It also copies a consent to another home and through a link, sees one MCP command end from both surfaces in both orders, repeats a `submit-once` after midnight, also when the local list has forgotten it, and one that was first sent while counts were paused, off or under another identifier, turns counts off while another command writes its request, fails and repeats a deletion by code, pauses a command while another one records, adds up how long the recorder lets itself wait behind a held lock and for a receiver that hangs, and lets a deletion and a late `410` cross.
 
 ```bash
 npm ci && npm run build

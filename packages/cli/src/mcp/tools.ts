@@ -82,7 +82,7 @@ export interface ToolOutcome {
   text: string;
   structured: Record<string, unknown>;
   isError: boolean;
-  /** The call found everything as it asked for and did nothing, for the opt-in counts (observe.ts). Not part of the answer. */
+  /** The call found everything as it asked for, or already asked for by another one, for the opt-in counts (observe.ts). Not part of the answer. */
   idle?: true;
   /** When the turn or exec ended, from its record, for the same counts. Not part of the answer. */
   finishedAt?: string;
@@ -1217,7 +1217,8 @@ export function toolDefs(): ToolDef[] {
             next_step: `call down with devbox ${id} again to confirm termination`,
           });
         }
-        return result(`terminated ${id}${note ? `; ${note}` : ""}`, { ...common, status: "terminated", exit: EXIT.DONE });
+        const done = result(`terminated ${id}${note ? `; ${note}` : ""}`, { ...common, status: "terminated", exit: EXIT.DONE });
+        return info.state === "terminating" ? idle(done) : done;
       },
     },
     {

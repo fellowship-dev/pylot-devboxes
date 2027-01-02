@@ -159,7 +159,7 @@ const reached = event => { if (event) counts?.note({ route: "cloudflare", surfac
 // A turn, command or boot that started here. Its end counts when a command sees it.
 const began = turnId => reached({ began: turnId });
 const booted = id => ({ did: "ready", key: analytics?.bootOf(id) });
-// A repeated submit-once answers with the turn of the first one, so here the turn's record also has to say when it was made.
+// The turn's record also has to say when it was made: after the last enable or reset.
 const ended = turn => reached(analytics?.turnReached({ id: turn.id, kind: turn.kind, status: turn.status, exitCode: turn.exec?.exitCode, createdAt: turn.createdAt ?? null, finishedAt: turn.finishedAt }));
 const failedAt = error => { const at = error.stage === undefined ? stage : error.stage; if (at) reached({ failed: at }); };
 
@@ -287,8 +287,10 @@ async function runTurn(config, provider, box, command, args) {
   };
   if (command === "submit-once") {
     await provider.waitUntilReady(box.id, { check });
-    const turnId = await provider.submit(box.id, args[0], args.slice(1).join(" "));
-    began(turnId);
+    const { turnId, created } = await provider.submit(box.id, args[0], args.slice(1).join(" "));
+    // A repeated request gets the turn of the first one, which may have been sent while counts were off or paused, and
+    // then nothing here could note it. So the turn began here only if the Worker says that this very request made it.
+    if (created) began(turnId);
     return console.log(turnId);
   }
   const client = await runtimeClient(config, provider, box.id, seen => { check(seen); box = seen; });
@@ -753,7 +755,8 @@ async function main([group, command, ...args]) {
   stage = { down: "cleanup", pull: "artifact", exec: "command", "submit-exec": "command", prompt: "turn", submit: "turn", "submit-once": "turn" }[command];
   if (command === "down") {
     await provider.terminate(boxes[0].id);
-    reached({ did: "cleanup" });
+    // One that was already stopping or stopped was asked to by another command, perhaps while counts were off.
+    reached({ did: ["terminating", "terminated"].includes(boxes[0].state) ? "gone" : "cleanup" });
     console.log(boxes[0].id + " terminated");
     return;
   }

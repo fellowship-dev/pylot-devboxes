@@ -320,9 +320,9 @@ export function createMcpServer(deps: McpDeps): McpServerHandle {
         }
         if (routed.profile && entry.def.name === "up" && typeof out.structured.devbox === "string") regions?.cache?.set({ [out.structured.devbox]: routed.profile.name });
       }
-      reached = observeResult(entry.def.name, args.target, out);
+      reached = observeResult(entry.def.name, args, out);
     } catch (err) {
-      if (started) reached = observeFailure(req.params.name, args.target, err);
+      if (started) reached = observeFailure(req.params.name, args, err);
       if (err instanceof RegionUnreadable) region = err.profile.region ?? err.profile.name;
       out = fromError(err, devbox, region);
       // Unexpected failures (not a refusal or a box state) leave a trace on stderr.

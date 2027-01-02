@@ -101,10 +101,16 @@ globalThis.Date = class extends real {
 };
 """
 # A Worker and a runtime for the packed Cloudflare client. Everything else, the recorder included, is the package's own.
+# As the real one, it makes one turn for each request id and says so only in its answer to the request that made it.
 WORKER_MJS = """
-globalThis.fetch = async input => {
+import { existsSync, writeFileSync } from "node:fs";
+globalThis.fetch = async (input, init) => {
   const { pathname } = new URL(input), route = pathname.split("/").at(-1);
-  if (route === "submit") return Response.json({ turnId: process.env.CHECK_TURN });
+  if (route === "submit") {
+    const known = process.env.CHECK_REQUESTS + JSON.parse(init.body).requestId, created = !existsSync(known);
+    writeFileSync(known, "");
+    return Response.json({ turnId: process.env.CHECK_TURN, ...(created ? { created } : {}) });
+  }
   const box = { id: process.env.CHECK_BOX, recipe: "web", profile: "claude", port: 8080, state: "ready", remainingSeconds: 600, expiresAt: new Date(Date.now() + 600000).toISOString() };
   return Response.json({ devbox: box, devboxes: [box] });
 };
@@ -128,6 +134,20 @@ globalThis.setTimeout = Object.defineProperties(function (f, ms, ...rest) {
   return timer(() => { seen.expired++; f(...rest); }, ms);
 }, Object.getOwnPropertyDescriptors(timer));
 process.on("exit", () => appendFileSync(process.env.CHECK_WAITS, JSON.stringify(seen) + "\\n"));
+"""
+# Holds a command up when it is about to write its request, for as long as another one needs to turn counts off.
+HOLD_MJS = """
+import { appendFileSync } from "node:fs";
+import http from "node:http";
+const end = http.ClientRequest.prototype.end;
+http.ClientRequest.prototype.end = function (...args) {
+  if (this.path !== "/v1/day") return end.apply(this, args);
+  appendFileSync(process.env.CHECK_HOLD, "held\\n");
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 900);
+  const sent = end.apply(this, args);
+  appendFileSync(process.env.CHECK_HOLD, Date.now() + "\\n");
+  return sent;
+};
 """
 # A paused process around another one that records, as `try --live` wraps the Cloudflare client.
 PAUSED_MJS = """
@@ -491,9 +511,9 @@ def main():
     (fake / "operator.json").touch(mode=0o600)
     (fake / "operator.json").write_text(json.dumps({"DEVBOX_ACCESS": "a" * 64}))
 
-    def cloudflare(now, *words, ended=None):
+    def cloudflare(now, *words, ended=None, env=None):
         return subprocess.run(["node", f"--import={fake / 'clock.mjs'}", f"--import={fake / 'worker.mjs'}", str(new / "lib/node_modules/pylot-cli/cloudflare/cli.mjs"), "devbox", *words],
-                              env={**user.env, **endpoint, "PYLOT_CHECK_NOW": now, "PYLOT_CLOUDFLARE_CONFIG": str(fake / "profile.json"), "CHECK_BOX": BOX, "CHECK_TURN": TURN, "CHECK_ENDED": ended or late}, capture_output=True, timeout=60)
+                              env={**user.env, **endpoint, "PYLOT_CHECK_NOW": now, "PYLOT_CLOUDFLARE_CONFIG": str(fake / "profile.json"), "CHECK_BOX": BOX, "CHECK_TURN": TURN, "CHECK_ENDED": ended or late, "CHECK_REQUESTS": str(fake / "request-"), **(env or {})}, capture_output=True, timeout=60)
 
     def forget_counted():
         """As if 2,048 newer results had been counted since."""
@@ -521,10 +541,26 @@ def main():
     check(days == [], f"the same turn is no second useful day after 2,048 newer results and a reset: {days}")
     off()
     turn_on()
-    for words in (("submit-once", BOX, "12345678-1234-4123-8123-123456789def", "check"), ("wait", BOX, TURN)):
+    for words in (("submit-once", BOX, "12345678-1234-4123-8123-123456789abc", "check"), ("wait", BOX, TURN)):
         cloudflare(early, *words, ended=early)
     days = [b["day"] for b in (json.loads(s["body"]) for s in receiver.take()) if b["useful_turn"]]
     check(days == [str(made + timedelta(days=1))], f"a turn that ends after midnight counts on that day: {days}")
+    off()
+    turn_on()
+    for n, (what, paused, change) in enumerate((("while paused", {"PYLOT_ANALYTICS": "off"}, None), ("before a reset", {}, "reset"), ("before counts were turned off and on", {}, "enable"))):
+        again = ("submit-once", BOX, f"12345678-1234-4123-8123-12345678900{n}", "check")
+        cloudflare(early, *again, ended=early, env=paused)
+        if change == "reset":
+            user.run(["devbox", "analytics", "reset"], endpoint)
+        elif change:
+            off()
+            turn_on()
+        for _ in range(2):
+            for words in (again, ("wait", BOX, TURN)):
+                r = cloudflare(early, *words, ended=early)
+                check(r.returncode == 0, f"Cloudflare {words[0]} again", r.stderr)
+        sent = receiver.take()
+        check(not sent and not state()["started"], f"a submit-once first sent {what} and repeated since, whose turn ends after that, counts nothing", sent)
     off()
     turn_on()
     days = []
@@ -638,6 +674,26 @@ def main():
     r = off()
     check(alone.encode() in r.stdout and not STATE.exists() and len(receiver.take()) == 1, "disable removes it as well, and prints it", r.stdout)
     receiver.delete_mode = None
+
+    section("Turned off while another command is about to send")
+    (work / "hold.mjs").write_text(HOLD_MJS)
+    for what in ("disable", "delete", "reset"):
+        turn_on()
+        log = work / f"hold-{what}"
+        sending = subprocess.Popen(["pylot", *act], cwd=user.dir / "project", env={**user.env, **endpoint, "NODE_OPTIONS": f"--import={work / 'hold.mjs'}", "CHECK_HOLD": str(log)},
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        until = time.monotonic() + 20
+        while not log.exists() and time.monotonic() < until:
+            time.sleep(0.005)
+        r = user.run(["devbox", "analytics", what], endpoint)
+        returned = time.time() * 1000
+        sent = [s["path"] for s in receiver.take()]
+        sending.wait(20)
+        went = int(log.read_text().split()[1])
+        check(r.returncode == 0 and returned >= went and sent == ["/v1/day", *(["/v1/delete"] if what == "delete" else [])] and not receiver.take(),
+              f"{what} returned {returned - went:.0f} ms after the other command had written its request, and nothing was sent after that", f"{sent} {r.stderr}")
+        off()
+        receiver.take()
 
     section("Paused while another command records")
     turn_on()

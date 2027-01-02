@@ -662,7 +662,7 @@ export class PonyDevbox extends DurableObject {
     const { turnId } = await response.json();
     if (!validTurnId(turnId)) return json({ error: "Invalid turn receipt" }, 502);
     await this.ctx.storage.put(key, { digest, turnId });
-    return json({ turnId });
+    return json({ turnId, created: true }); // Only here: a repeated request gets the turn without it.
   }
 
   async inferenceReceipt(id) {
