@@ -50,18 +50,20 @@ For each, run on **both** Claude Code and Codex unless the table says otherwise,
 | 10 | Overhead | Time the same scripted turn with defaults, explicit metadata only, and metadata plus context (five runs each). | record the medians; no regression that matters is claimed without the numbers. |
 | 14 | Restored devbox, colliding turn ids | Run a turn on devbox A, `persist`, then `up --restore-from <A>` as devbox B and run a first turn. A snapshot can make B regenerate A's turn and native session ids; if the ids collide, that is the case to check (do not assume it happens). Export the day with `--include-context`. | A's and B's records have different `recordId`s (`<region>/<namespace>/<devboxId>/...`), each devbox has its own `turn.summary`, `useKey` of B's counted skill use differs from A's, `coverage.harnesses[].turns` counts both, and each `contextStatus`/`debugStatus` and bundle belongs to its own devbox. A skill used twice in one turn is still one `counted: true`. Older events (before this key contract) normalize into the same shape on export. |
 
-Maintainer analytics (R6/scenario 7 in the PRD) **cannot be accepted** until the owner dependency below is resolved; record only the pre-recipient behaviour: `analytics enable --accept` exits 2 and records nothing, `preview` prints the allowlisted payload with no identifiers, `send` reports `consent_off` or `no_recipient` and makes no request.
+The maintainer counts are not accepted here. From `pylot-cli` 2.27.0 they have a recipient, and the [opt-in counts release checks](../releasing.md#check-the-opt-in-counts) cover them on the exact tarball and the deployed receiver. In this procedure, record only that `pylot devbox analytics status` reads as off and that no capture setting changes it.
+
+For a release up to 2.26.0, which has no recipient, maintainer analytics (R6/scenario 7 in the PRD) cannot be accepted. Record that `analytics enable --accept` exits 2 and records nothing, `preview` prints the allowlisted payload with no identifiers, and `send` reports `consent_off` or `no_recipient` and makes no request.
 
 ## Owner dependency: maintainer analytics recipient
 
-Delivery of maintainer analytics requires a recipient that this repository does not have. The project owner must:
+The project owner resolved this on 2027-01-01, for `pylot-cli` 2.27.0, in the [telemetry amendment](../../decisions/0008-telemetry.md#amendment-2027-01-01-opt-in-daily-counts-for-the-maintainers). Until then the setting was present, inspectable, off and not deliverable, and releases up to 2.26.0 stay that way.
 
-1. Designate who receives the aggregate and state its purpose, retention and deletion path.
-2. Provide (and operate) the endpoint, or choose an existing destination. Pylot does not ship a backend for it.
-3. Publish `recipient`, `endpoint` and `retention` in the disclosure (`ANALYTICS_DISCLOSURE` in core) in a release, and review the allowlist once more.
-4. Run the live opt-in/opt-out acceptance: preview matches the wire payload; opt-out stops sends; an unavailable endpoint leaves devbox work and operator telemetry healthy; each combination of content capture and analytics.
-
-Until then: setting present, inspectable, off, not deliverable.
+| What the owner had to do | What resolves it |
+|---|---|
+| Designate who receives the aggregate and state its purpose, retention and deletion path | Fellowship (the Pylot maintainers). One summary per day replaces the aggregate. [Opt-in usage counts](../../reference/usage-counts.md) states the purposes, retention and deletion |
+| Provide and operate the endpoint, or choose an existing destination | From 2.27.0 Fellowship operates a first-party receiver on Cloudflare, at the address on that page |
+| Publish `recipient`, `endpoint` and `retention` in the disclosure (`ANALYTICS_DISCLOSURE` in core) in a release, and review the allowlist once more | All three are in the disclosure, and the field list is new: schema version 3. The release that publishes them is 2.27.0 |
+| Run the live opt-in and opt-out acceptance | The [release checks](../releasing.md#check-the-opt-in-counts) replace it. They must pass before that release |
 
 ## Receipt template
 
