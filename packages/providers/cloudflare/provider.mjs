@@ -157,7 +157,7 @@ export class CloudflareProvider {
     if (response.status === 404 && allowMissing) return undefined;
     if (response.status === 404 && ALWAYS_SERVED.has(route)) {
       throw Object.assign(new Error("The Worker did not accept this operator token, or the origin is wrong. Check the origin in the profile, and that the token in " +
-        (this.#bindingsFile ?? "the bindings file") + " is bound on the Worker."), { refused: true });
+        (this.#bindingsFile ?? "the bindings file") + " is bound on the Worker."), { refused: true, stage: "auth" });
     }
     const action = route.split("?", 1)[0];
     if (action === "stopped-turns" || action === "usage" || action === "status") {
@@ -168,19 +168,20 @@ export class CloudflareProvider {
     }
     if (response.status === 409) {
       const { error } = await response.json().catch(() => ({}));
-      if (route === "up" && error === LIMIT) throw Object.assign(new Error(LIMIT + ". No devbox was started."), { refused: true, full: true });
+      if (route === "up" && error === LIMIT) throw Object.assign(new Error(LIMIT + ". No devbox was started."), { refused: true, full: true, stage: "quota" });
       throw new Error(error ?? "Cloudflare rejected the start. Inspect the devbox with ls --all.");
     }
     if (response.status === 412) {
       const { error } = (await response.json().catch(() => null)) ?? {};
+      const setup = message => Object.assign(new Error(message), { stage: "setup" });
       if (error === "CLAUDE_DEVBOX_OAUTH is required")
-        throw new Error("The Cloudflare Worker needs a valid Claude Code setup token binding (CLAUDE_DEVBOX_OAUTH).");
+        throw setup("The Cloudflare Worker needs a valid Claude Code setup token binding (CLAUDE_DEVBOX_OAUTH).");
       if (typeof error === "string" && error.startsWith("Missing recipe secrets: "))
-        throw new Error("The Cloudflare Worker lacks secrets this recipe names. " + error);
+        throw setup("The Cloudflare Worker lacks secrets this recipe names. " + error);
       if (["Model budgets require durable usage", "Codex requires durable usage and a pinned native-auth runtime",
         "Scoped inference requires durable usage and a pinned proxy-capable runtime",
-        "Dedicated Codex custody unavailable"].includes(error)) throw new Error(error);
-      throw new Error("The Cloudflare Worker rejected the recipe prerequisites");
+        "Dedicated Codex custody unavailable"].includes(error)) throw setup(error);
+      throw setup("The Cloudflare Worker rejected the recipe prerequisites");
     }
     if (!response.ok) throw new Error("Cloudflare " + route + " returned HTTP " + response.status);
     return response.json();
@@ -234,7 +235,7 @@ export class CloudflareProvider {
       }
       const waited = Math.round((Date.now() - begun) / 1000);
       if (waited >= limit) {
-        throw Object.assign(new Error("No devbox slot became free in " + limit + " seconds. No devbox was started, so there is nothing to stop. Try again when a slot is free."), { refused: true });
+        throw Object.assign(new Error("No devbox slot became free in " + limit + " seconds. No devbox was started, so there is nothing to stop. Try again when a slot is free."), { refused: true, stage: "quota" });
       }
       if (told === undefined && !signal.aborted) {
         told = Date.now();
@@ -249,7 +250,7 @@ export class CloudflareProvider {
       const left = begun + limit * 1000 - Date.now();
       await this.#pause(Math.max(0, Math.min(SLOT_POLL_MS, left)), undefined, { signal }).catch(() => {}); // An abort ends the pause.
       if (signal.aborted) {
-        throw Object.assign(new Error("Interrupted while waiting for a free devbox slot. No devbox was started."), { refused: true });
+        throw Object.assign(new Error("Interrupted while waiting for a free devbox slot. No devbox was started."), { refused: true, stage: null });
       }
     }
   }
@@ -337,7 +338,9 @@ export class CloudflareProvider {
       const left = box?.state === "booting" ? Math.min(begun + seconds * 1000 - now, lease) : 0;
       if (!(left > 0)) {
         const waited = lease > 0 ? "after " + Math.round((now - begun) / 1000) + " seconds" : "at the end of its lease";
-        throw new Error(notReady(id, box, { booting, waited, stopHint }));
+        // The step this counts as if usage counts are on. A box that was ready before has passed them.
+        const stage = box?.state === "booting" ? "ready_timeout" : box?.state === "failed" || (box && booting) ? "boot" : undefined;
+        throw Object.assign(new Error(notReady(id, box, { booting, waited, stopHint })), { stage });
       }
       booting = true;
       await this.#pause(Math.min(POLL_MS, left));
@@ -349,7 +352,8 @@ export class CloudflareProvider {
     const result = await this.#control("submit", { id, requestId, prompt }, { allowMissing: true });
     if (!result) throw new Error("Check devbox availability and upgrade the Worker for keyed submissions");
     if (!validTurnId(result.turnId)) throw new Error("Invalid turn receipt");
-    return result.turnId;
+    // A Worker that does not say so, such as an older one, leaves it open whose request the turn is from.
+    return { turnId: result.turnId, created: result.created === true };
   }
 
   async stoppedTurns(id) {

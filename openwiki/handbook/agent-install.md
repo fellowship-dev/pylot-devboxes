@@ -11,6 +11,8 @@ sources:
 ---
 # Installing pylot-devboxes (for coding agents)
 
+> Published 2.26.0 enables AWS execution metadata by default. To decline, run `pylot devbox config set telemetry false` and check `pylot devbox capture` before booting. AWS execution metadata defaults to off in Pylot 2.27.0 and later. An explicit setting carries forward when upgrading.
+
 This page is for an AI coding agent (Claude Code, Codex or similar) that a
 person asked to install Pylot, starting with nothing: no cloud account set
 up, no clone of this repository and no contact with a maintainer. A person
@@ -355,7 +357,7 @@ Path B, **HUMAN STEP:** the person removes the `pylot-bootstrap` profile from `~
 
 ## 7. Install the agent skills and register the MCP server
 
-Do both before restarting, so one restart loads everything:
+Choose each integration separately. Preview its destination first. Skills are local instructions. MCP registers a local process with access to the launching user's credentials, files and configured service. Commands can create billable resources. See [AWS data handling](../guides/telemetry-capture.md) and [Cloudflare reporting](cloudflare.md#private-skill-telemetry). Neither installation requires a scheduled job or a hook.
 
 ```sh
 pylot skills install --target claude --dry-run    # or: --target codex
@@ -366,12 +368,22 @@ pylot mcp install claude-code
 
 This installs two skills (`pylot-cli` operates devboxes, `devbox-recipe` writes recipes), the copies that shipped with the installed CLI, and the `pylot` MCP server. If `skills install` refuses because a copy already exists (an earlier `npx skills` or hand-made copy), show the person its message and ask before rerunning with `--force`; the old copy is moved to a backup, not deleted. Claude Code users may install the skills as a plugin instead (`claude plugin marketplace add fellowship-dev/pylot-devboxes`, then `claude plugin install pylot@pylot-devboxes`); use one route, not both. `npx skills add fellowship-dev/pylot-devboxes -g -a claude-code -s '*' -y` also works and tracks the repository instead of the installed CLI.
 
+### Update and remove local integrations
+
+Installing a new CLI does not copy skills again. Preview and repeat the selected skills command to update. Inspect local edits before allowing replacement. MCP can follow an executable replaced at the same path. To change the registered path, preview `pylot mcp install <client> --update --dry-run` and repeat without `--dry-run` only on approval. Marketplace and third-party installers have their own update settings. Use a reviewed pinned CLI for manual updates.
+
+Stop owned boxes first. Close the client. Remove only the installed `pylot-cli` and `devbox-recipe` directories from the paths shown by the installer (normally `~/.claude/skills` or shared `~/.agents/skills`). Preserve edits and restore previous copies from backups if needed. For plugin installs uninstall the plugin in its host instead. Remove only `mcpServers.pylot` from Claude's `~/.claude.json` or the `mcp_servers.pylot` table and its subtables from Codex's `~/.codex/config.toml`. Honor custom config directories. Keep other registrations. Restart and verify the entries are gone. When no other client needs it, uninstall the CLI in the same npm prefix used for installation. For the AWS quickstart use `npm uninstall -g --prefix "$HOME/.local/share/pylot-aws" pylot-cli`. For the Cloudflare quickstart use `npm uninstall -g --prefix "$HOME/.local/share/pylot-preview" pylot-cli`. Omit the prefix only for a default global install.
+
+For Cloudflare, first inspect `~/.local/bin/pylot` and `~/.local/bin/pylot-cloudflare`. Remove only the selector marked “Pylot Cloudflare provider launcher” and the companion link pointing inside `~/.local/share/pylot-cloudflare`. Restore any prior launcher. Remove the unused copied companion directory and upstream link there after checking other consumers. Clear shell overrides and refresh the shell command cache. The operator profile and binding in `~/.config/pylot-cloudflare` remain sensitive. Arrange operator revocation before deleting the last working copy. Local config, backups and provider records remain until separately removed.
+
+Skip to step 10 for CLI-only setups. For skills alone, reload the client and skip the remaining MCP instructions through step 9.
+
 **HUMAN STEP:** the client must be restarted, which ends this session. The MCP server uses the AWS identity of the shell that starts the client, and `install` does not record one. Before restarting, tell the person:
 
 - Start the client from a shell where the operator identity is active: `unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN; export AWS_PROFILE=<operator-profile>` first. A client started from a desktop launcher does not see that shell: bind the profile in its `pylot` entry instead ([MCP: AWS profile](../guides/mcp.md#aws-profile-for-the-server)).
 
 - For Claude Code, they can start it with turn-end pushes enabled: `claude --dangerously-load-development-channels server:pylot`. Optional; without it the agent uses `wait`, which also works.
-- In the new session, paste: *"Continue the pylot-devboxes setup from step 8 of https://raw.githubusercontent.com/fellowship-dev/pylot-devboxes/main/openwiki/handbook/agent-install.md. Operator profile: <operator-profile>, region: <region>."*
+- Resume using the same reviewed copy of this guide. Skip steps 8 and 9 unless the person chose MCP.
 
 ## 8. Check the registration
 
@@ -385,11 +397,11 @@ Expect every layer to pass: registration, executable, startup, protocol, tools, 
 
 ## 9. Verify wake-ups
 
-Call the MCP tool `wake_check` with `mode: "wait"`. Its result should come back, in Claude Code as a background-task notification after about 130 seconds. If the person used the channel flag, also call it with `mode: "push"` and end your turn: a "channel push reached this session" message should arrive about 30 seconds later.
+Skip this optional check unless the person requested wake-ups. Call the MCP tool `wake_check` with `mode: "wait"`. Its result should come back, in Claude Code as a background-task notification after about 130 seconds. If the person used the channel flag, also call it with `mode: "push"` and end your turn: a "channel push reached this session" message should arrive about 30 seconds later.
 
 ## 10. First devbox
 
-A devbox needs a recipe describing the person's repository. **HUMAN STEP:** ask which repository, and where they keep recipes (`pylot devbox config` shows `recipesDir`; default `./recipes` relative to where `pylot` runs). On a shared installation, use the team's complete canonical recipes directory: sync replaces its declaration snapshot, including dormant recipes. Use the `devbox-recipe` skill to write the recipe with them, then:
+A devbox needs a recipe describing the person's repository. **HUMAN STEP:** ask which repository, and where they keep recipes (`pylot devbox config` shows `recipesDir`; default `./recipes` relative to where `pylot` runs). On a shared installation, use the team's complete canonical recipes directory: sync replaces its declaration snapshot, including dormant recipes. Write the recipe with them, using `devbox-recipe` if installed, then:
 
 ```sh
 pylot devbox recipe validate <recipesDir>/<name>.yaml
@@ -407,13 +419,13 @@ pylot devbox down $id
 
 ## Done
 
-Report to the person: CLI version, region, which harness credentials exist, GitHub mode (App or token), quota value and any pending increase, MCP doctor result, `wake_check` results and the first devbox's outcome.
+Report to the person: CLI version, region, which harness credentials exist, GitHub mode (App or token), quota value and any pending increase, MCP doctor result if selected, `wake_check` results if selected and the first devbox's outcome.
 
 ## Updating
 
 Use the same verified installation path as in [step 2](#2-install-the-cli).
 For source-only commands, build and install the updated source package before
-updating the client registration.
+updating the client registration. Only run the commands for the integrations the person already chose and wants updated.
 
 ```sh
 pylot mcp install claude-code --update --dry-run   # or: codex; shows what changes in the registration
@@ -431,6 +443,8 @@ AWS_PROFILE=pylot-bootstrap pylot devbox init --region <region> --operator --ret
 A custom namespace: pull the clone, rebuild, `cdk diff`, get approval, `cdk deploy -c namespace=<ns>`, then the same `--operator` commands with `--namespace <ns>`.
 
 ## Uninstalling
+
+For client removal alone, follow [local removal](#update-and-remove-local-integrations) and stop there. The remaining steps destroy shared infrastructure.
 
 The operator cannot delete the stack: it takes a temporary administrator. **HUMAN STEP:** the person approves the deletion, creates a new access key for the bootstrap user and saves it in the `pylot-bootstrap` profile, as for [updating](#updating). They delete that key afterwards.
 

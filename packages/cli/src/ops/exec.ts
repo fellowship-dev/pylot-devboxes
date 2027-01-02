@@ -39,6 +39,8 @@ export interface ExecResult {
   truncated: boolean;
   /** null when the exec's record could not be read. */
   durationMs: number | null;
+  /** When it ended, from its record; absent when that could not be read. */
+  finishedAt?: string;
   timedOut: boolean;
   /** Why the exec did not complete, when it did not. */
   error?: string;
@@ -173,6 +175,7 @@ export async function awaitExec(ctx: OpsContext, devboxId: string, execId: strin
     stderr: r.stderr,
     truncated: r.truncated,
     durationMs: record?.exec?.durationMs ?? null,
+    ...(record?.finishedAt ? { finishedAt: record.finishedAt } : {}),
     timedOut: r.timedOut,
     ...(outcome.error ? { error: outcome.error } : {}),
   };

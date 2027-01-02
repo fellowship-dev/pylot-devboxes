@@ -1,6 +1,15 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { OPEN_SEO_REVISION } from "./openseo-replay.js";
-import { runLiveTrial } from "./live-trial.js";
+import { liveTrialHolding, runLiveTrial } from "./live-trial.js";
+
+const started = vi.hoisted((): { command: string; analytics?: string }[] => []);
+vi.mock("node:child_process", () => ({
+  execFile: (_node: string, args: string[], options: { env: NodeJS.ProcessEnv }, done: (error: Error | null, stdout: string, stderr: string) => void) => {
+    started.push({ command: args[2]!, analytics: options.env.PYLOT_ANALYTICS });
+    const answer = fixture(args[2] === "wait" ? "wait" : "").run(args.slice(2));
+    void answer.then(r => done(r.ok ? null : new Error("failed"), r.stdout, r.stderr));
+  },
+}));
 
 const box = "6b75a044-16c1-4c64-a421-e120d617dc2a";
 const turn = "9333093d-8661-4a2d-8c87-53f1f1618846";
@@ -44,4 +53,14 @@ it.each(["up", "status", "exec", "submit-once", "wait", "wrong", "down"])("fails
     expect(submits[0]).toEqual(submits[1]);
   }
   if (["up", "status", "exec"].includes(failure)) expect(submits).toHaveLength(0);
+});
+
+it("tells each of its commands what was in force when it began, and has none of them send", async () => {
+  await expect(liveTrialHolding("hold:2026-10-11:digest")).rejects.toThrow(/^Live trial/);
+  expect(started.map(s => s.command)).toEqual(expect.arrayContaining(["up", "submit-once", "wait", "down"]));
+  // Its own checks in the box are not anyone's command.
+  for (const { command, analytics } of started) expect(analytics, command).toBe(command === "exec" ? "off" : "hold:2026-10-11:digest");
+  started.length = 0;
+  await expect(runLiveTrial()).rejects.toThrow(/^Live trial/);
+  expect(new Set(started.map(s => s.analytics))).toEqual(new Set(["off"]));
 });

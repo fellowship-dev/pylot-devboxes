@@ -16,7 +16,7 @@ These are the contracts every other package codes against. Core has no I/O. Its 
 | `trace.ts`, `trace-v2.ts` | Agent trace schemas: v1 (collapsed names, legacy, still readable) and v2 (named, identified, with capture health); `parseTraceLine` reads both |
 | `capture.ts`, `context.ts` | Capture settings, limits, best-effort credential filter and bounded excerpts; the private context bundle schema (`pylot.context.v1`) |
 | `export.ts` | Export contract: schema id, source/coverage states, the harness skill-detection matrix |
-| `analytics.ts` | Maintainer analytics: allowlisted payload schema and builder, disclosure (no recipient in this release), consent evaluation |
+| `analytics.ts` | [Opt-in usage counts](../usage-counts.md): the strict daily body, the disclosure, the consent rule |
 | `telemetry.ts` | Usage and turn records, sink contract, error classes |
 | `usage-export.ts` | The `pylot.usage.v1` turn export document (`pylot devbox usage --turns`) |
 | `lifecycle.ts` | Devbox and turn state machines, `resumeStrategy` |

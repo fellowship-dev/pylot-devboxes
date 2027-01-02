@@ -2,6 +2,7 @@ import { Command } from "commander";
 import { expect, it } from "vitest";
 import { replay } from "./openseo-replay.js";
 import { registerTrial } from "./trial.js";
+import { ANALYTICS_INVITATION } from "./analytics-command.js";
 import { isOfflineCommand } from "./mcp/setup-route.js";
 
 it("checks the regression and returns the same patch without shared state", () => {
@@ -31,6 +32,9 @@ it("never needs operational YAML or prints ambient credentials for a replay", as
   expect(isOfflineCommand(["--region", "auto", "try"])).toBe(true);
   expect(isOfflineCommand(["doctor", "--json"])).toBe(true);
   expect(isOfflineCommand(["devbox", "try"])).toBe(false);
+  // A broken configuration must not keep anyone from turning usage counts off.
+  expect(isOfflineCommand(["devbox", "analytics", "disable"])).toBe(true);
+  expect(isOfflineCommand(["devbox", "ls"])).toBe(false);
   const program = new Command().exitOverride();
   let text = "";
   registerTrial(program, output => { text += output; });
@@ -44,4 +48,8 @@ it("offers the same version of doctor without needing a global install", async (
   registerTrial(program, output => { text += output; });
   await program.parseAsync(["try"], { from: "user" });
   expect(text.trim().split("\n").at(-1)).toBe("npx --yes pylot-cli@2.10.7 doctor");
+  // The one place outside help that mentions usage counts: a fixed line, and not in the JSON.
+  expect(text.split("\n").filter(line => line.includes("analytics"))).toEqual([ANALYTICS_INVITATION]);
+  // It is printed whatever the choice is, so it may state the default only.
+  expect(ANALYTICS_INVITATION).toMatch(/are off by default\. .*analytics status.*analytics enable/);
 });

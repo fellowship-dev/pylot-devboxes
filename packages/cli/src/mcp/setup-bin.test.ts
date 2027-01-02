@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isMcpSetupCommand, isOfflineCommand } from "./setup-route.js";
 import { stableNodePath } from "./launch-path.js";
 
@@ -32,6 +32,9 @@ async function brokenConfigEnv() {
   return { home, env: { PATH: process.env.PATH ?? "", HOME: home, PYLOT_DEVBOXES_CONFIG: bad, NO_COLOR: "1" } };
 }
 const cli = (args: string[], env: Record<string, string>) => spawnSync(process.execPath, [BIN, ...args], { env, encoding: "utf8", timeout: 30_000 });
+
+// Every test starts several Node processes. How long they take on a busy machine is not what it is about.
+vi.setConfig({ testTimeout: 180_000 });
 
 describe("the built CLI with a broken operational config", () => {
   it("has been built (npm run build) before this test", () => {

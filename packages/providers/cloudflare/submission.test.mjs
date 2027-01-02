@@ -52,8 +52,9 @@ test("replay after a lost client acknowledgement recovers one turn across object
   assert.deepEqual(await Promise.race([started.promise, lost]), { prompt });
   await assert.rejects(submit(prompt), /unconfirmed/i);
   finish.resolve();
-  await lost; // Discard the acknowledgement. The next call uses a fresh client.
-  assert.equal(await submit(prompt), "one");
+  // The next call uses a fresh client. Only the request that made the turn is told so.
+  assert.deepEqual(await lost, { turnId: "one", created: true });
+  assert.deepEqual(await submit(prompt), { turnId: "one", created: false });
   await assert.rejects(submit("different"), /different/i);
   assert.equal(attempts, 1);
   assert.deepEqual(ledger, ["begin", "accepted"]);

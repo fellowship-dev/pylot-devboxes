@@ -25,7 +25,7 @@ import {
   type Recipe,
 } from "@pylot-devboxes/core";
 import { checkBrokerVersion, REDEPLOY } from "../broker-version.js";
-import { captureSettingsFor, parseDebugRequest } from "../capture.js";
+import { captureFlags, captureSettingsFor, parseDebugRequest } from "../capture.js";
 import { DEFAULT_MAX_CONCURRENT } from "../config.js";
 import { shortId, table } from "../format.js";
 import { resolveDevbox } from "./devbox.js";
@@ -144,6 +144,9 @@ export function refuseMissingHarness(build: BuildRef, harness: HarnessId, recipe
   );
 }
 
+/** up refused because maxConcurrent devboxes are already live. */
+export class TooManyLive extends UserError {}
+
 /**
  * Stateless guardrail: refuse past maxConcurrent live devboxes unless forced.
  * With region profiles it counts every region (the limit is the operator's,
@@ -168,7 +171,7 @@ export async function checkConcurrency(ctx: Pick<OpsContext, "provider" | "confi
   );
   const live = [...own, ...others.flat()];
   if (live.length < max) return;
-  throw new UserError(
+  throw new TooManyLive(
     `${live.length} devbox(es) are already live (maxConcurrent ${max}). Stop some (pylot devbox ls; pylot devbox down <id>), pass --force, or raise maxConcurrent (PYLOT_DEVBOXES_MAX_CONCURRENT).`,
   );
 }
@@ -382,7 +385,7 @@ async function upOnce(ctx: OpsContext, recipe: Recipe, opts: UpOptions, onEvent:
   // Refuse a bad debug request before a broker session is minted.
   const debug = opts.captureDebug === undefined && opts.captureDebugHours === undefined ? undefined : parseDebugRequest({ tools: opts.captureDebug, forHours: opts.captureDebugHours }, ctx.clock.now());
   // Debug capture rides on metadata capture: asking for it with telemetry off must not be dropped silently.
-  if (debug && config.telemetry === false) throw new UsageError("--capture-debug needs metadata capture, which is off (telemetry is false): turn it on with `pylot devbox config set telemetry true`, or drop --capture-debug");
+  if (debug && !captureFlags(config).metadata) throw new UsageError("--capture-debug needs metadata capture, which is off: turn it on with `pylot devbox config set telemetry true`, or drop --capture-debug");
   const capture = captureSettingsFor(config, { now: ctx.clock.now(), ...(debug ? { debug } : {}) });
   if (opts.codexBackend === "openai" || opts.direct === false) throw new UserError("first release supports Claude/Codex native direct subscriptions only; API-key and proxy routes are unavailable");
   const provider = await ctx.provider();
@@ -511,7 +514,7 @@ async function brokerPayload(
     ...(Object.keys(recipe.env).length ? { env: recipe.env } : {}),
     ...(hostSuffix ? { hostSuffix } : {}),
     ...(restoreFrom ? { restoreFrom } : {}),
-    // Capture settings (ADR 0008, Amendment 2026-10-24): metadata is on unless telemetry is false; context and debug are explicit.
+    // Capture settings (ADR 0008, Amendment 2026-10-24): metadata requires telemetry to be true; context and debug are explicit.
     // `telemetry` is kept for runtimes from before `capture`, which read only it (and write the older v1 trace format).
     capture,
     ...(capture.metadata ? { telemetry: true } : {}),
