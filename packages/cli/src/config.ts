@@ -48,9 +48,8 @@ export interface CliConfig {
   /**
    * Operator execution metadata (docs/adr/0008-telemetry.md): named tool and
    * skill events, stable ids, outcomes and measurements, written to each
-   * devbox's own CloudWatch stream. On unless set to false (the default used
-   * to be off; `telemetry: false` keeps it off). No task content. Set with
-   * `pylot devbox config set telemetry false` or PYLOT_DEVBOXES_TELEMETRY=false.
+   * devbox's own CloudWatch stream. Off unless explicitly enabled. No task content. Set with
+   * `pylot devbox config set telemetry true` or PYLOT_DEVBOXES_TELEMETRY=true.
    * Takes effect for devboxes booted after.
    */
   telemetry?: boolean;

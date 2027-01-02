@@ -452,7 +452,7 @@ export interface BootPayload {
   telemetry?: boolean;
   /**
    * Capture settings (docs/adr/0008-telemetry.md, Amendment 2026-10-24),
-   * always sent by a CLI that knows them: named execution metadata (on by
+   * always sent by a CLI that knows them: named execution metadata (off by
    * default), private task context (off by default) and targeted debug capture
    * (off, expiring). Takes precedence over `telemetry`. Never grants
    * maintainer analytics, which the runtime has no way to send.

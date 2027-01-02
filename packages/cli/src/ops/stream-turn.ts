@@ -29,6 +29,8 @@ export interface TurnOutcome {
   exitCode: ExitCode;
   /** The end frame's error, or the last connection error when unreachable. */
   error?: string;
+  /** When the end frame arrived here, by this machine's clock in ms. The turn ended at some time before. */
+  endedAt?: number;
 }
 
 export interface StreamTurnOptions {
@@ -236,7 +238,7 @@ export async function streamTurn(ctx: OpsContext, devboxId: string, turnId: stri
             const { status, error } = item.end;
             const result = status === "done" ? "done" : status === "aborted" ? "aborted" : "failed";
             const exitCode = result === "done" ? EXIT.DONE : result === "aborted" ? EXIT.ABORTED : EXIT.FAILED;
-            return { turnId, result, exitCode, ...(error ? { error } : {}) };
+            return { turnId, result, exitCode, endedAt: ctx.clock.now().getTime(), ...(error ? { error } : {}) };
           }
           if (item.kind === "event") onEvent({ type: "turn.event", turnId, ...(item.id !== undefined ? { index: item.id } : {}), event: item.event });
           return undefined;

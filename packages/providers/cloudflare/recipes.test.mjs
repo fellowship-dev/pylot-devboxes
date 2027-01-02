@@ -856,6 +856,10 @@ test("Cloudflare skill metadata stays private, durable and counted once after re
   const report = (events, token = "box") => box.broker(new Request(origin + brokerPath, {
     method: "POST", headers: { authorization: "Bearer " + token }, body: JSON.stringify({ events }),
   }), brokerPath, data);
+  delete env.PYLOT_SKILL_TELEMETRY_SINCE;
+  assert.equal((await report([good, failed, end])).status, 404);
+  assert.equal(registry.skillLedger, undefined);
+  env.PYLOT_SKILL_TELEMETRY_SINCE = since;
   assert.equal((await report([good, failed, end], "different-box")).status, 404);
   assert.equal((await report([good, { ...failed, counted: true }, end])).status, 400);
   assert.equal((await report([good, failed, end])).status, 200);
@@ -872,6 +876,10 @@ test("Cloudflare skill metadata stays private, durable and counted once after re
   assert.equal(exported.records.find(row => row.counted).skill, "fixture");
   assert.equal(exported.coverage.turns.withSummary, 1);
   assert.doesNotMatch(JSON.stringify(exported), /private-prompt|private-tool-input/);
+  delete env.PYLOT_SKILL_TELEMETRY_SINCE;
+  assert.equal((await report([good, failed, end])).status, 404);
+  assert.equal((await read(query)).status, 404);
+  assert.equal([...sql.exec("SELECT id FROM skill_records")].length, 3);
 });
 
 test("interrupted gaps retain only a known Cloudflare stop reason across upgrades", () => {
