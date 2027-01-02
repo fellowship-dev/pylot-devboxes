@@ -1,8 +1,9 @@
 // The Worker's bindings over stand-in storage, for tests: SQLite for D1, a Map
-// for KV and for the gate's object, and a counter for the rate limiter.
+// for KV, SQLite and a Map for the gate's object, and a counter for the rate limiter.
 import { timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { serialize } from "node:v8";
 import worker, { Gate } from "./worker.mjs";
 
 // Workers have this; Node has it only outside Web Crypto. Both throw when the sizes differ.
@@ -10,9 +11,16 @@ crypto.subtle.timingSafeEqual = (a, b) => timingSafeEqual(Buffer.from(a), Buffer
 
 const schema = readFileSync(new URL("schema.sql", import.meta.url), "utf8");
 
+/** One value holds 2 MB, in D1 and in a Durable Object. */
+function fits(value) {
+  if ((typeof value === "string" ? Buffer.byteLength(value) : serialize(value).length) > 2 * 1024 * 1024) throw new Error("string or blob too big: SQLITE_TOOBIG");
+  return value;
+}
+
 /** D1 gives every integer as a JavaScript number, also one too large to be exact. Node would throw. */
 function rowsOf(statement, values) {
   statement.setReadBigInts(true);
+  values.forEach(fits);
   return statement.all(...values).map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, typeof value === "bigint" ? Number(value) : value])));
 }
 
@@ -48,26 +56,30 @@ function kv() {
   const entries = new Map();
   const live = () => [...entries].filter(([, entry]) => entry.expiration > Date.now() / 1000).sort();
   return {
-    entries, failing: false,
+    entries, failing: false, page: 2,
     async put(name, value, { expiration, metadata }) {
       if (this.failing) throw new Error("KV is down");
       entries.set(name, { value, metadata, expiration });
     },
     async delete(name) { entries.delete(name); },
-    // Pages of two, so that every listing in a test also exercises the cursor.
+    // Pages of two unless a test says otherwise, so that every listing also exercises the cursor.
     async list({ prefix, cursor = "0" }) {
       if (this.failing) throw new Error("KV is down");
       const keys = live().filter(([name]) => name.startsWith(prefix)).map(([name, { expiration, metadata }]) => ({ name, expiration, metadata }));
-      const end = Number(cursor) + 2;
+      const end = Number(cursor) + this.page;
       return { keys: keys.slice(Number(cursor), end), list_complete: end >= keys.length, cursor: String(end) };
     },
   };
 }
 
 function gates() {
-  const objects = new Map(), stored = new Map();
+  const objects = new Map(), stored = new Map(), db = new DatabaseSync(":memory:");
   const made = {
     failing: false, full: false, stored, alarm: null,
+    query: (sql, ...values) => rowsOf(db.prepare(sql), values),
+    /** `{ id: until }` of every record in the copy, expired ones too, or undefined when there is no copy. */
+    copy: () => made.query("SELECT 1 FROM sqlite_master WHERE name = 'copy'").length
+      ? Object.fromEntries(made.query("SELECT id, until FROM copy ORDER BY id").map(({ id, until }) => [id, until])) : undefined,
     /** Runs the object's alarm as often as it is due, as Cloudflare would. */
     async ring() {
       while (made.alarm !== null && made.alarm <= Date.now()) {
@@ -87,17 +99,22 @@ function gates() {
   const create = () => new Gate({ storage: {
     kv: {
       get: key => structuredClone(stored.get(key)),
-      put: (key, value) => {
-        if (made.full && key === "copy") throw new Error("The value is too large");
-        stored.set(key, structuredClone(value));
-      },
-      delete: key => stored.delete(key),
+      put: (key, value) => stored.set(key, structuredClone(fits(value))),
     },
+    sql: { exec(sql, ...values) {
+      if (made.full && /INSERT INTO copy/.test(sql)) throw new Error("The database is full");
+      const rows = rowsOf(db.prepare(sql), values);
+      return { toArray: () => rows };
+    } },
     transactionSync(work) {
       const before = new Map(stored);
+      db.exec("BEGIN");
       try {
-        return work();
+        const result = work();
+        db.exec("COMMIT");
+        return result;
       } catch (error) {
+        db.exec("ROLLBACK");
         stored.clear();
         for (const [key, value] of before) stored.set(key, value);
         throw error;

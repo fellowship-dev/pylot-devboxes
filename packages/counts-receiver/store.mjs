@@ -16,6 +16,8 @@ export const LABELS = ["internal", "synthetic"];
 export const COHORTS = ["unlabelled", ...LABELS];
 
 const TOMBSTONE = "deleted:", LABEL = "label:";
+/** Deletion records read from D1 at a time. */
+const PART = 5_000;
 /** The moment `days` full days from now, in epoch seconds. Both stores keep this same number. */
 const secondsIn = days => Math.floor(Date.now() / 1000) + days * 86_400;
 
@@ -35,14 +37,20 @@ const MERGE = [
   ...MAX.map(c => `${c} = MAX(${c}, excluded.${c})`),
 ].join(", ");
 
+// SQLite also keeps a value of another type than its column's. So wherever a stored
+// value is used, a yes is exactly 1 and a day is a real date or none.
+const USEFUL = "(d.useful_command IS 1 OR d.useful_turn IS 1 OR d.artifact IS 1)";
+const REAL_DAY = "d.day IS date(d.day)";
+const FIRST_USEFUL = "CASE WHEN d.first_useful IS date(d.first_useful) THEN d.first_useful END";
+
 // What the readout must know about an identifier's beginning is written on each
 // of its rows, so it does not change when the oldest row expires: how it began,
 // from its earliest day, and its first useful day. It goes with the last row.
 const ANCHOR = `UPDATE days SET start = a.start, install = a.install, first_useful = a.first_useful
   FROM (SELECT start, install, (SELECT MIN(day) FROM (
-      SELECT first_useful AS day FROM days WHERE id = ?1
-      UNION ALL SELECT day FROM days WHERE id = ?1 AND (useful_command | useful_turn | artifact))) AS first_useful
-    FROM days WHERE id = ?1 ORDER BY day LIMIT 1) AS a
+      SELECT ${FIRST_USEFUL} AS day FROM days d WHERE id = ?1
+      UNION ALL SELECT day FROM days d WHERE id = ?1 AND ${REAL_DAY} AND ${USEFUL})) AS first_useful
+    FROM days d WHERE id = ?1 AND ${REAL_DAY} ORDER BY day LIMIT 1) AS a
   WHERE days.id = ?1 AND (days.start, days.install, days.first_useful) IS NOT (a.start, a.install, a.first_useful)`;
 
 /** Merges one valid body. Returns "stored", "deleted" or "limited". */
@@ -118,37 +126,49 @@ export async function purge(env, label) {
   return { day_rows: days.meta.changes };
 }
 
-async function listAll(env, prefix, use) {
-  let cursor, total = 0;
+/** The records of one kind in KV, a page at a time. */
+async function* listed(env, prefix) {
+  let cursor;
   do {
     const page = await env.DELETED.list({ prefix, cursor });
-    if (page.keys.length) await use(page.keys.map(key => ({ ...key, id: key.name.slice(prefix.length) })));
-    total += page.keys.length;
+    if (page.keys.length) yield page.keys.map(key => ({ ...key, id: key.name.slice(prefix.length) }));
     cursor = page.list_complete ? undefined : page.cursor;
   } while (cursor);
+}
+
+/** Calls `use` with each page of the records of one kind in KV, and returns how many there were. */
+async function eachPage(env, prefix, use) {
+  let total = 0;
+  for await (const keys of listed(env, prefix)) {
+    await use(keys);
+    total += keys.length;
+  }
   return total;
 }
 
-/** `{ id: until }` of every deletion that D1 or KV has, with the later expiry of the two. Throws rather than leave one out. */
-export async function deletions(env) {
-  const found = {};
-  const add = (id, until) => {
+/** Every deletion record that D1 has and then every one that KV has, `{ id, until }`, in parts. Throws rather than leave one out. */
+export async function* deletions(env) {
+  const exact = ({ id, until }) => {
     if (!Number.isSafeInteger(until)) throw new Error("A deletion record has no second at which it ends");
-    found[id] = Math.max(found[id] ?? 0, until);
+    return { id, until };
   };
-  for (const { id, until } of (await env.DB.prepare("SELECT id, until FROM deleted").all()).results) add(id, until);
-  await listAll(env, TOMBSTONE, keys => keys.forEach(key => add(key.id, key.expiration)));
-  return found;
+  let after = "", page;
+  do {
+    page = (await env.DB.prepare("SELECT id, until FROM deleted WHERE id > ?1 ORDER BY id LIMIT ?2").bind(after, PART).all()).results;
+    if (page.length) yield page.map(exact);
+    after = page.at(-1)?.id;
+  } while (page.length === PART);
+  for await (const keys of listed(env, TOMBSTONE)) yield keys.map(key => exact({ id: key.id, until: key.expiration }));
 }
 
 /** Puts KV's deletions and labels back into D1, which a restore may have undone. */
 async function reapply(env) {
-  const labels = await listAll(env, LABEL, keys => env.DB.prepare(
+  const labels = await eachPage(env, LABEL, keys => env.DB.prepare(
     `INSERT OR REPLACE INTO labels (id, label, until)
      SELECT value->>'id', value->>'label', value->>'until' FROM json_each(?1) AS k
      WHERE NOT EXISTS (SELECT 1 FROM labels WHERE labels.id = k.value->>'id' AND labels.label = k.value->>'label')`)
     .bind(JSON.stringify(keys.map(key => ({ id: key.id, label: key.metadata.label, until: key.expiration })))).run());
-  const deletions = await listAll(env, TOMBSTONE, keys => env.DB.batch([
+  const deletions = await eachPage(env, TOMBSTONE, keys => env.DB.batch([
     env.DB.prepare(`INSERT INTO deleted (id, until) SELECT value->>'id', value->>'until' FROM json_each(?1) WHERE true
       ON CONFLICT (id) DO UPDATE SET until = excluded.until WHERE excluded.until > until`)
       .bind(JSON.stringify(keys.map(key => ({ id: key.id, until: key.expiration })))),
@@ -193,37 +213,36 @@ export async function maintain(env) {
 //
 // A row can be older than a rule in payload.mjs. So what the figures promise about
 // each other is made true here, whatever the rows say: a useful day is a ready one,
-// and a time counts only on a useful day. SQLite also keeps a value of another type
-// than its column's, so a yes is exactly 1 and a day is a real date or none.
-const USEFUL = "(d.useful_command IS 1 OR d.useful_turn IS 1 OR d.artifact IS 1)";
-const PER_INSTALL = `SELECT d.id AS id, COALESCE(l.label, 'unlabelled') AS cohort,
-    MIN(d.start) AS start, MIN(d.install) AS install,
-    substr(MAX(d.day || d.fail_stage), 11) AS fail_stage,
+// and a time counts only on a useful day. Each stored value is replaced by what it
+// counts as where it is read, before anything else uses it, and is used only so:
+// a name that is not in its list as `otherwise`, and a position in an ordered list
+// that is not a whole number as the first, or beyond either end as that end.
+const oneOf = (key, otherwise) => `CASE WHEN d.${key} IN (${ENUMS[key].map(value => `'${value}'`)}) THEN d.${key} ELSE '${otherwise}' END`;
+const placeOf = key => `CASE typeof(d.${key}) WHEN 'integer' THEN MIN(MAX(d.${key}, 0), ${ENUMS[key].length - 1}) ELSE 0 END`;
+const ofFirstDay = value => `substr(MIN(d.day || ${value}), 11)`, ofLastDay = value => `substr(MAX(d.day || ${value}), 11)`;
+// An identifier whose beginning is not known is not counted as a first enrollment,
+// and one with a label that is not known is not counted as an outsider's.
+const IN_WINDOW = `d.day BETWEEN ?1 AND ?2 AND ${REAL_DAY}`;
+const PER_INSTALL = `SELECT d.id AS id,
+    CASE WHEN l.id IS NULL THEN 'unlabelled' WHEN l.label IN (${LABELS.map(label => `'${label}'`)}) THEN l.label ELSE 'internal' END AS cohort,
+    ${ofFirstDay(oneOf("start", "rotation"))} AS start, ${ofFirstDay(oneOf("install", "unknown"))} AS install,
+    ${ofLastDay(oneOf("fail_stage", "unknown"))} AS fail_stage,
     MAX(d.route & 1) | MAX(d.route & 2) | MAX(d.route & 4) AS route,
     MAX(d.surface & 1) | MAX(d.surface & 2) AS surface,
-    MAX(d.mcp_ops) AS mcp_ops, MAX(CASE WHEN ${USEFUL} THEN d.ttfu ELSE 0 END) AS ttfu,
+    MAX(${placeOf("mcp_ops")}) AS mcp_ops, MAX(CASE WHEN ${USEFUL} THEN ${placeOf("ttfu")} ELSE 0 END) AS ttfu,
     MAX(d.create_attempted IS 1) AS create_attempted, MAX(d.ready IS 1 OR ${USEFUL}) AS ready, MAX${USEFUL} AS useful,
-    MAX(d.artifact IS 1) AS artifact, MAX(d.cleanup IS 1) AS cleanup,
-    MIN(CASE WHEN d.first_useful IS date(d.first_useful) THEN d.first_useful END) AS first_useful,
-    MAX(${USEFUL} AND d.day > d.first_useful AND d.day <= date(d.first_useful, '+${RETURN_DAYS} days')) AS returned
+    MAX(d.artifact IS 1) AS artifact, MAX(d.cleanup IS 1) AS cleanup, f.first_useful AS first_useful,
+    MAX(${USEFUL} AND d.day > f.first_useful AND d.day <= date(f.first_useful, '+${RETURN_DAYS} days')) AS returned
   FROM days d LEFT JOIN labels l ON l.id = d.id
-  WHERE d.day BETWEEN ?1 AND ?2 AND d.day IS date(d.day) GROUP BY d.id`;
-
-// The same for a value that is no longer, or never was, in its list. An identifier
-// whose beginning is not known is not counted as a first enrollment, and one with a
-// label that is not known is not counted as an outsider's.
-const listed = (key, value, otherwise) => ENUMS[key].includes(value) ? value : otherwise;
-const within = (key, i) => Number.isSafeInteger(i) ? Math.min(Math.max(i, 0), ENUMS[key].length - 1) : 0;
-const inLists = row => ({
-  ...row, cohort: COHORTS.includes(row.cohort) ? row.cohort : "internal", start: listed("start", row.start, "rotation"), install: listed("install", row.install, "unknown"),
-  fail_stage: listed("fail_stage", row.fail_stage, "unknown"), mcp_ops: within("mcp_ops", row.mcp_ops), ttfu: within("ttfu", row.ttfu),
-});
+    JOIN (SELECT d.id AS id, MIN(${FIRST_USEFUL}) AS first_useful FROM days d WHERE ${IN_WINDOW} GROUP BY d.id) f ON f.id = d.id
+  WHERE ${IN_WINDOW} GROUP BY d.id`;
 const FUNNEL = ["create_attempted", "ready", "useful", "artifact", "cleanup"];
 
 const GAPS = [
   "Counts cover only people who chose to enable them. Installs that did not are not counted or estimated.",
   "Origin unknown, self-enrolled: the receiver accepts any valid report and cannot confirm who sent it.",
   "Lost sends: a report that did not arrive is not sent again unless that day's state changes, and never on a later day.",
+  "Dropped observations: what Pylot sees while another Pylot process holds the local lock, or cannot send within its time limit, is not kept. So these counts are a lower bound of what opted-in installs did.",
   "Failures before enrollment are not reported, so trouble that stopped someone before they enabled the counts is missing.",
   "Same-day recovered failures are not reported: a failure followed by success at that stage on the same day leaves no trace. Only what an install's last day ended on is counted.",
   "An install that began before the window counts only with what it did inside it, so it can be in a later step without the earlier ones, and without a time to its first useful result.",
@@ -237,7 +256,7 @@ const GAPS = [
 export async function readout(env, cohort) {
   await settle(env);
   const today = utcDay(), from = utcDay(1 - WINDOW_DAYS), mature = utcDay(-RETURN_DAYS);
-  const inWindow = (await env.DB.prepare(PER_INSTALL).bind(from, today).all()).results.map(inLists);
+  const inWindow = (await env.DB.prepare(PER_INSTALL).bind(from, today).all()).results;
   const installs = inWindow.filter(row => cohort === "all" || row.cohort === cohort);
   // Everything except `observed`, `by_start` and `continuations` is about first enrollments.
   const enrolled = installs.filter(row => row.start === "enrollment");

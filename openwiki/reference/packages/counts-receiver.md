@@ -47,11 +47,11 @@ Every other path answers `404`, and another method on these paths `405`. Errors 
 | Identifiers the operator marked `internal` or `synthetic` | KV, and D1 `labels` | 100 days |
 | Totals per day for the limits below, the days the schedule ran, and a mark that a restore is about to run. No identifiers | D1 `counters` | 35 days |
 | Whether the gate is open, how often it was changed, and whether a restore or a migration holds it, since when, whether a restore was sent and whether its work is confirmed. No identifiers | A Durable Object | While the Worker exists |
-| Only while a restore holds the gate: a copy of the deletion records, with the same identifiers and expiries | The same object | Until the gate opens. Each record until its own expiry; it is not given out from that second, and is removed from the object within about an hour |
+| Only while a restore holds the gate: a copy of the deletion records, with the same identifiers and expiries | The same object | Until the gate opens. Each record until its own expiry: it is not given out from that second, and the object's own alarm, set for that second, removes it |
 
 [`schema.sql`](../../../packages/counts-receiver/schema.sql) is the whole database. No total of what installs did is stored, so nothing about an install outlasts its rows. Its first useful day is a date written on each of its rows. It can therefore stay after that day's own row has expired, until the last row goes. There is no column for an IP address, a header, a time of day or free text. The Worker reads four headers: `content-type`, `content-length`, `authorization` and `cookie` (to refuse it). It writes no log, and [`wrangler.json`](../../../packages/counts-receiver/wrangler.json) turns Cloudflare's logs, traces, issue detection and Logpush off by name, with no tail consumer. Cloudflare itself handles the connection, so it sees the IP address, as it does for any site it serves.
 
-[D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) keeps 30 days of recoverable history on the Workers Paid plan and cannot be turned off. A day row may therefore be recoverable for up to 65 days, and the D1 copy of a deletion record for up to 70. [Durable Objects keep the same 30 days](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api), so the copy that a restore makes may also be recoverable for 30 days after it was removed. While there is a copy, the object removes its expired records every hour by itself, whether or not KV and D1 answer, and the daily schedule does it too. The maintainers' command writes no identifier to their computer. KV is outside that history, and every readout and the daily schedule first reapply the deletions in KV and remove expired rows. If KV does not answer, there is no readout.
+[D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) keeps 30 days of recoverable history on the Workers Paid plan and cannot be turned off. A day row may therefore be recoverable for up to 65 days, and the D1 copy of a deletion record for up to 70. [Durable Objects keep the same 30 days](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api), so the copy that a restore makes may also be recoverable for 30 days after it was removed. While there is a copy, the object removes each record by itself when it expires, whether or not KV and D1 answer, and the daily schedule does it too. No request can put that off. The maintainers' command writes no identifier to their computer. KV is outside that history, and every readout and the daily schedule first reapply the deletions in KV and remove expired rows. If KV does not answer, there is no readout.
 
 ### Restoring the database
 
@@ -61,7 +61,9 @@ While the gate is closed, `/v1/day`, `/v1/delete` and the readout answer `503` a
 
 A restore holds the gate for itself. The object closes the gate and gives the restore a number, its generation, in one step that nothing can interrupt. Until that restore is finished, another restore is refused, and so is every attempt to open or close the gate without that number. The number opens the gate only after the restore has been confirmed.
 
-The maintainers take the gate, and the Worker copies the deletion records from D1 and KV into the gate's object. They wait a minute for writes that had started, and the Worker copies again, to add what those writes changed. Only this second copy is complete. The object accepts it as such only if the Worker began to look at least 60 seconds after the gate was taken, and stores the copy and the word "complete" in one step. They leave a mark in the database, and the object records that a restore is about to be sent. Without a complete copy it refuses, and that restore's gate can never open. They restore, and the restore is confirmed when the mark is gone. They put back the records from the copy and from KV, and check that no deleted identifier has rows. Only then do they open the gate, which deletes the copy.
+The maintainers take the gate, and the Worker copies the deletion records from D1 and KV into the gate's object. They wait a minute for writes that had started, and the Worker copies again, to add what those writes changed. Only this second copy is complete. The object accepts it as such only if the Worker began to look at least 60 seconds after the gate was taken, by the object's own clock. The records arrive in parts, and it stores the word "complete" only after every one of them. They leave a mark in the database, and the object records that a restore is about to be sent. Without a complete copy it refuses, and that restore's gate can never open. They restore, and the restore is confirmed when the mark is gone. They put back the records from the copy and from KV, and check that no deleted identifier has rows. Only then do they open the gate, which deletes the copy.
+
+The daily limits allow about 116,000 deletion records at once, and the object keeps a copy of up to 250,000. If there were more, the copy would be refused and no restore sent. A hold that never had a complete copy can be let go, because no restore was ever sent under it and none can be afterwards. The gate then stays closed until the deletions are verified as in any restore.
 
 If that operator's computer stops halfway, the gate stays closed. Another operator can take the restore over by naming its generation, at the earliest ten minutes after it began. That gives a new generation, so the first one can send no restore and opens nothing any more. The time alone is not enough. The gate stays closed until three things are established:
 
@@ -92,9 +94,10 @@ Each needs a bearer token held as a Worker secret. The readout token gives total
 | `POST /v1/admin/gate` `{}` | `ADMIN_TOKEN` | Reads the gate. `changes` goes up with every change |
 | `POST /v1/admin/gate` `{"open"}` | `ADMIN_TOKEN` | Opens or closes the gate with `true` or `false`, while nothing holds it. With `generation`, opens it only if `changes` still has that value |
 | `POST /v1/admin/gate` `{"hold"}` | `ADMIN_TOKEN` | Closes the gate for one `restore` or `migration`. `changes` in the answer is its generation. With the `generation` of a hold that is confirmed or ten minutes old, takes that one over |
-| `POST /v1/admin/gate` `{"copy":true,"generation"}` | `ADMIN_TOKEN` | Copies the deletion records from D1 and KV into the gate's object. Repeating it only adds. The answer has their number |
+| `POST /v1/admin/gate` `{"copy":true,"generation"}` | `ADMIN_TOKEN` | Copies the deletion records from D1 and KV into the gate's object. Repeating it only adds. The answer has their number. `413` when there are more than 250,000 |
 | `POST /v1/admin/gate` `{"copy":"complete","generation"}` | `ADMIN_TOKEN` | The same, and marks the copy complete: `copy_complete` in the gate's state, which a take-over keeps. Refused in the first 60 seconds of a hold, and after a restore was sent |
-| `POST /v1/admin/gate/copy` `{"generation"}` | `ADMIN_TOKEN` | The copied records, identifier and expiry, only for the generation that holds the gate |
+| `POST /v1/admin/gate/copy` `{"generation"}` | `ADMIN_TOKEN` | The copied records, identifier and expiry, only for the generation that holds the gate. Up to 10,000 at a time; `after` in the answer, sent back with the request, gives the next ones |
+| `POST /v1/admin/gate` `{"release":true,"generation"}` | `ADMIN_TOKEN` | Ends the hold of a restore that never had a complete copy, and removes what was copied. The gate stays closed |
 | `POST /v1/admin/gate` `{"sending":true,"generation"}` | `ADMIN_TOKEN` | Records that a restore is about to be sent. Refused without the complete copy. It stays on record, also after a take-over, until the work is confirmed |
 | `POST /v1/admin/gate` `{"ready":true,"generation"}` | `ADMIN_TOKEN` | Says that the work in the database is confirmed. Refused for a restore without the complete copy, and for a migration in which a restore was begun without one. After this, `{"open":true,"generation"}` opens the gate |
 
@@ -107,7 +110,7 @@ How the readout counts:
 - Everything else counts only identifiers that began with `enrollment`. `by_install`, `fail_stage`, `ttfu`, `ops_buckets`, `route` and `surface` list every value and each add up to `by_start.enrollment`. The `funnel` counts installs that reached a step on any day.
 - `labels` is about the whole window, not the cohort that was asked for: how many identifiers have each label. It is the same in every cohort.
 - A useful day has `useful_command`, `useful_turn` or `artifact`.
-- `coverage_gaps` says what the numbers cannot show: lost sends, failures before enrollment, failures recovered the same day, enrolling again after disabling, and any day on which a limit refused reports.
+- `coverage_gaps` says what the numbers cannot show: lost sends, observations dropped because another Pylot process held the local lock or the send took too long, failures before enrollment, failures recovered the same day, enrolling again after disabling, and any day on which a limit refused reports.
 
 The window is today and the 29 UTC days before it. Rows last 35 days, so every day of the window is complete and no figure depends on a row that is about to expire. This is what the window means for each figure:
 
@@ -137,12 +140,12 @@ The readout makes these true itself and does not rely on the rules for one repor
 - A first useful day counts in `return` only if the install has a useful day in the window.
 - An `install` or `fail_stage` value that is not in the list counts as `unknown`. An identifier with a `start` that is not in the list counts as a `rotation`, so it is never taken for a first enrollment. One with a label that is not in the list counts as `internal`, so it is never taken for an outsider.
 
-SQLite also keeps a value of another type than its column's, such as 0.5 or a word in a column of whole numbers. The receiver writes none, and the readout is defined for all of them:
+SQLite also keeps a value of another type than its column's, such as 0.5 or a word in a column of whole numbers. The receiver writes none, and the readout is defined for all of them. It replaces each value by what it counts as before anything else uses it, so a value that is not known never hides one that is:
 
 - `mcp_ops` and `ttfu`: a whole number below or above the list counts as its first or last value, and anything else as the first, `0` or `none`.
 - A yes or no: exactly 1 is yes, and anything else is no.
 - `route` and `surface`: only their known parts count. What is then not a single value counts as `mixed` or `both`.
-- A day: a row whose `day` is not a date is in no window, and a first useful day that is not a date counts as none.
+- A day: a row whose `day` is not a date is in no window, and a first useful day that is not a date counts as none. The earliest real one of the install's rows is the day that every figure in `return` is counted from.
 
 No other step depends on an earlier one: an install can have `ready` or `cleanup` without `create_attempted`.
 

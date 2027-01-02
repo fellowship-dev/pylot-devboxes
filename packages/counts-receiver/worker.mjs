@@ -8,7 +8,7 @@ export { Gate } from "./gate.mjs";
 
 const MAX_BODY = 1024;
 const HOLDS = ["restore", "migration"];
-const REASONS = { 400: "invalid", 401: "unauthorized", 404: "not found", 405: "method not allowed", 409: "conflict", 410: "deleted", 429: "limited", 503: "unavailable" };
+const REASONS = { 400: "invalid", 401: "unauthorized", 404: "not found", 405: "method not allowed", 409: "conflict", 410: "deleted", 413: "too many deletions", 429: "limited", 503: "unavailable" };
 const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
 
 const answer = status => status === 204
@@ -92,6 +92,8 @@ async function read(request, env, query) {
  * one restore or migration, and answers with the generation in `changes`. From
  * then on only that generation is heard: `copy` keeps the deletion records in the
  * gate's object, and with "complete" says that the wait for earlier work is over.
+ * It answers 413 when there are more of them than the object keeps. `release` ends
+ * the hold of a restore that never had a complete copy, and leaves the gate closed.
  * `sending` says that a restore is about to be sent and needs the complete copy,
  * `ready` that the work in the database is confirmed, and after that `open`.
  */
@@ -102,22 +104,35 @@ async function setGate(request, env) {
     || hasExactly(body, ["hold"]) && HOLDS.includes(body.hold)
     || Number.isSafeInteger(body?.generation) && (
       hasExactly(body, ["open", "generation"]) && body.open === true
-      || ["copy", "sending", "ready"].some(key => hasExactly(body, [key, "generation"]) && body[key] === true)
+      || ["copy", "sending", "ready", "release"].some(key => hasExactly(body, [key, "generation"]) && body[key] === true)
       || hasExactly(body, ["copy", "generation"]) && body.copy === "complete"
       || hasExactly(body, ["hold", "generation"]) && HOLDS.includes(body.hold));
   if (!valid) return 400;
-  const { copy, ...change } = body;
-  if (copy === "complete") change.complete = Math.floor(Date.now() / 1000); // when the look begins, not when it ends
-  const state = await gate(env, copy ? { ...change, records: await deletions(env) } : change);
+  if (body.copy) return copyDeletions(env, body.generation, body.copy === "complete");
+  const state = await gate(env, body);
   return state ? json(state) : 409;
 }
 
-/** The deletion records that the restore holding the gate kept, for the operator who finishes it. */
+/** One look at every deletion record, sent to the gate's object part by part. Only once it has them all does its state say so. */
+async function copyDeletions(env, generation, complete) {
+  const look = await gate(env, { look: true, complete, generation });
+  if (!look) return 409;
+  for await (const records of deletions(env)) {
+    const kept = await gate(env, { records, generation });
+    if (!kept) return 409;
+    if (kept.full) return 413;
+  }
+  // The object's own clock said when the look began. What counts is that, not when it ended.
+  const state = await gate(env, { looked: true, generation, ...(complete ? { complete: look.began } : {}) });
+  return state ? json(state) : 409;
+}
+
+/** A page of the deletion records that the restore holding the gate kept, for the operator who finishes it. `after` begins the next page. */
 async function copyOf(request, env) {
   const body = await readBody(request);
-  if (!hasExactly(body, ["generation"]) || !Number.isSafeInteger(body.generation)) return 400;
-  const records = await gate(env, { read: true, generation: body.generation });
-  return records ? json(records) : 409;
+  if (!Number.isSafeInteger(body?.generation) || !hasExactly(body, ["generation"]) && !(hasExactly(body, ["generation", "after"]) && isHex(body.after, 32))) return 400;
+  const page = await gate(env, { read: true, ...body });
+  return page ? json(page) : 409;
 }
 
 const ROUTES = {

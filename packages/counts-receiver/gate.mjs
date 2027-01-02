@@ -13,39 +13,51 @@
 // neither the restore nor the loss of the operator's computer can reach them. A
 // deletion that was under way when the gate closed can still be written after the
 // first look, so the copy is complete only with a look that began after the wait.
-// `copy_complete` says so, and is stored in one step with that look. Without a
-// complete copy no restore may be sent and its gate never opens. `sent` is the
-// last restore that was sent and is not yet confirmed: its generation and second.
-// Both outlive a take-over, so whoever comes next knows what is there and what is
-// left to account for.
+// `copy_complete` says so, and is stored only once every record of that look is.
+// Without a complete copy no restore may be sent and its gate never opens. `sent`
+// is the last restore that was sent and is not yet confirmed: its generation and
+// second. Both outlive a take-over, so whoever comes next knows what is there and
+// what is left to account for.
+//
+// The copy is a table with a row for each record, and arrives in parts, because
+// one stored value holds 2 MB and there can be more records than that.
 
 /** A hold whose work was never confirmed can be taken over after this long. A restore takes about two minutes. */
 const ABANDONED_SECONDS = 600;
 /** Work that had begun when the gate closed is over after this long. A D1 query may take 30 seconds. */
 const DRAIN_SECONDS = 60;
-/** How often the object removes expired records from the copy. */
-const CLEANUP_MS = 3_600_000;
+/**
+ * The most records a copy may have. The daily limits let about 116,000 be in force
+ * at once: 40 days of 1,000 deletions of identifiers without rows, and every one
+ * of 1,000 new identifiers a day whose rows or deletion record could still exist.
+ */
+const MAX_COPIED = 250_000;
+/** Records in one answer when the copy is read back. */
+const PAGE = 10_000;
 
 /**
  * The state after `change`, or undefined when the change is refused. `stored` says
- * whether the copy itself is there, and `complete` at which second the look for a
- * complete one began.
+ * whether the copy itself is there, and `complete` at which millisecond of this
+ * object's clock the look for a complete one began.
  */
-function move(now, { open, hold, generation, ready, copied, complete, sending }, stored) {
+function move(now, { open, hold, release, generation, ready, copied, complete, sending }, stored) {
   const current = generation === now.changes;
   const changes = now.changes + 1;
-  const seconds = Math.floor(Date.now() / 1000);
+  const ms = Date.now(), seconds = Math.floor(ms / 1000);
+  const lasted = (until, least) => until - now.hold.since_ms >= least * 1000;
   if (hold) {
     const free = now.hold
-      ? current && (now.hold.ready || seconds - now.hold.since >= ABANDONED_SECONDS)
+      ? current && (now.hold.ready || lasted(ms, ABANDONED_SECONDS))
       : generation === undefined;
     const { copied: kept, copy_complete, sent } = now.hold ?? {};
-    return free ? { open: false, changes, hold: { for: hold, ready: false, since: seconds, copied: kept, copy_complete, sent } } : undefined;
+    return free ? { open: false, changes, hold: { for: hold, ready: false, since: seconds, since_ms: ms, copied: kept, copy_complete, sent } } : undefined;
   }
+  // Without a complete copy no restore was ever sent under this hold, and after this none can be.
+  if (release) return now.hold?.for === "restore" && current && !now.hold.copy_complete ? { open: false, changes } : undefined;
   const held = changed => now.hold && current ? { ...now, hold: { ...now.hold, ...changed } } : undefined;
   if (complete !== undefined) {
     // A look after a restore cannot stand for the one before it.
-    return now.hold && !now.hold.sent && complete - now.hold.since >= DRAIN_SECONDS ? held({ copied, copy_complete: true }) : undefined;
+    return now.hold && !now.hold.sent && lasted(complete, DRAIN_SECONDS) ? held({ copied, copy_complete: true }) : undefined;
   }
   if (copied !== undefined) return held({ copied });
   const safe = stored && now.hold?.copy_complete;
@@ -57,59 +69,97 @@ function move(now, { open, hold, generation, ready, copied, complete, sending },
   return generation === undefined || current ? { open, changes } : undefined;
 }
 
-/** The deletion records, `{ id: until }`, that are still in force. */
-const inForce = records => Object.fromEntries(Object.entries(records).filter(([, until]) => until > Date.now() / 1000));
-
 /** The one object that holds the gate. All it knows about any install is the copy of the deletion records. */
 export class Gate {
   constructor(state) {
     this.storage = state.storage;
   }
 
-  /** Removes the expired records from the copy. Returns how many are left. */
-  clean() {
-    const copy = this.storage.kv.get("copy");
-    if (!copy) return 0;
-    const left = inForce(copy);
-    this.storage.kv.put("copy", left);
-    return Object.keys(left).length;
+  rows(query, ...values) {
+    return this.storage.sql.exec(query, ...values).toArray();
+  }
+
+  /** Whether there is a copy. An empty one is a copy too. */
+  stored() {
+    return this.rows("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'copy'").length > 0;
+  }
+
+  table() {
+    this.rows("CREATE TABLE IF NOT EXISTS copy (id TEXT PRIMARY KEY, until INTEGER NOT NULL) WITHOUT ROWID");
+  }
+
+  /** The second at which the first record of the copy ends, or Infinity. */
+  earliest() {
+    return this.stored() && this.rows("SELECT MIN(until) AS until FROM copy")[0].until || Infinity;
+  }
+
+  /**
+   * Removes the expired records from the copy, and comes back when the next one
+   * ends. So the alarm is never later than the first expiry that is still to come.
+   */
+  async clean() {
+    if (this.stored()) this.rows("DELETE FROM copy WHERE until <= ?", Math.floor(Date.now() / 1000));
+    const next = this.earliest();
+    if (next < Infinity) await this.storage.setAlarm(next * 1000);
   }
 
   /** The object's own clock, so an expired record goes whether or not D1, KV and the daily schedule work. */
-  async alarm() {
-    if (this.clean()) await this.storage.setAlarm(Date.now() + CLEANUP_MS);
+  alarm() {
+    return this.clean();
   }
 
   async fetch(request) {
     const change = request.method === "PUT" ? await request.json() : undefined;
-    // Before the copy is written, so that there is never one without an alarm.
-    if (change?.records || change?.expire) await this.storage.setAlarm(Date.now() + CLEANUP_MS);
+    const refused = () => new Response(null, { status: 409 });
+    if (change?.expire) await this.clean();
+    if (change?.records) {
+      const now = Math.floor(Date.now() / 1000);
+      change.records = change.records.filter(({ until }) => until > now);
+      // A refused change leaves the alarm alone. An accepted one sets it before its records are there, so that none is ever without.
+      if (!move(this.state(), { ...change, copied: 0 })) return refused();
+      const first = change.records.reduce((least, { until }) => Math.min(least, until), this.earliest());
+      if (first < Infinity) await this.storage.setAlarm(first * 1000);
+    }
     // Nothing waits from here on, so no other request can come between reading and writing.
-    const { kv } = this.storage;
-    const now = kv.get("gate") ?? { open: true, changes: 0 };
-    if (!change) return Response.json(now);
-    if (change.expire) {
-      this.clean();
-      return Response.json(now);
+    const now = this.state(), seconds = Math.floor(Date.now() / 1000);
+    if (!change || change.expire) return Response.json(now);
+    if (change.look) {
+      const began = Date.now();
+      return move(now, { ...change, copied: 0, complete: change.complete ? began : undefined }) ? Response.json({ began }) : refused();
     }
-    const stored = kv.get("copy"), copy = inForce(stored ?? {});
     if (change.read) {
-      return stored && change.generation === now.changes ? Response.json(copy) : new Response(null, { status: 409 });
+      if (now.hold?.copied === undefined || change.generation !== now.changes || !this.stored()) return refused();
+      const page = this.rows("SELECT id, until FROM copy WHERE id > ? AND until > ? ORDER BY id LIMIT ?", change.after ?? "", seconds, PAGE);
+      return Response.json({ records: Object.fromEntries(page.map(({ id, until }) => [id, until])), after: page.length === PAGE ? page.at(-1).id : null });
     }
-    if (change.records) {
-      // Only ever added to: a later look at the database may come after the restore.
-      for (const [id, until] of Object.entries(inForce(change.records))) copy[id] = Math.max(copy[id] ?? 0, until);
-      change.copied = Object.keys(copy).length;
-    }
-    const next = move(now, change, stored !== undefined);
-    if (!next) return new Response(null, { status: 409 });
-    // All of it or nothing: the state never speaks of a copy that could not be written.
+    if (change.records) return move(now, { ...change, copied: 0 }) ? Response.json({ full: !this.keep(change.records) }) : refused();
+    if (change.looked) change.copied = this.stored() ? this.rows("SELECT COUNT(*) AS n FROM copy WHERE until > ?", seconds)[0].n : 0;
+    const next = move(now, change, this.stored());
+    if (!next) return refused();
+    // All of it or nothing: the state never speaks of a copy that is not there.
     this.storage.transactionSync(() => {
-      kv.put("gate", next);
-      if (change.records) kv.put("copy", copy);
-      if (!next.hold) kv.delete("copy");
+      if (change.looked) this.table();
+      this.storage.kv.put("gate", next);
+      if (!next.hold) this.rows("DROP TABLE IF EXISTS copy");
     });
     return Response.json(next);
+  }
+
+  state() {
+    return this.storage.kv.get("gate") ?? { open: true, changes: 0 };
+  }
+
+  /** Adds one part of a look to the copy. False, with nothing added, when the copy would be larger than it may be. */
+  keep(records) {
+    const part = JSON.stringify(records);
+    this.table();
+    const [{ n }] = this.rows(`SELECT (SELECT COUNT(*) FROM copy)
+      + (SELECT COUNT(*) FROM json_each(?) WHERE value->>'id' NOT IN (SELECT id FROM copy)) AS n`, part);
+    if (n > MAX_COPIED) return false;
+    // Only ever added to: a later look at the database may come after the restore.
+    this.rows(`INSERT INTO copy (id, until) SELECT value->>'id', value->>'until' FROM json_each(?) WHERE true
+      ON CONFLICT (id) DO UPDATE SET until = excluded.until WHERE excluded.until > until`, part);
+    return true;
   }
 }
 
