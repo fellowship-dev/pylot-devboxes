@@ -52,7 +52,7 @@ For each, run on **both** Claude Code and Codex unless the table says otherwise,
 
 The maintainer counts are not accepted here. From `pylot-cli` 2.27.0 they have a recipient, and the [opt-in counts release checks](../releasing.md#check-the-opt-in-counts) cover them on the exact tarball and the deployed receiver. In this procedure, record only that `pylot devbox analytics status` reads as off and that no capture setting changes it.
 
-For a release up to 2.26.0, which has no recipient, maintainer analytics (R6/scenario 7 in the PRD) cannot be accepted. Record that `analytics enable --accept` exits 2 and records nothing, `preview` prints the allowlisted payload with no identifiers, and `send` reports `consent_off` or `no_recipient` and makes no request.
+For a release up to 2.26.0, which has no recipient, maintainer analytics (R6/scenario 7 in the PRD) cannot be accepted. Record that `analytics enable --accept` exits 2 and records nothing, and that `preview` prints the allowlisted payload with no identifiers. `send` reads operator turn records and, if that read succeeds, normally reports `consent_off` or `no_recipient`. It makes no request to the maintainers.
 
 ## Owner dependency: maintainer analytics recipient
 
