@@ -1670,13 +1670,15 @@ describe("turning it off, starting over and deleting", () => {
       expect(pids(c)).toEqual([pid]);
     }, 20_000);
 
-    it("delete says what is so at its end: one that ended meanwhile is not named", async () => {
+    it.each([204, 503])("delete says what is so at its end, also after a %i: one that ended meanwhile is not named", async (status) => {
       let s: Awaited<ReturnType<typeof sender>>;
-      const r = await receiver((res) => void s.kill().then(() => res.writeHead(204).end()));
+      const r = await receiver((res) => void s.kill().then(() => res.writeHead(status).end()));
       const h = await enrolled(r.endpoint);
       s = await sender(h);
       const t = cliOf(h);
-      expect(await t.run("delete")).toBe(0);
+      expect(await t.run("delete")).toBe(status === 204 ? 0 : 1);
+      expect(t.err()).not.toContain("was about to send");
+      if (status !== 204) return;
       expect(t.out()).toContain("Nothing about usage counts is left on this machine");
       expect(h.files()).toEqual([]);
     }, 20_000);
