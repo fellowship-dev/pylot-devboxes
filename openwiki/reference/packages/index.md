@@ -7,6 +7,7 @@ okf_version: "0.2"
 - [@pylot-devboxes/broker](broker.md)
 - [@pylot-devboxes/cli](cli.md)
 - [@pylot-devboxes/core](core.md)
+- [counts-receiver](counts-receiver.md)
 - [@pylot-devboxes/harness-claude](harnesses-claude.md)
 - [@pylot-devboxes/harness-codex](harnesses-codex.md)
 - [@pylot-devboxes/harness-kit](harnesses-kit.md)
