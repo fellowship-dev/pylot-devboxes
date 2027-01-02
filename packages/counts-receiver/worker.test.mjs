@@ -381,12 +381,13 @@ test("an abandoned restore can be taken over by its number after ten minutes, by
 /** Everything in the copy, read page by page as the operator does, or the status of a refusal. */
 const copyOf = async generation => {
   const found = {};
-  for (let after = null; ;) {
+  for (let after = null, page = 0; ; page++) {
+    assert.ok(page < 100, "the copy has no end");
     const r = await admin(env, "/v1/admin/gate/copy", { generation, ...(after ? { after } : {}) });
     if (r.status !== 200) return r.status;
-    const page = await r.json();
-    Object.assign(found, page.records);
-    if (!(after = page.after)) return found;
+    const answer = await r.json();
+    Object.assign(found, answer.records);
+    if (!(after = answer.after)) return found;
   }
 };
 
@@ -701,6 +702,9 @@ test("no copy moves the alarm past the next expiry, and a refused one does not m
   assert.equal(env.GATE.alarm, null);
   await gateAnswer({ copy: true, generation: 1 }); // and a lost one is set again
   assert.equal(env.GATE.alarm, first);
+  // A part that has only later ones leaves it where the records from before need it.
+  assert.equal((await put({ generation: 1, records: [{ id: "b".repeat(32), until: START / 1000 + 9_000 }] })).status, 200);
+  assert.equal(env.GATE.alarm, first);
   mock.timers.setTime(first);
   await env.GATE.ring();
   assert.deepEqual([Object.keys(env.GATE.copy()), env.GATE.alarm], [["b".repeat(32)], START + 9_000_000]);
@@ -954,7 +958,8 @@ function chooser(seed) {
 }
 
 /** Writes a row straight into the database, past every check of a report. */
-const storeRow = row => env.DB.query(`INSERT OR REPLACE INTO days (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => "?")})`, ...Object.values(row));
+const noBytes = value => value instanceof Uint8Array && !value.length; // some versions of Node bind this as NULL
+const storeRow = row => env.DB.query(`INSERT OR REPLACE INTO days (${Object.keys(row)}) VALUES (${Object.values(row).map(value => noBytes(value) ? "x''" : "?")})`, ...Object.values(row).filter(value => !noBytes(value)));
 
 test("a row from before a rule for reports neither breaks the readout nor is changed", async () => {
   const plain = { day: today(), start: "enrollment", install: "new_profile", route: 1, surface: 1, create_attempted: 1, ready: 0, useful_command: 0, useful_turn: 0, artifact: 0, cleanup: 0, fail_stage: "none", mcp_ops: 0, ttfu: 0, first_useful: null };
@@ -1041,7 +1046,7 @@ test("whatever SQLite can hold in a column, the readout has its keys and its fig
     }
     if (often(0.5)) {
       seen.counter++;
-      env.DB.query("INSERT INTO counters VALUES (?, ?, ?)", pick(["zzz", "9".repeat(900), "now", today()]), pick(["writes", "maintenance", "new_ids"]), pick(odd));
+      env.DB.query("INSERT INTO counters VALUES (?, ?, ?)", pick(["zzz", "9".repeat(900), "now", today()]), pick(["writes", "maintenance", "new_ids"]), pick(odd.filter(value => !noBytes(value))));
     }
     for (const cohort of ["unlabelled", "internal", "synthetic"]) {
       const result = await readout(env, cohort);
@@ -1097,6 +1102,10 @@ test("a stored value that is not known never decides over one that is", async ()
   storeRow({ ...plain, id: idOf(1), day: "", start: "reset", install: "unknown", first_useful: null }); // no day, so not the earliest
   await send(1);
   assert.deepEqual(rows().map(row => [row.day, row.start, row.install, row.first_useful]), [["", "enrollment", "new_profile", null], [today(), "enrollment", "new_profile", null]]);
+  env = makeEnv();
+  storeRow({ ...plain, id: idOf(1), day: daysAgo(4), useful_command: 0, useful_turn: 7, first_useful: null }); // 7 is not yes, so that day was not useful
+  await send(1, { useful_command: true });
+  assert.deepEqual(rows().map(row => row.first_useful), [today(), today()]);
   env = makeEnv();
   storeRow({ ...plain, id: idOf(1), day: daysAgo(4), mcp_ops: 3, ttfu: 2, first_useful: daysAgo(4) });
   storeRow({ ...plain, id: idOf(1), day: daysAgo(3), mcp_ops: "many", ttfu: 9.5, first_useful: daysAgo(4) });
