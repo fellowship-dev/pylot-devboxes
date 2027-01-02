@@ -618,12 +618,9 @@ describe("what a day holds", () => {
       const useful = () => [...new Set(r.seen.map((x) => JSON.parse(x.body) as AnalyticsDay).filter((b) => b.useful_turn || b.useful_command).map((b) => `${b.day} ${b.start}`))];
       await replay();
       expect(useful()).toEqual(["2027-01-05 enrollment"]); // Saying it again on its own day changes nothing.
-      h.clock.t += 5_000;
-      h.counts().reset();
-      await replay();
-      expect(h.read().usefulDay).toBeUndefined(); // It ended under the identifier before.
       h.clock.t = Date.parse("2027-01-06T00:00:05Z");
       await replay();
+      expect(useful()).toEqual(["2027-01-05 enrollment"]);
       h.counts().reset();
       await replay();
       h.clock.t += 20 * DAY;
@@ -638,6 +635,20 @@ describe("what a day holds", () => {
       await c.flush();
       expect(useful()).toEqual(["2027-01-05 enrollment", "2027-01-26 rotation"]);
     }, 30_000);
+
+    it("counts nothing under the identifier that a reset makes on the same day", async () => {
+      const h = await enrolled();
+      const end = { did: "useful_turn", key: "t1", ...at(h) } as const;
+      through(h.counts(), end);
+      h.clock.t += MIN;
+      h.counts().reset();
+      crowd(h);
+      through(h.counts(), end);
+      expect(h.counts().preview().empty).toBe(true);
+      expect(h.read().usefulDay).toBeUndefined();
+      through(h.counts(), { did: "useful_turn", key: "t2" });
+      expect(body(h.counts())).toMatchObject({ start: "reset", useful_turn: true });
+    });
 
     it("counts nothing under a later enable, which forgets what was counted before", async () => {
       const h = await enrolled();

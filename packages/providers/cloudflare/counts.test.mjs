@@ -199,8 +199,6 @@ test("the same turn is one useful day, even after 2,048 newer results, a reset a
   };
   const reset = NOW => new Counts({ env: baseEnv, home, now: () => new Date(NOW) }).reset();
   await observe(dayAt(0, "23:59:40.000Z"));
-  reset(dayAt(0, "23:59:50.000Z"));
-  await observe(dayAt(0, "23:59:55.000Z"));
   await observe(dayAt(1, "00:00:05.000Z"));
   reset(dayAt(1, "00:01:00.000Z"));
   await observe(dayAt(1, "00:02:00.000Z"));
