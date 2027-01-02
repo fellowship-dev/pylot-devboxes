@@ -11,6 +11,7 @@ another address is seen too. Enabling goes through a real pseudo-terminal.
 The state is in the home directory of the operating system account, which no
 variable moves, so this runs only in a disposable Linux box or CI account.
 Without --tarball it packs this checkout first (run `npm run build` before).
+It takes about 6 minutes, and twice that on a machine that also runs the tests.
 """
 
 import argparse
@@ -23,6 +24,7 @@ import pwd
 import re
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -148,6 +150,17 @@ http.ClientRequest.prototype.end = function (...args) {
   appendFileSync(process.env.CHECK_HOLD, Date.now() + "\\n");
   return sent;
 };
+"""
+# Suspends a command when it is about to send: before its last look at the choice, or after it.
+STOP_MJS = """
+import { writeFileSync } from "node:fs";
+import http from "node:http";
+import { syncBuiltinESMExports } from "node:module";
+const stop = () => { writeFileSync(process.env.CHECK_STOP, String(process.pid)); process.kill(process.pid, "SIGSTOP"); };
+const { request } = http, { end } = http.ClientRequest.prototype;
+if (process.env.CHECK_AT === "before") http.request = (...args) => { stop(); return request(...args); };
+else http.ClientRequest.prototype.end = function (...args) { if (this.path === "/v1/day") stop(); return end.apply(this, args); };
+syncBuiltinESMExports();
 """
 # A paused process around another one that records, as `try --live` wraps the Cloudflare client.
 PAUSED_MJS = """
@@ -694,6 +707,45 @@ def main():
               f"{what} returned {returned - went:.0f} ms after the other command had written its request, and nothing was sent after that", f"{sent} {r.stderr}")
         off()
         receiver.take()
+
+    section("Suspended while it is about to send")
+    (work / "stop.mjs").write_text(STOP_MJS)
+    left = lambda: sorted(str(f.relative_to(STATE.parent)) for d in STATE.parent.glob("analytics*") for f in [d, *d.rglob("*")]) if STATE.parent.exists() else []
+
+    def suspended(args, name, at):
+        log = work / f"stop-{name}"
+        p = subprocess.Popen(["pylot", *args], cwd=user.dir / "project", env={**user.env, **endpoint, "NODE_OPTIONS": f"--import={work / 'stop.mjs'}", "CHECK_STOP": str(log), "CHECK_AT": at},
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if args == ["mcp"]:
+            p.stdin.write(mcp_in)
+            p.stdin.flush()
+        until = time.monotonic() + 30
+        while time.monotonic() < until and "State:\tT" not in Path(f"/proc/{p.pid}/status").read_text():
+            time.sleep(0.005)
+        return p
+
+    turn_on()
+    command, server = suspended(act, "cli", "after"), suspended(["mcp"], "mcp", "after")
+    names = lambda text: all(f"process {p.pid} was about to send".encode() in text for p in (command, server))
+    for what in (["disable"], ["disable"], ["delete", "--code", "b" * 64], ["disable"]):
+        r = user.run(["devbox", "analytics", *what], endpoint)
+        check(r.returncode == 1 and names(r.stderr), f"{what[0]} exits 1 and names the command and the MCP server", r.stdout + r.stderr)
+    code, seen = user.terminal(["devbox", "analytics", "enable"], code_on, endpoint)
+    check(code == 1 and names(seen.encode()) and "press Enter" not in seen and "Nothing was recorded" in seen, "enable is refused before it asks, and names both", seen)
+    check([s["path"] for s in receiver.take()] == ["/v1/delete"] and len([f for f in left() if "sending-" in f]) == 2 and len(left()) == len({f.split("/")[0] for f in left()}) + 2, "nothing was sent, and only what names them is left", left())
+    command.send_signal(signal.SIGCONT)
+    server.kill()
+    command.wait(20)
+    server.wait(20)
+    check(len(receiver.take()) == 1, "the command had looked for the last time and sends when it goes on: that is what no command called done")
+    r = user.run(["devbox", "analytics", "disable"], endpoint)
+    check(r.returncode == 0 and not r.stderr and not left() and not receiver.take(), "once one is done and the other was killed, disable exits 0 and nothing is left", f"{r.stderr} {left()}")
+    turn_on()
+    command = suspended(act, "early", "before")
+    r = user.run(["devbox", "analytics", "disable"], endpoint)
+    command.send_signal(signal.SIGCONT)
+    command.wait(20)
+    check(r.returncode == 1 and not receiver.take() and not left(), "one that looks at the choice once more sends nothing when it goes on, and clears what it left", f"{r.stderr} {left()}")
 
     section("Paused while another command records")
     turn_on()

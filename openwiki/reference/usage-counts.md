@@ -5,6 +5,7 @@ description: Every field the opt-in usage counts can send, who receives them, ho
 sources:
   - resource: repo://packages/core/src/analytics.ts
   - resource: repo://packages/cli/src/analytics.ts
+  - resource: repo://packages/cli/src/analytics-sender.ts
   - resource: repo://packages/cli/src/analytics-command.ts
   - resource: repo://packages/cli/src/analytics-stage.ts
   - resource: repo://packages/cli/src/app.ts
@@ -115,7 +116,17 @@ If the receiver says that the identifier in use was deleted (`410`), Pylot turns
 
 After `disable` has returned with exit code 0, no Pylot process begins a request with a summary any more: no name lookup, no connection, nothing written. The same holds for `delete`, and for the last identifier after `reset` or after a new `enable`. The one exception is a request that another command was already making when you ran it. At most that one summary per such command still arrives. It was handed to the system before `disable` returned.
 
-How it works: a command that is about to send first leaves a small file beside the state, and only then looks at your choice, again before it connects and again before it writes the request. `disable` first removes your choice and then waits for those files. Each sender gives up within 1.5 seconds, and `disable` waits for at most 2. If a process was suspended at just that point and is still there after that, counts are off all the same, but `disable` says which process it is and exits 1, because that process could still send one summary when it goes on. One that was killed is not reported.
+How it works: a command or MCP server that is about to send first leaves a small file that says which process it is, and only then looks at your choice. It looks again before it connects and again before it writes the request, each time also whether its file is still there. If anything changed, it sends nothing. It removes the file when the request is written or given up. `disable` first removes your choice and then looks for these files. It exits 0 only if every one of these processes has said that it is done, or does not exist any more. Each sender gives up within 1.5 seconds, and all steps of one command together wait for at most 2.
+
+If a process was suspended at just that point, its file is still there after that. Counts are off all the same, but `disable` names the process and exits 1, because it could still send that one summary when it goes on. `delete` and `reset` do the same. The file stays. So every later `disable`, `delete` or `reset` exits 1 as well, and a new `enable` is refused with exit code 1 and records nothing, until that process is done or gone. To rule the summary out, end the process (`kill -9` with the number that is shown) and run `disable` again. In the one case where a process begins to send while you read what `enable` shows, your choice is recorded, and `enable` names the process and exits 1.
+
+A process that was killed is not waited for or reported. A number alone does not show that, since another process can get it later. So the file also says when the process started, as Linux (`/proc`) or macOS (`ps`) tells it. What cannot be seen counts as still there, and also gives exit code 1:
+
+- The process ran on another machine, or in another container or sandbox, that uses the same home directory.
+- A process with that number runs, and nothing says whether it is the same one. That is so for a file of a build from before this check, or where the system does not say when a process started.
+- The directory cannot be looked at, for example because it is behind a symbolic link.
+
+In the first two cases the message names the file to remove once you know that the process has ended.
 
 The request that `delete` makes is not a summary. It carries only the deletion code.
 
@@ -133,11 +144,11 @@ What you accept covers what you were shown. If a later release changes the recip
 
 ## What is kept on this machine
 
-Only while counts are on or a deletion is unconfirmed: `~/.local/state/pylot-devboxes/analytics` in the home directory of your operating system account, whatever `HOME`, `XDG_STATE_HOME` or `PYLOT_DEVBOXES_STATE_DIR` say. The files are readable by you alone:
+Only while counts are on, a deletion is unconfirmed or a process [may still send](#what-at-once-means): `~/.local/state/pylot-devboxes/analytics` in the home directory of your operating system account, whatever `HOME`, `XDG_STATE_HOME` or `PYLOT_DEVBOXES_STATE_DIR` say. The files are readable by you alone:
 
 - `state.json` has what you accepted, the secret and when it was made, earlier secrets, the day's summary, when each stage last failed and last succeeded that day, the time of the first start attempt, whether there was a useful result, the time of the last `reset`, digests of the turns, commands and boots that started here and have not been seen to end, with a moment just before each was asked for, and digests of the last 2,048 results and operations counted, with the day of each. These digests are never sent. They stay through a new day and a new identifier. A `reset` forgets those still going, which then never count, and keeps those counted, so that a repeat is not counted twice while it is in the list. That a result never makes a second useful day does not depend on the list, but on the time it ended.
 - `enrollment.key` is a random key made by `enable`. It seals what you accepted to this home directory, this user and this `enable`.
-- `sending-…` is there only while a command sends, or was killed while it did. Its name has the number of that process. One that was left behind is removed after a day, or by the next `disable`, `delete`, `reset` or `enable`.
+- `sending-…` is there only while a command or MCP server sends, or was killed or suspended while it did. Its name has the number of that process. It holds when that process started, which start of the system that was in, on Linux also the container's process space, and a digest of the machine's name and id. None of that is ever sent. One that a killed process left behind is removed by the next command that sends, or by the next `disable`, `delete`, `reset` or `enable`. If `disable` or `delete` has to leave one, it is in a directory `analytics.removed-…` beside this one, with nothing else, and `status` shows it.
 - `deleting.json` has the codes of deletions the receiver has not confirmed, and the receiver each belongs to. It is the one file that can be written without your consent to counts: after `delete --code` it holds the code you passed, and nothing else about you or this machine. Nothing is counted because of it, and it is used only when you run `delete`. It is gone after the last confirmed deletion, or after `disable`.
 
 Counts are off when a file has other permissions or another owner, when the seal does not match, or when any directory between your home and the files is a symbolic link or belongs to someone else. So a choice copied from another home or put back from a backup does not count. `status` says which it is.
@@ -221,7 +232,7 @@ It is also not counted when:
 
 Each of these can hide a useful day. None can add one.
 
-`ttfu` is `none` when the first start was attempted after the first useful result was asked for, even if the start came before that result ended.
+`ttfu` is `none` when the first start was attempted after the first useful result was asked for, even if the start came before that result ended. It is also `none` when another command asked for that result in the same millisecond as the start, since that does not show which came first.
 
 The times come from clocks, and the counts cannot tell when one is wrong. If the clock of a devbox puts an end on another day, or on the other side of an `enable`, the result is missed, or it is counted on that other day, which can then look useful when it was not. It never counts on two days. In the same way, `fail_stage` can name a stage that had recovered, or miss one that had not, when the two were on devboxes whose clocks differ. `ttfu` compares the clock of this machine with that of the devbox, and for `prompt --wait` on AWS or a local devbox it includes any time this machine slept before it saw the end.
 
@@ -229,7 +240,7 @@ Also not counted: a command that ends because its configuration file cannot be r
 
 ## Check it yourself
 
-[`scripts/analytics-silence-check.py`](../../scripts/analytics-silence-check.py) packs the command line, installs it in a disposable Linux box and records its traffic with a local receiver and with `strace`: default use, an upgrade from 2.26.0, setup without a terminal, refused enables, preview, use after `disable`, and then an enable on a pseudo-terminal whose request must equal `preview` byte for byte. It also copies a consent to another home and through a link, sees one MCP command end from both surfaces in both orders, repeats a `submit-once` after midnight, also when the local list has forgotten it, and one that was first sent while counts were paused, off or under another identifier, turns counts off while another command writes its request, fails and repeats a deletion by code, pauses a command while another one records, adds up how long the recorder lets itself wait behind a held lock and for a receiver that hangs, and lets a deletion and a late `410` cross.
+[`scripts/analytics-silence-check.py`](../../scripts/analytics-silence-check.py) packs the command line, installs it in a disposable Linux box and records its traffic with a local receiver and with `strace`: default use, an upgrade from 2.26.0, setup without a terminal, refused enables, preview, use after `disable`, and then an enable on a pseudo-terminal whose request must equal `preview` byte for byte. It also copies a consent to another home and through a link, sees one MCP command end from both surfaces in both orders, repeats a `submit-once` after midnight, also when the local list has forgotten it, and one that was first sent while counts were paused, off or under another identifier, turns counts off while another command writes its request, and while one and the MCP server are suspended at that point, fails and repeats a deletion by code, pauses a command while another one records, adds up how long the recorder lets itself wait behind a held lock and for a receiver that hangs, and lets a deletion and a late `410` cross.
 
 ```bash
 npm ci && npm run build

@@ -337,9 +337,12 @@ test("a down of a box that was already stopping or stopped is no stop of this co
 
 test("a turn that failed does not come back after a later success, even if 2,048 newer results hide that it was counted", async () => {
   await enable();
-  const submit = submitOnce(), at = new Date().toISOString();
+  // What happened at the very instant of the enable is not after it, and a fast machine gets here within that millisecond.
+  const { consentedAt } = JSON.parse(readFileSync(state, "utf8")).consent, at = new Date(Date.parse(consentedAt) + 1).toISOString();
+  const submit = submitOnce();
   const failed = { id: turnId, kind: "prompt", status: "failed", createdAt: at, finishedAt: at };
   await run(submit);
+  for (const tie of [{ createdAt: consentedAt }, { finishedAt: consentedAt }]) assert.deepEqual((await run(["wait", id, turnId], { turn: { ...failed, ...tie } })).sent, [], JSON.stringify(tie));
   assert.equal((await run(["wait", id, turnId], { turn: failed })).sent[0]?.fail_stage, "turn");
   assert.equal((await run(["prompt", id, "private words"], { turn: { kind: "prompt" } })).sent[0]?.fail_stage, "none");
   const saved = JSON.parse(readFileSync(state, "utf8"));
@@ -359,9 +362,9 @@ const senderSource = `
 import fs from "node:fs";
 import http from "node:http";
 import { syncBuiltinESMExports } from "node:module";
-const [, recorder, home, at, ms] = process.argv;
+const [, recorder, home, at, ms, did = "cleanup"] = process.argv;
 let went;
-const hold = () => { fs.writeSync(1, "held\\n"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(ms)); };
+const hold = () => { fs.writeSync(1, "held\\n"); if (ms === "stopped") process.kill(process.pid, "SIGSTOP"); else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(ms)); };
 const once = (object, name, when, after) => {
   const real = object[name];
   object[name] = function (...args) {
@@ -378,7 +381,7 @@ const once = (object, name, when, after) => {
 };
 const { Counts } = await import(recorder);
 const counts = new Counts({ env: process.env, home });
-counts.note({ surface: "cli", did: "cleanup" }, counts.standing());
+counts.note({ surface: "cli", did }, counts.standing());
 if (at === "unlocked") once(fs, "rmSync", path => String(path).endsWith("/lock"), true);
 if (at === "connecting") once(http, "request", () => true);
 if (at === "writing") once(http.ClientRequest.prototype, "end", () => true);
@@ -392,11 +395,16 @@ let screen = "";
 if (what === "enable") await counts.enroll({ stdinIsTTY: true, stdoutIsTTY: true, write: text => { screen += text; }, readLine: async () => /type (\\w{6}) and/.exec(screen)[1] }, () => "");
 else if (what === "delete") await counts.delete(() => {});
 else counts[what]();
-console.log(JSON.stringify({ at: Date.now(), lingering: counts.lingering }));`;
+console.log(JSON.stringify({ at: Date.now(), lingering: counts.lingering.map(l => l.pid ?? l).sort() }));`;
 function node(source, ...args) {
   const child = spawn(process.execPath, ["--input-type=module", "-e", source, baseEnv.RECORDER, home, ...args], { env: baseEnv, stdio: ["ignore", "pipe", "inherit"] });
   let stdout = "";
-  const held = new Promise(done => child.stdout.on("data", chunk => { stdout += chunk; if (stdout.includes("held")) done(); }));
+  after(() => child.kill("SIGKILL")); // A suspended one would keep a failed test from ending.
+  const held = new Promise((done, fail) => {
+    child.stdout.on("data", chunk => { stdout += chunk; if (stdout.includes("held")) done(); });
+    child.once("close", () => fail(new Error("it ended before it was held up: " + stdout)));
+  });
+  held.catch(() => {});
   return { pid: child.pid, held, done: new Promise(done => child.once("close", () => done(stdout.replace("held\n", "").trim()))) };
 }
 
@@ -419,7 +427,8 @@ test("no request begins after disable, delete, reset or a new enable has returne
   assert.deepEqual(outcomes.filter(o => o.sent && !o.waited).map(o => o.name), [], "a request was sent after the command had returned");
   for (const { name, at, sent, waited, lingering, left } of outcomes) {
     // It was already writing the request when the change began: the one exception. It is over before the change returns.
-    assert.equal(sent, at === "writing" ? 1 : 0, name);
+    // An enable first waits, with the choice of before still in force, so there the other goes on and sends before anything changes.
+    assert.equal(sent, at === "writing" || (at === "connecting" && name.startsWith("enable")) ? 1 : 0, name);
     if (at !== "unlocked") assert.ok(waited, name + " returned before the other had gone on");
     assert.deepEqual(lingering, [], name);
     assert.deepEqual(left, [], name);
@@ -427,15 +436,35 @@ test("no request begins after disable, delete, reset or a new enable has returne
   bodies.splice(0);
 });
 
-test("a process that is stopped while it writes its request is named, and does not hold disable up for long", async () => {
-  await enable();
-  const sender = node(senderSource, "writing", 6000);
-  await sender.held;
-  const begun = Date.now();
-  const change = JSON.parse(await node(changeSource, "disable").done);
-  assert.deepEqual(change.lingering, [sender.pid]);
-  assert.ok(Date.now() - begun < 5000);
-  await sender.done;
+test("a process that is suspended while it is about to send is named by every command until it is done or gone", async () => {
+  const dir = join(state, ".."), change = async what => JSON.parse(await node(changeSource, what).done).lingering;
+  const days = () => arrivals.splice(0).filter(({ url }) => url === "/v1/day").length;
+  const files = () => readdirSync(join(dir, "..")).filter(f => f.startsWith("analytics"));
+  for (const what of ["disable", "delete", "reset"]) {
+    await enable();
+    days();
+    // One has looked at the consent for the last time, and one will do so once more.
+    const senders = [];
+    for (const args of [["writing", "stopped", "cleanup"], ["connecting", "stopped", "artifact"]]) await senders[senders.push(node(senderSource, ...args)) - 1].held;
+    const pids = senders.map(({ pid }) => pid).sort();
+    const begun = Date.now();
+    assert.deepEqual(await change(what), pids, what);
+    assert.ok(Date.now() - begun < 5000);
+    for (const again of what === "disable" ? ["disable", "delete"] : ["disable"]) assert.deepEqual(await change(again), pids, what + ", then " + again);
+    await assert.rejects(async () => { await new Counts({ env: baseEnv, home }).enroll({ stdinIsTTY: true, stdoutIsTTY: true, write: () => assert.fail("it asked"), readLine: async () => "" }, () => ""); }, /Nothing was recorded/);
+    assert.equal(existsSync(state), false);
+    assert.equal(days(), 0, what);
+    process.kill(senders[1].pid, "SIGCONT");
+    await senders[1].done;
+    assert.equal(days(), 0, what + ": it looked once more, and sent nothing");
+    assert.deepEqual(await change("disable"), [senders[0].pid], what);
+    // No command called it done, and this is why.
+    if (what === "disable") process.kill(senders[0].pid, "SIGCONT");
+    else process.kill(senders[0].pid, "SIGKILL");
+    await senders[0].done;
+    assert.equal(days(), what === "disable" ? 1 : 0, what);
+    assert.deepEqual([await change("disable"), files()], [[], []], what);
+  }
   bodies.splice(0);
 });
 

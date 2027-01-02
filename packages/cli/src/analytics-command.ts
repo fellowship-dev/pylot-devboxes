@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 import { ANALYTICS_DISCLOSURE, ANALYTICS_UNUSED_ID_DAYS, ANALYTICS_USEFUL_ID_DAYS, type AnalyticsDisclosure } from "@pylot-devboxes/core";
-import { exampleBody, type Counts, type CountsStatus, type EnrollIo } from "./analytics.js";
+import { exampleBody, mayStillSend, type Counts, type CountsStatus, type EnrollIo } from "./analytics.js";
 import { EXIT } from "./exit-codes.js";
 import { UserError } from "./ops/context.js";
 
@@ -50,12 +50,8 @@ function offBecause(s: CountsStatus): string {
   return ` (what you accepted on ${s.enrolled!.since.slice(0, 10)} has changed: ${s.consent.reason}). Nothing is recorded or sent until you enable again`;
 }
 
-/** What to say when a process may still send one summary of before the change; undefined when every one was seen to be done. */
-function mayStillSend({ lingering }: Counts): string | undefined {
-  if (!lingering.length) return undefined;
-  const one = lingering.length === 1;
-  return `Pylot process${one ? "" : "es"} ${lingering.join(", ")} ${one ? "was" : "were"} about to send a summary of before this change and neither sent it nor gave up. ${one ? "It" : "Each"} may be suspended, and could still send it when it goes on. To rule that out, end ${one ? "it" : "them"}`;
-}
+/** What the last change could not rule out; undefined when nothing can still be sent under what was in force before it. */
+const unsettled = ({ lingering }: Counts): string | undefined => (lingering.length ? mayStillSend(lingering) : undefined);
 
 export interface AnalyticsCommandDeps {
   counts(): Counts;
@@ -87,7 +83,8 @@ export function registerAnalytics(parent: Command, { counts, io, out, action }: 
           out.write(`identifier: ${e.id}, created ${e.created}, used until ${e.lastDay}${e.earlier ? `; ${e.earlier} earlier kept so that delete covers them` : ""}\n`);
           out.write(`last sent: ${e.sentDay ? `for ${e.sentDay}` : "nothing yet"}\nkept on this machine: ${s.dir}\n`);
         } else if (s.foreign) out.write(`kept on this machine: ${s.dir}; to remove it: pylot devbox analytics disable\n`);
-        else if (!s.undeleted) out.write("kept on this machine: nothing\n");
+        else if (!s.undeleted && !s.lingering.length) out.write("kept on this machine: nothing\n");
+        if (s.lingering.length) out.write(`kept until no process can send any more: ${s.lingering.map((l) => l.file).join(", ")}. ${mayStillSend(s.lingering)}\n`);
         if (s.undeleted) out.write(`kept for deletion: ${s.undeleted} code(s) the receiver has not confirmed (${s.dir}); run pylot devbox analytics delete\n`);
         out.write(on ? "turn off: pylot devbox analytics disable\n" : "see it: pylot devbox analytics preview; turn on: pylot devbox analytics enable\n");
       }),
@@ -119,9 +116,9 @@ export function registerAnalytics(parent: Command, { counts, io, out, action }: 
           return;
         }
         await c.enroll(io(), describeDisclosure);
-        const warning = mayStillSend(c);
-        if (warning) out.error(`warning: ${warning}\n`);
         out.write("Usage counts are on. Turn them off at any time: pylot devbox analytics disable\n");
+        const problem = unsettled(c); // One that began while the person was reading. Any other was refused before.
+        if (problem) throw new UserError(problem);
       }),
     );
 
@@ -132,17 +129,18 @@ export function registerAnalytics(parent: Command, { counts, io, out, action }: 
       action(async () => {
         const c = counts();
         const r = c.disable();
+        const problem = unsettled(c);
         if (!r.removed) {
           const { blocked } = c.status();
           out.write(`usage counts are off; ${blocked ? `${blocked}, so nothing there was used or touched` : "there was nothing to remove"}\n`);
+          if (problem) throw new UserError(problem);
           return;
         }
-        out.write("Usage counts are off, and everything kept about them on this machine was removed.\n");
+        out.write(`Usage counts are off, and everything kept about them on this machine was removed${problem ? `, except ${c.lingering.map((l) => l.file).join(", ")}` : ""}.\n`);
         if (r.codes.length) {
           out.write(`What was already sent expires on its own. To delete it now, run ${r.codes.length > 1 ? "these, one for each identifier you had" : "this"} (this is the only copy of the code${r.codes.length > 1 ? "s" : ""}):\n`);
           for (const code of r.codes) out.write(`  pylot devbox analytics delete --code ${code}\n`);
         }
-        const problem = mayStillSend(c);
         if (problem) throw new UserError(problem);
       }),
     );
@@ -157,7 +155,7 @@ export function registerAnalytics(parent: Command, { counts, io, out, action }: 
         const code = c.reset();
         if (!code) throw new UserError("another Pylot process is using the usage counts file; try again");
         out.write(`New identifier: ${c.status().enrolled!.id}\nTo delete what was sent under the last one: pylot devbox analytics delete --code ${code}\nThat code also stays on this machine until those rows expire, so that a plain delete covers them.\n`);
-        const problem = mayStillSend(c);
+        const problem = unsettled(c);
         if (problem) throw new UserError(problem);
       }),
     );
@@ -170,16 +168,21 @@ export function registerAnalytics(parent: Command, { counts, io, out, action }: 
       action(async (opts: { code?: string }) => {
         const code = opts.code?.trim().toLowerCase();
         const c = counts();
-        const r = await c.delete((codes) => {
-          out.write(`Usage counts are off. Asking the receiver to delete what was sent under ${codes.length > 1 ? "these codes" : "this code"}:\n`);
-          for (const one of codes) out.write(`  ${one}\n`);
-        }, code);
+        let r: Awaited<ReturnType<Counts["delete"]>>;
+        let problem: string | undefined;
+        try {
+          r = await c.delete((codes) => {
+            out.write(`Usage counts are off. Asking the receiver to delete what was sent under ${codes.length > 1 ? "these codes" : "this code"}:\n`);
+            for (const one of codes) out.write(`  ${one}\n`);
+          }, code);
+        } finally {
+          problem = unsettled(c);
+          if (problem) out.error(`error: ${problem}\n`);
+        }
         if (!r) throw new UserError("there is no identifier on this machine to delete by. If you turned counts off earlier, pass the code it printed: pylot devbox analytics delete --code <code>");
-        const problem = mayStillSend(c);
-        if (problem) out.error(`error: ${problem}\n`);
         if (!r.left) {
           const s = c.status();
-          out.write(`The receiver confirmed the deletion.${s.blocked || s.enrolled || s.undeleted ? "" : " Nothing about usage counts is left on this machine."}\n`);
+          out.write(`The receiver confirmed the deletion.${s.blocked || s.enrolled || s.undeleted || s.lingering.length ? "" : " Nothing about usage counts is left on this machine."}\n`);
           return problem ? EXIT.FAILED : EXIT.DONE;
         }
         out.error(`error: the receiver did not confirm the deletion (${r.status === undefined ? "no answer" : `HTTP ${r.status}`}). ${r.kept ? "Every code it did not confirm is kept on this machine: run pylot devbox analytics delete again later" : `Try again later: pylot devbox analytics delete --code ${code ?? "<code>"}`}\n`);

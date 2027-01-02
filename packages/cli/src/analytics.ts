@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, randomInt } from "node:crypto";
 import { Resolver } from "node:dns";
-import { chmodSync, closeSync, constants, existsSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync, writeSync, type BigIntStats } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync, writeSync, type BigIntStats } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { LookupFunction } from "node:net";
@@ -29,6 +29,7 @@ import {
   type AnalyticsStart,
   type AnalyticsSurface,
 } from "@pylot-devboxes/core";
+import { fateOf, mark, type Fate } from "./analytics-sender.js";
 import { UsageError, UserError } from "./ops/context.js";
 import { defaultStateDir } from "./state-dir.js";
 
@@ -56,7 +57,7 @@ const STALE_LOCK_MS = 5_000;
 const LOCK_WAIT_MS = 250;
 /** For a command a person waits for: longer than a dead process can hold the lock. */
 const PATIENT_MS = STALE_LOCK_MS + 1_000;
-/** How long turning off waits for a request that another process is about to make: longer than any process may take to make it (TIME_LIMIT_MS). */
+/** How long a command that turns off or starts over waits, in all its steps together, for requests that other processes are about to make: longer than any process may take to make one (TIME_LIMIT_MS). */
 const SENDER_MS = 2_000;
 /** How far the clock of a devbox may be ahead of this machine's. */
 const AHEAD_MS = 2 * 60_000;
@@ -228,12 +229,19 @@ const SENDER = /^sending-(\d+)-[0-9a-f]{16}$/;
 /** Those of this process. It does not wait for itself: whatever it does next looks at the consent again first. */
 const own = new Set<string>();
 
-function running(pid: number): boolean {
-  try {
-    return process.kill(pid, 0);
-  } catch {
-    return false; // Gone, or a process of another user that has its number now.
-  }
+/** A process that may still send a summary of before a change, or something that keeps this command from seeing whether one can. */
+export interface Lingering {
+  /** Its `sending-…` file, which stays as long as that is so, or what is in the way. */
+  file: string;
+  /** Absent if only `file` is known. */
+  pid?: number;
+  why: Exclude<Fate, "gone"> | "hidden";
+}
+
+interface Sender {
+  file: string;
+  pid: number;
+  fd: number;
 }
 
 /**
@@ -244,8 +252,10 @@ function running(pid: number): boolean {
 class Files {
   private readonly home: string;
   readonly dir: string;
-  /** Processes that still were about to send when the last change of the consent had waited for them as long as it may (settled). */
-  lingering: number[] = [];
+  /** What the last look at the senders could not rule out (settled). */
+  lingering: Lingering[] = [];
+  /** What is left of SENDER_MS for this command. */
+  private patience = SENDER_MS;
 
   constructor(home: string) {
     try {
@@ -428,81 +438,167 @@ class Files {
   }
 
   /**
-   * Says that this process is about to make a request, until the function it
-   * returns is called. The consent has to be read after this and before the
-   * request. Whoever changes the consent first changes it and then waits for
-   * these files (settled), so either the change is seen here or this file is
-   * seen there. Undefined when the directory is not there.
+   * Says that this process is about to make a request, until `done` is called.
+   * The consent has to be read after this and before the request. Whoever
+   * changes the consent first changes it and then looks for these files
+   * (settled), so either the change is seen here or this file is seen there.
+   * `there` is false once someone took the file away: then nothing may be sent.
+   * Undefined when the directory is not there.
    */
-  sending(): (() => void) | undefined {
+  sending(): { there(): boolean; done(): void } | undefined {
     if (!this.walk().there) return undefined;
     const name = `sending-${process.pid}-${randomBytes(8).toString("hex")}`;
     const file = join(this.dir, name);
     let fd: number | undefined;
+    let made: BigIntStats;
     try {
       // What processes left that were killed meanwhile.
-      for (const old of readdirSync(this.dir)) {
-        if (SENDER.test(old) && Date.now() - lstatSync(join(this.dir, old)).mtimeMs > DAY_MS) rmSync(join(this.dir, old), { force: true });
+      const { found } = this.senders();
+      try {
+        for (const m of found) if (this.fate(m, true) === "gone") this.drop(m.file);
+      } finally {
+        for (const m of found) closeSync(m.fd);
       }
+      const text = mark();
       fd = openSync(file, "wx", 0o600);
-      writeSync(fd, "1"); // Empty is "not about to send", so this comes before the consent is read.
+      writeSync(fd, text); // Empty is "not about to send", so this comes before the consent is read.
+      made = fstatSync(fd, { bigint: true });
     } catch {
       if (fd !== undefined) closeSync(fd);
       rmSync(file, { force: true });
       return undefined; // Turned off meanwhile.
     }
     own.add(name);
-    return () => {
-      if (!own.delete(name)) return;
-      try {
-        ftruncateSync(fd); // Seen also where the directory was moved away.
-        closeSync(fd);
-        rmSync(file, { force: true });
-      } catch {
-        // Then it is waited for.
-      }
+    return {
+      there: () => {
+        try {
+          const now = lstatSync(file, { bigint: true });
+          return own.has(name) && now.ino === made.ino && now.dev === made.dev && now.size > 0n;
+        } catch {
+          return false;
+        }
+      },
+      done: () => {
+        if (!own.delete(name)) return;
+        try {
+          ftruncateSync(fd); // Seen also where the directory was moved away.
+          closeSync(fd);
+          rmSync(file, { force: true });
+          for (const dir of this.aside()) this.drop(join(dir, name));
+        } catch {
+          // Then it is waited for.
+        }
+      },
     };
   }
 
-  /** The files in `dir` of other processes that are about to send. */
-  private senders(dir: string): { file: string; pid: number; fd: number }[] {
-    const found: { file: string; pid: number; fd: number }[] = [];
-    let names: string[] = [];
+  /** Directories that were moved away to be removed. One stays while a file in it says that a process may still send. */
+  private aside(): string[] {
+    const parent = dirname(this.dir);
     try {
-      names = readdirSync(dir);
-    } catch {
-      // Not there.
+      return readdirSync(parent, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && d.name.startsWith(`${basename(this.dir)}.removed-`))
+        .map((d) => join(parent, d.name));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw err;
     }
-    for (const name of names) {
-      const pid = SENDER.exec(name)?.[1];
-      if (pid === undefined || own.has(name)) continue;
-      const file = join(dir, name);
-      try {
-        found.push({ file, pid: Number(pid), fd: openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)) });
-      } catch {
-        // Just done.
-      }
-    }
-    return found;
+  }
+  /** Removes a sender's file, and its directory if that was moved away and has nothing else. */
+  private drop(file: string): void {
+    rmSync(file, { force: true });
+    if (dirname(file) !== this.dir) this.removeEmpty(dirname(file));
   }
 
   /**
-   * After the consent in `dirs` was changed: waits until no process can begin a
-   * request under the last one. Each looks at the consent again before it goes
-   * on, and gives up by itself within its time limit, so this ends. One that
-   * is still there then was stopped in between: it is named in `lingering`.
+   * The files of other processes that are about to send, opened, and what there cannot be read. Another command can move
+   * the directory away at any moment. So that one is read first, and only then is looked for directories that were moved.
    */
-  private settled(dirs: string[] = [this.dir]): void {
-    const all = dirs.flatMap((dir) => this.senders(dir));
-    const about = ({ fd }: { fd: number }) => fstatSync(fd).size > 0;
-    let left = all;
+  private senders(): { found: Sender[]; hidden: Lingering[] } {
+    const seen = new Map<string, Sender>();
+    const hidden: Lingering[] = [];
+    const add = (name: string, m: Sender) => {
+      const before = seen.get(name); // Moved just now: where it is now counts.
+      if (before) closeSync(before.fd);
+      seen.set(name, m);
+    };
+    const unseen = (err: unknown, file: string, pid?: number) => {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") hidden.push({ file, ...(pid !== undefined ? { pid } : {}), why: "hidden" });
+    };
+    const search = (dir: string) => {
+      let names: string[] = [];
+      try {
+        names = readdirSync(dir);
+      } catch (err) {
+        unseen(err, dir);
+      }
+      for (const name of names) {
+        const number = SENDER.exec(name)?.[1];
+        if (number === undefined || own.has(name)) continue;
+        const [file, pid] = [join(dir, name), Number(number)];
+        try {
+          const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+          if (fstatSync(fd).isFile()) add(name, { file, pid, fd });
+          else {
+            closeSync(fd);
+            hidden.push({ file, pid, why: "hidden" });
+          }
+        } catch (err) {
+          unseen(err, file, pid); // ENOENT: just done, or just moved.
+        }
+      }
+    };
+    search(this.dir);
+    for (const dir of this.aside()) search(dir);
+    return { found: [...seen.values()], hidden };
+  }
+  private fate({ fd, pid }: Sender, quick = false): Fate {
+    const text = Buffer.alloc(1_024);
+    return fateOf(pid, text.toString("utf8", 0, readSync(fd, text, 0, text.length, 0)) || "1", quick);
+  }
+
+  /**
+   * After a change of the consent, and before a new one is asked for: waits
+   * until no process can begin a request under the last consent. Each says itself
+   * that it is done, and looks at the consent again before it goes on. So this
+   * is over within a sender's time limit, unless one was suspended in between.
+   * One that is not done and not known to be gone is then in `lingering`, and its
+   * file stays, so that the next command finds it as well. All the waiting of one
+   * command is one SENDER_MS: a later step looks again, and waits only for what is left of that.
+   */
+  settled(): void {
+    this.lingering = this.look(true);
+  }
+  /** Another command begins, with its own SENDER_MS. */
+  begin(): void {
+    this.patience = SENDER_MS;
+    this.lingering = [];
+  }
+  /** The same as `settled` without waiting, or changing anything. */
+  pending(): Lingering[] {
+    return this.look(false);
+  }
+  private look(act: boolean): Lingering[] {
+    const { problem } = this.walk();
+    if (problem) return [{ file: problem, why: "hidden" }];
+    const { found, hidden } = this.senders();
     try {
-      for (const until = performance.now() + SENDER_MS; (left = left.filter(about)).length && performance.now() < until; ) pause(5);
+      const about = ({ fd }: Sender) => fstatSync(fd).size > 0;
+      const begun = performance.now();
+      const until = begun + (act ? this.patience : 0);
+      let left = found.filter((m) => about(m) && this.fate(m) !== "gone");
+      for (let more: number; left.length && (more = until - performance.now()) > 0; left = left.filter((m) => about(m) && this.fate(m, true) !== "gone")) pause(Math.min(5, more));
+      if (act) this.patience = Math.max(0, this.patience - (performance.now() - begun));
+      const stay = left.flatMap((m): (Lingering & Sender)[] => {
+        const why = this.fate(m);
+        return why === "gone" || !about(m) ? [] : [{ ...m, why }];
+      });
+      // One that is done takes its file away itself, unless it was killed just then or its directory was moved away.
+      if (act) for (const m of found) if (!stay.some(({ file }) => file === m.file) && (dirname(m.file) !== this.dir || this.fate(m, true) === "gone")) this.drop(m.file);
+      return [...stay.map(({ file, pid, why }) => ({ file, pid, why })), ...hidden];
     } finally {
-      for (const { fd } of all) closeSync(fd);
+      for (const { fd } of found) closeSync(fd);
     }
-    this.lingering = [...new Set(left.map(({ pid }) => pid))].filter(running);
-    for (const { file, pid } of left) if (!this.lingering.includes(pid)) rmSync(file, { force: true }); // Left by one that was killed.
   }
 
   /** Records a consent given here just now, under a new key. Codes that wait for their deletion stay. */
@@ -520,7 +616,7 @@ class Files {
     this.settled();
   }
 
-  /** A change of the state that no request of before outlives. Undefined, as from `update`, if there was none. */
+  /** A change of the state, after which the senders of before are looked for. Undefined, as from `update`, if there was none. */
   replace<T>(f: (s: State) => { state?: State; result: T }): T | undefined {
     const result = this.update(f, PATIENT_MS);
     if (result !== undefined) this.settled();
@@ -542,8 +638,11 @@ class Files {
    */
   revoke(extra: Code[]): Code[] {
     for (;;) {
-      if (!this.walk(extra.length > 0).there) return distinct(extra);
-      if (!extra.length && !existsSync(this.file) && !existsSync(this.deleting)) return [];
+      const { there } = this.walk(extra.length > 0);
+      if (!there || (!extra.length && !existsSync(this.file) && !existsSync(this.deleting))) {
+        this.settled(); // An earlier command may have left one.
+        return distinct(extra);
+      }
       const all = this.locked(() => {
         const { current, previous, undeleted } = this.codes();
         const codes = distinct([...(current ? [current] : []), ...previous, ...undeleted, ...extra]);
@@ -573,9 +672,9 @@ class Files {
     if (empty) this.removeEmpty();
   }
 
-  private removeEmpty(): void {
+  private removeEmpty(dir = this.dir): void {
     try {
-      rmdirSync(this.dir);
+      rmdirSync(dir);
     } catch {
       // Someone uses it.
     }
@@ -593,37 +692,40 @@ class Files {
 
   /**
    * Gone in one step for every other process, which can then no longer write to
-   * it, and then waits for those about to send. Returns the codes that were there; undefined if nothing was. `leftovers`
-   * also clears what an interrupted removal left; only a caller that shows the
+   * it. Then it waits for those about to send. Only the files of those that may still do so stay, in the
+   * directory that was moved away. Returns the codes that were there; undefined if nothing was. `leftovers`
+   * also clears what an interrupted or earlier removal left; only a caller that shows the
    * codes may ask for that.
    */
   remove(leftovers = false): string[] | undefined {
     const at = this.walk();
-    if (at.problem) return undefined;
-    const parent = dirname(this.dir);
     const gone: string[] = [];
     if (at.there) {
-      const name = `${basename(this.dir)}.removed-${randomBytes(6).toString("hex")}`;
+      const away = `${this.dir}.removed-${randomBytes(6).toString("hex")}`;
       try {
-        renameSync(this.dir, join(parent, name));
-        gone.push(name);
+        renameSync(this.dir, away);
+        gone.push(away);
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
       }
     }
-    if (leftovers && existsSync(parent)) {
-      for (const d of readdirSync(parent, { withFileTypes: true })) {
-        if (d.isDirectory() && d.name.startsWith(`${basename(this.dir)}.removed-`) && !gone.includes(d.name)) gone.push(d.name);
-      }
-    }
-    if (!gone.length) return undefined;
-    const codes = gone.flatMap((name) => {
-      const { current, previous, undeleted } = this.codesIn(join(parent, name));
+    if (leftovers && !at.problem) gone.push(...this.aside().filter((dir) => !gone.includes(dir)));
+    const codes = gone.flatMap((dir) => {
+      const { current, previous, undeleted } = this.codesIn(dir);
       return [...(current ? [current] : []), ...previous, ...undeleted];
     });
-    this.settled(gone.map((name) => join(parent, name)));
-    for (const name of gone) rmSync(join(parent, name), { recursive: true, force: true });
-    return distinct(codes).map((c) => c.secret);
+    this.settled();
+    for (const dir of gone) {
+      let names: string[] = [];
+      try {
+        names = readdirSync(dir);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; // The last sender in it can have cleared it.
+      }
+      for (const name of names) if (!this.lingering.some(({ file }) => file === join(dir, name))) rmSync(join(dir, name), { recursive: true, force: true });
+      this.removeEmpty(dir);
+    }
+    return gone.length ? distinct(codes).map((c) => c.secret) : undefined;
   }
 }
 
@@ -881,8 +983,11 @@ function endedToday(s: State, e: Reached, now: Date, by: Standing): number | und
 function applyReached(before: State, e: Reached, now: Date, by: Standing): State {
   let s = before;
   const today = utcDay(now);
-  /** A moment before anything this command or call asked for since. */
-  const sent = by.attempt ?? by.from;
+  /**
+   * A moment before anything this command or call asked for since. Its own attempt came before that, also within one
+   * millisecond, so then it is the next one (if that still is the same day). Any other order has to show in the times.
+   */
+  const sent = by.attempt === undefined ? by.from : by.attempt + (utcDay(new Date(by.attempt + 1)) === utcDay(new Date(by.attempt)) ? 1 : 0);
   // Also if the attempt itself could not be recorded: a later one is not the first.
   if (by.attempt !== undefined && !(Date.parse(s.firstCreateAt ?? "") <= by.attempt)) s = { ...s, firstCreateAt: new Date(by.attempt).toISOString() };
   /** The day `name` was counted, if it was. */
@@ -945,10 +1050,10 @@ function applyReached(before: State, e: Reached, now: Date, by: Standing): State
     if ((USEFUL as readonly string[]).includes(did)) {
       t.ready = true; // Nothing useful comes out of a box that never was.
       next.usefulDay ??= today;
-      // Only the first result has this time, up to its end and not to when it was read. It has none unless the first start came before it was asked for:
+      // Only the first result has this time, up to its end and not to when it was read. It has none unless the first start came before it was asked for, which the same millisecond does not show:
       // that is known by this machine's clock alone, while the end can be another clock's, or seen late after a lost connection.
       const first = Date.parse(next.firstCreateAt ?? "");
-      if (!next.ttfuDone && first <= asked && first < ended) t.ttfu = ttfuRange(ended - first);
+      if (!next.ttfuDone && first < asked && first < ended) t.ttfu = ttfuRange(ended - first);
       next.ttfuDone = true;
     }
   }
@@ -1044,6 +1149,8 @@ export interface CountsStatus {
   enrolled?: { since: string; id: string; created: string; lastDay: string; sentDay?: string; earlier: number };
   /** Identifiers whose deletion was asked for and not confirmed. */
   undeleted: number;
+  /** While off: what the last change could not rule out, as of now. */
+  lingering: Lingering[];
 }
 
 export class Counts {
@@ -1069,10 +1176,10 @@ export class Counts {
 
   /**
    * After `enroll`, `reset`, `disable` and `delete`: processes that may still
-   * send one summary under the consent or identifier of before. Empty unless one was
-   * stopped in the middle of that, since each is waited for (Files.settled).
+   * send one summary under the consent or identifier of before, and what hides whether one can. Empty means that
+   * there is none: each said that it was done, or does not exist any more (Files.settled).
    */
-  get lingering(): readonly number[] {
+  get lingering(): readonly Lingering[] {
     return this.files.lingering;
   }
 
@@ -1191,21 +1298,21 @@ export class Counts {
     const sent = this.files.update((s) => {
       const day = utcDay(this.now());
       if (!this.allowed(s) || s.today?.day !== day) return { result: undefined };
-      return { state: { ...s, sentDay: day }, result: { body: analyticsBody(s.today), id: s.today.id, secret: s.secret } };
+      return { state: { ...s, sentDay: day }, result: { body: analyticsBody(s.today), id: s.today.id, secret: s.secret, under: generation(s) } };
     }, wait);
     if (sent === undefined) return;
-    const written = this.files.sending();
-    if (!written) return;
-    /** The same consent and identifier are still in force, and there is time. A change that came before this waits for `written`. */
+    const marker = this.files.sending();
+    if (!marker) return;
+    /** The same consent and identifier are still in force, no one took this sender's file away, and there is time. A change that comes after this finds that file. */
     const may = () => {
       const s = this.files.read();
-      return this.allowed(s) && s.secret === sent.secret && performance.now() < until;
+      return this.allowed(s) && s.secret === sent.secret && generation(s) === sent.under && marker.there() && performance.now() < until;
     };
     let answer: number | undefined;
     try {
-      if (may()) answer = await post(this.disclosure.endpoint, sent.body, until - performance.now(), may, written);
+      if (may()) answer = await post(this.disclosure.endpoint, sent.body, until - performance.now(), may, marker.done);
     } finally {
-      written();
+      marker.done();
     }
     // Only 410 changes anything here: a person had this identifier deleted, so stop. Every other answer, 503 from a closed receiver included, loses this summary.
     if (answer === 410) this.files.revokeDeleted(sent.id, Math.max(0, until - performance.now()));
@@ -1219,6 +1326,7 @@ export class Counts {
       disclosure: this.disclosure,
       dir: this.files.dir,
       undeleted: this.files.codes().undeleted.length,
+      lingering: s || blocked ? [] : this.files.pending(),
       ...(this.problem ? { problem: this.problem } : {}),
       ...(blocked ? { blocked } : {}),
       ...(!s && this.files.present() ? { foreign: true } : {}),
@@ -1252,6 +1360,10 @@ export class Counts {
     if (this.problem) throw new UsageError(`cannot turn on usage counts: the endpoint ${this.problem}. Nothing was recorded`);
     const blocked = this.files.problem;
     if (blocked) throw new UsageError(`cannot turn on usage counts: ${blocked}, and the choice is only kept in directories of your own account. Nothing was recorded`);
+    // Before the person reads and types all that for nothing. The old choice stays as it is.
+    this.files.begin();
+    this.files.settled();
+    if (this.lingering.length) throw new UserError(`cannot turn on usage counts yet. ${mayStillSend(this.lingering)} Nothing was recorded`);
     io.write(describe(this.disclosure, this.preview().body));
     const letters = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     const code = Array.from({ length: 6 }, () => letters[randomInt(letters.length)]).join("");
@@ -1275,12 +1387,14 @@ export class Counts {
 
   /** Off at once: removes everything kept here. Returns the deletion codes, which exist nowhere else afterwards. */
   disable(): { removed: boolean; codes: string[] } {
+    this.files.begin();
     const codes = this.files.remove(true);
     return { removed: codes !== undefined, codes: codes ?? [] };
   }
 
   /** A new identifier, unconnected to the last one, whose deletion code is returned. Undefined when counting is off. */
   reset(): string | undefined {
+    this.files.begin();
     return this.files.replace((s) => {
       if (!this.allowed(s)) return { result: undefined };
       const now = this.now();
@@ -1297,6 +1411,7 @@ export class Counts {
    * is nothing to delete by.
    */
   async delete(show: (codes: string[]) => void, code?: string): Promise<{ left: number; kept: boolean; status?: number } | undefined> {
+    this.files.begin();
     const given = code !== undefined && isDeletionCode(code) && !this.problem;
     const codes = this.files.revoke(given ? [{ secret: code, endpoint: this.disclosure.endpoint }] : []);
     if (code !== undefined && !given) {
@@ -1320,6 +1435,7 @@ export class Counts {
       unconfirmed.push(c);
       status ??= answer;
     }
+    this.files.settled(); // As it is now: one that could still send before the requests may be done, or gone.
     const { undeleted } = this.files.codes();
     const kept = unconfirmed.length > 0 && unconfirmed.every((c) => undeleted.some((k) => k.secret === c.secret && k.endpoint === c.endpoint));
     return { left: unconfirmed.length, kept, ...(status !== undefined ? { status } : {}) };
@@ -1329,6 +1445,18 @@ export class Counts {
 /** What a first body looks like, with an identifier that is nobody's. */
 export const exampleBody = (now: Date): string =>
   analyticsBody({ ...blankDay({ secret: "", start: "enrollment" }, utcDay(now)), id: "0".repeat(32) });
+
+/** What to say about processes that may still send one summary under what was in force before, and what to do about each. */
+export function mayStillSend(lingering: readonly Lingering[]): string {
+  const about = "about to send a summary under an earlier choice or identifier, and neither sent it nor gave up";
+  const later = "could still send it when it goes on";
+  return lingering.map(({ why, pid, file }) => {
+    if (why === "running") return `Pylot process ${pid} was ${about}. It still runs, perhaps suspended, and ${later}. To rule that out, end it (kill -9 ${pid}).`;
+    if (why === "unidentified") return `Pylot process ${pid} was ${about}. A process with that number still runs, this command cannot tell whether it is the same one, and if so it ${later}. To rule that out, end it. Only if it is not Pylot, remove ${file} instead.`;
+    if (why === "elsewhere") return `Pylot process ${pid} on another machine, or in another container or sandbox, that uses this home directory was ${about}. It cannot be seen from here, and ${later}. To rule that out, end it there and then remove ${file}.`;
+    return `This command cannot see whether a Pylot process is still about to send a summary under an earlier choice or identifier, and one that is could still send it: ${pid === undefined ? file : `${file} cannot be read`}.`;
+  }).join(" ");
+}
 
 export const isDeletionCode = (code: string): boolean => SECRET.test(code);
 

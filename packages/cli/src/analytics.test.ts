@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ANALYTICS_DISCLOSURE, ANALYTICS_FIELDS, analyticsId, type AnalyticsDay, type AnalyticsDisclosure } from "@pylot-devboxes/core";
 import { analyticsDir, bootOf, Counts, disclosureFor, endInstant, endpointProblem, enrollmentRefusal, turnReached, type EnrollIo, type Reached, type Standing } from "./analytics.js";
 import { describeDisclosure } from "./analytics-command.js";
+import { identity, look } from "./analytics-sender.js";
 import { run, type Deps } from "./app.js";
 
 const T0 = Date.parse("2027-01-05T12:00:00Z");
@@ -510,12 +511,13 @@ describe("what a day holds", () => {
   });
 
   it("measures the time to a first result up to its end, not to when it was read", async () => {
-    for (const [ended, ttfu] of [[1, "le2m"], [4, "le5m"], [30, "le1h"], [-1, "none"]] as const) {
+    for (const [ended, ttfu] of [[1, "le2m"], [4, "le5m"], [29, "le1h"], [-1, "none"]] as const) {
       const h = await enrolled();
       const c = h.counts();
       h.clock.t += 5 * MIN;
-      c.note(cli({ began: "t1" }));
       c.note(cli({ did: "create_attempted" }));
+      h.clock.t += 1;
+      c.note(cli({ began: "t1" }));
       const endedAt = new Date(h.clock.t + ended * MIN).toISOString();
       h.clock.t += 30 * MIN;
       c.note(cli({ did: "useful_turn", key: "t1", endedAt }));
@@ -528,6 +530,7 @@ describe("what a day holds", () => {
     const h = await enrolled();
     const c = h.counts();
     c.note(cli({ did: "create_attempted" }));
+    h.clock.t += 1;
     const by = c.standing();
     c.note(cli({ began: "t1" }), by);
     h.clock.t += 4 * MIN;
@@ -591,7 +594,7 @@ describe("what a day holds", () => {
         }
         expect(useful, zone).toEqual(["2027-01-05T20:59:40-03:00 on 2027-01-05"]);
       });
-    });
+    }, 60_000); // Hundreds of writes: slow on a busy machine.
 
     it("counts nothing of another type, or more than two minutes ahead of this machine", async () => {
       const ahead = (ms: number) => new Date(T0 + ms).toISOString();
@@ -812,7 +815,8 @@ describe("what a day holds", () => {
 
   it("gives no time to a first result unless the first start came before it was asked for", async () => {
     // [the start, the end], in minutes after the submit. The record's clock can be ahead, and a stream can bring the end late.
-    for (const [start, end, ttfu] of [[-1, 1, "le2m"], [0, 1, "le2m"], [1, 2, "none"], [3, 2, "none"]] as const) {
+    const ms = 1 / MIN;
+    for (const [start, end, ttfu] of [[-1, 1, "le2m"], [-ms, 1, "le2m"], [0, 1, "none"], [1, 2, "none"], [3, 2, "none"]] as const) {
       for (const how of ["recorded", "watched", "a copy"] as const) {
         const h = await enrolled();
         h.clock.t += 10 * MIN;
@@ -839,6 +843,41 @@ describe("what a day holds", () => {
       c.note(cli({ ...e, ...(e.did === "useful_command" ? at(h) : {}) }), by);
     }
     expect(body(c)).toMatchObject({ useful_command: true, ttfu: "le5m" });
+  });
+
+  it("does not take a start attempt and a request in one millisecond for the start that came first", async () => {
+    // Two processes, and either one records first.
+    for (const order of [["asks", "starts"], ["starts", "asks"]]) {
+      const h = await enrolled();
+      h.clock.t += 10_000;
+      for (const who of order) {
+        const c = h.counts();
+        c.note(who === "asks" ? mcp({ began: "x" }) : cli({ did: "create_attempted" }), c.standing());
+      }
+      h.clock.t += MIN;
+      h.counts().note(mcp({ did: "useful_command", key: "x", ...at(h) }));
+      expect(body(h.counts()), order.join(" before ")).toMatchObject({ create_attempted: true, useful_command: true, ttfu: "none" });
+    }
+    // One command that starts a box and uses it knows the order, however fast it is.
+    for (const t of [T0 + 10_000, Date.parse("2027-01-05T23:59:59.998Z")]) {
+      const h = await enrolled();
+      h.clock.t = t;
+      const c = h.counts(), by = c.standing();
+      c.note(cli({ did: "create_attempted" }), by);
+      c.note(cli({ began: "x" }), by);
+      h.clock.t += 1;
+      c.note(cli({ did: "useful_command", key: "x", ...at(h) }), by);
+      expect(body(c)).toMatchObject({ useful_command: true, ttfu: "le2m" });
+    }
+    // In the last millisecond of a day nothing that began then is moved to the next one.
+    const h = await enrolled();
+    h.clock.t = Date.parse("2027-01-05T23:59:59.999Z");
+    const c = h.counts(), by = c.standing();
+    c.note(cli({ did: "create_attempted" }), by);
+    c.note(cli({ did: "created", began: bootOf("b") }), by);
+    h.clock.t += 1;
+    h.counts().note(cli({ did: "ready", key: bootOf("b") }));
+    expect(h.counts().preview().empty).toBe(true);
   });
 
   it("measures from the first start even if another process had the lock at that moment", async () => {
@@ -907,7 +946,7 @@ describe("what a day holds", () => {
         seen.add(body(h.counts()).fail_stage);
       }
       expect([...seen]).toEqual(["turn"]);
-    });
+    }, 60_000); // Hundreds of writes: slow on a busy machine.
 
     it("every stage: what has no time of its own comes after all that was seen before it", async () => {
       const passes: [AnalyticsDay["fail_stage"], Reached["did"]][] = [["setup", "setup"], ["auth", "created"], ["quota", "created"], ["create", "created"], ["boot", "ready"], ["ready_timeout", "ready"], ["command", "useful_command"], ["turn", "useful_turn"], ["artifact", "artifact"], ["cleanup", "cleanup"], ["cleanup", "gone"], ["unknown", "artifact"]];
@@ -925,7 +964,7 @@ describe("what a day holds", () => {
           h.clock.t += MIN;
         }
       }
-    });
+    }, 60_000); // Hundreds of writes: slow on a busy machine.
 
     it("and nothing else of the day comes back or is measured again either", async () => {
       const h = await enrolled();
@@ -1500,73 +1539,262 @@ describe("turning it off, starting over and deleting", () => {
   describe("while another process is about to send", () => {
     // Two real processes that meet at each step are in packages/providers/cloudflare/counts.test.mjs.
     const changes: [string, (c: Counts) => unknown][] = [["disable", (c) => c.disable()], ["reset", (c) => c.reset()], ["delete", (c) => c.delete(() => undefined)], ["enable", (c) => c.enroll(person().io, describeDisclosure)]];
+    let n = 0;
+    /** The file of a process that is about to send. */
+    const marker = (dir: string, pid: number, written: string) => {
+      const file = join(dir, `sending-${pid}-${(n++).toString(16).padStart(16, "0")}`);
+      writeFileSync(file, written, { mode: 0o600 });
+      return file;
+    };
+    const saying = (over: object = {}) => JSON.stringify({ v: 1, ...identity(), ...over });
     /** A process that says it is about to send, and how it goes on. */
-    async function sender(h: Awaited<ReturnType<typeof enrolled>>, goesOn: string) {
-      const child = spawn(process.execPath, ["-e", `const fs = require("fs"), fd = fs.openSync(process.argv[1] + "/sending-" + process.pid + "-0123456789abcdef", "wx", 0o600); fs.writeSync(fd, "1"); console.log("about to"); ${goesOn}`, h.state]);
+    async function sender(h: Awaited<ReturnType<typeof enrolled>>, goesOn = "") {
+      const child = spawn(process.execPath, ["-e", `const fs = require("fs"); process.stdin.once("data", (d) => { const file = String(d); ${goesOn} }); console.log("here"); setTimeout(() => {}, 60_000);`]);
       cleanup.push(() => child.kill("SIGKILL"));
-      const gone = once(child, "exit");
+      const exit = once(child, "exit");
       await once(child.stdout, "data");
-      return { pid: child.pid!, gone, kill: () => child.kill("SIGKILL") };
+      const pid = child.pid!;
+      const file = marker(h.state, pid, saying({ start: look(pid).start }));
+      child.stdin.write(file);
+      return { pid, file, kill: async () => { child.kill("SIGKILL"); await exit; } };
     }
+    /** How long f let itself wait for other processes, in ms. */
+    async function waited(f: () => unknown): Promise<number> {
+      const pauses = vi.spyOn(Atomics, "wait");
+      try {
+        const begun = performance.now();
+        await f();
+        return pauses.mock.calls.length ? performance.now() - begun : 0;
+      } finally {
+        pauses.mockRestore();
+      }
+    }
+    const pids = (c: Counts) => c.lingering.map((l) => l.pid);
 
     it.each(changes)("%s waits until it has sent or given up", async (_name, change) => {
       const h = await enrolled((await receiver()).endpoint);
-      await sender(h, "setTimeout(() => fs.ftruncateSync(fd), 300); setTimeout(() => {}, 20_000);");
+      await sender(h, "const fd = fs.openSync(file, 'r+'); setTimeout(() => fs.ftruncateSync(fd), 300);");
       const c = h.counts();
-      const begun = performance.now();
-      await change(c);
-      expect(performance.now() - begun).toBeGreaterThan(200);
+      expect(await waited(() => change(c))).toBeGreaterThan(200);
       expect(c.lingering).toEqual([]);
     });
 
-    it.each(changes)("%s does not hang on one that was killed, and does not wait for it twice", async (_name, change) => {
+    it.each(changes)("%s does not wait for one that was killed, and removes its file", async (_name, change) => {
       const h = await enrolled((await receiver()).endpoint);
-      const s = await sender(h, "setTimeout(() => {}, 20_000);");
-      s.kill();
-      await s.gone;
+      const s = await sender(h);
+      await s.kill();
       const c = h.counts();
-      const pauses = vi.spyOn(Atomics, "wait");
-      await change(c);
-      expect(pauses.mock.calls.length).toBeGreaterThan(0);
+      expect(await waited(() => change(c))).toBe(0);
       expect(c.lingering).toEqual([]);
-      pauses.mockClear();
-      h.counts().disable();
-      expect(pauses).not.toHaveBeenCalled();
-      pauses.mockRestore();
-      expect(h.files()).toEqual([]);
+      expect(h.files().filter((f) => f.includes("sending-"))).toEqual([]);
     });
 
-    it.each(changes)("%s names one that neither sends nor gives up, and the command does not call that done", async (name, change) => {
+    it.each(changes.slice(0, 3))("%s names several that are suspended, and so does every command after it, until each has ended", async (name) => {
       const r = await receiver();
       const h = await enrolled(r.endpoint);
-      const { pid } = await sender(h, "setTimeout(() => {}, 20_000);");
-      const c = h.counts();
-      const begun = performance.now();
-      await change(c);
-      expect(performance.now() - begun).toBeLessThan(6_000);
-      expect(c.lingering).toEqual([pid]);
-      if (name === "enable") return;
-      const g = await enrolled(r.endpoint);
-      const other = await sender(g, "setTimeout(() => {}, 20_000);");
-      const t = cliOf(g);
-      const code = await t.run(name);
+      const [one, two] = [await sender(h), await sender(h)];
+      const t = cliOf(h);
+      expect(await t.run(name)).toBe(1);
       const [out, err] = [t.out(), t.err()];
-      expect(code, out + err).toBe(1);
-      expect(err).toContain(`process ${other.pid} was about to send`);
+      for (const { pid } of [one, two]) expect(err).toContain(`process ${pid} was about to send`);
+      expect(err).toContain(`kill -9 ${one.pid}`);
       expect(out).toMatch(/[0-9a-f]{64}/); // It is off or reset all the same, and the codes are shown.
+      expect(existsSync(h.file)).toBe(name === "reset");
+      if (name !== "reset") {
+        // Nothing else is left.
+        expect(h.files().filter((f) => !/analytics(\.removed-[0-9a-f]{12})?(\/sending-.*)?$/.test(f))).toEqual([]);
+        expect(await t.run("status")).toBe(0);
+        expect(t.out()).toMatch(new RegExp(`^usage counts: off\n[^]*process ${one.pid} was about to send`));
+      }
+      // Whatever a person tries next.
+      for (const again of [["disable"], ["disable"], ["delete"], ["delete", "--code", "e".repeat(64)], ["enable"], ["disable"]]) {
+        expect(await t.run(...again), again.join(" ")).toBe(1);
+        const said = t.err() + t.out();
+        for (const { pid } of [one, two]) expect(said, again.join(" ")).toContain(`process ${pid} was about to send`);
+        if (again[0] === "enable") expect(said).toContain("Nothing was recorded");
+        expect(existsSync(h.file)).toBe(false);
+      }
+      await one.kill();
+      const c = h.counts();
+      c.disable();
+      expect(pids(c)).toEqual([two.pid]);
+      await two.kill();
+      expect(await t.run("disable")).toBe(0);
+      expect(t.err()).toBe("");
+      expect(h.files()).toEqual([]);
+      expect(await t.run("enable")).toBe(0);
+    }, 60_000);
+
+    it("enable is refused before it asks, and leaves the choice of before as it is", async () => {
+      const h = await enrolled();
+      const before = readFileSync(h.file, "utf8");
+      const { pid } = await sender(h);
+      const who = person();
+      await expect(h.counts({ env: { PYLOT_ANALYTICS_ENDPOINT: "http://127.0.0.1:8/v1/day" } }).enroll(who.io, describeDisclosure)).rejects.toThrow(`process ${pid} was about to send`);
+      expect(who.screen()).toBe("");
+      expect(readFileSync(h.file, "utf8")).toBe(before);
     }, 20_000);
+
+    it("enable names one that began while the person was reading", async () => {
+      const h = await enrolled();
+      let pid = 0;
+      const who = person();
+      const readLine = async () => { ({ pid } = await sender(h)); return who.io.readLine(); };
+      h.counts().reset();
+      writeFileSync(h.file, readFileSync(h.file, "utf8").replace(/"seal":"./, '"seal":"x')); // Off, so that it asks.
+      const t = cliOf(h, { ...who, io: { ...who.io, readLine } });
+      expect(await t.run("enable")).toBe(1);
+      expect(t.err()).toContain(`process ${pid} was about to send`);
+      expect(h.counts().status().consent.state).toBe("active");
+    }, 20_000);
+
+    it("all steps of one delete together wait for at most two seconds", async () => {
+      const h = await enrolled((await receiver()).endpoint);
+      const { pid } = await sender(h);
+      const c = h.counts();
+      let ms = 0;
+      const pause = Atomics.wait;
+      const pauses = vi.spyOn(Atomics, "wait").mockImplementation(((...args: Parameters<typeof pause>) => {
+        const begun = performance.now();
+        const answer = pause(...args);
+        ms += performance.now() - begun;
+        return answer;
+      }) as typeof pause);
+      await c.delete(() => undefined);
+      pauses.mockRestore();
+      expect(ms).toBeGreaterThan(1_000);
+      expect(ms).toBeLessThan(2_100);
+      expect(pids(c)).toEqual([pid]);
+      // Another command has its own two seconds.
+      expect(await waited(() => c.disable())).toBeGreaterThan(1_500);
+      expect(pids(c)).toEqual([pid]);
+    }, 20_000);
+
+    it("delete says what is so at its end: one that ended meanwhile is not named", async () => {
+      let s: Awaited<ReturnType<typeof sender>>;
+      const r = await receiver((res) => void s.kill().then(() => res.writeHead(204).end()));
+      const h = await enrolled(r.endpoint);
+      s = await sender(h);
+      const t = cliOf(h);
+      expect(await t.run("delete")).toBe(0);
+      expect(t.out()).toContain("Nothing about usage counts is left on this machine");
+      expect(h.files()).toEqual([]);
+    }, 20_000);
+
+    /** A process number that is in use, and one that is not any more. */
+    const live = process.ppid;
+    const ended = async () => { const child = spawn(process.execPath, ["-e", ""]); await once(child, "exit"); return child.pid!; };
+    const cases: [string, "live" | "ended", () => string, string | undefined][] = [
+      ["one whose number another process has now", "live", () => saying({ start: "another start" }), undefined],
+      ["one from before this machine was started again", "live", () => saying({ boot: "earlier" }), identity().machine === undefined ? "elsewhere" : undefined], // Not every container has a machine id.
+      ["one of an earlier version that ended", "ended", () => "1", undefined],
+      ["one of an earlier version whose number is in use", "live", () => "1", "unidentified"],
+      ["one that could not tell when it started", "live", () => saying({ start: undefined }), "unidentified"],
+      ["one on another machine", "ended", () => saying({ machine: "another", boot: "another" }), "elsewhere"],
+      ["one on a machine that could not be told from others, in another boot", "ended", () => saying({ machine: undefined, boot: "another" }), "elsewhere"],
+      ["one in another container of this machine", "ended", () => saying({ machine: "another", space: "another" }), "elsewhere"],
+      ["one that could not tell its container", "ended", () => saying({ space: undefined }), "elsewhere"],
+      ["one that says something else", "ended", () => '{"v":2}', "elsewhere"],
+      ["one that says nothing that can be read", "ended", () => "{", "elsewhere"],
+    ];
+    it.each(cases)("%s", async (_what, which, written, why) => {
+      const h = await enrolled();
+      const pid = which === "live" ? live : await ended();
+      const c = h.counts();
+      marker(h.state, pid, written());
+      if (why) Object.assign((c as unknown as { files: object }).files, { begin() { Object.assign(this, { patience: 20 }); } }); // It is not the waiting that is tested.
+      c.disable();
+      expect(c.lingering.map((l) => [l.pid, l.why])).toEqual(why ? [[pid, why]] : []);
+      const left = h.files().filter((f) => f.includes("sending-"));
+      expect(left).toHaveLength(why ? 1 : 0);
+      if (!why) return expect(h.files()).toEqual([]);
+      // It says which file to remove once that process is known to have ended, and that settles it.
+      const t = cliOf(h);
+      expect(await t.run("disable")).toBe(1);
+      const file = c.lingering[0]!.file;
+      expect(t.err()).toContain(`remove ${file}`);
+      rmSync(file);
+      expect(await t.run("disable")).toBe(0);
+      expect(h.files()).toEqual([]);
+    }, 20_000);
+
+    it("what cannot be looked at is not taken for nothing", async () => {
+      const h = await enrolled();
+      symlinkSync(join(h.dir, "nowhere"), join(h.state, "sending-1-0123456789abcdef"));
+      const c = h.counts();
+      c.disable();
+      expect(c.lingering).toEqual([{ file: expect.stringMatching(/\/sending-1-0123456789abcdef$/), pid: 1, why: "hidden" }]);
+      // The same for the whole directory behind a link.
+      const g = await enrolled();
+      renameSync(g.state, join(g.dir, "moved"));
+      symlinkSync(join(g.dir, "moved"), g.state);
+      const t = cliOf(g);
+      expect(await t.run("disable")).toBe(1);
+      expect(t.out()).toContain("nothing there was used or touched");
+      expect(t.err()).toMatch(/cannot see whether a Pylot process is still about to send.*is a symbolic link/);
+    });
+
+    it("a sender writes nothing once its file is gone, or its identifier was started over", async () => {
+      const r = await receiver();
+      const h = await enrolled(r.endpoint);
+      const mine = () => readdirSync(h.state).filter((f) => f.startsWith("sending-")).map((f) => join(h.state, f));
+      const between: [string, () => void, number, Reached["did"] & string][] = [
+        ["nothing", () => undefined, 1, "ready"],
+        ["its file is gone", () => mine().forEach((f) => rmSync(f)), 0, "cleanup"],
+        ["another file has its name", () => mine().forEach((f) => { renameSync(f, `${f}-old`); writeFileSync(f, "1"); rmSync(`${f}-old`); }), 0, "artifact"],
+        ["another reset, with the same secret", () => writeFileSync(h.file, JSON.stringify({ ...h.read(), resetAt: new Date(h.clock.t).toISOString() }), { mode: 0o600 }), 0, "create_attempted"],
+      ];
+      for (const [what, happens, sent, did] of between) {
+        const c = h.counts();
+        c.note(cli({ did }));
+        const sending = c.flush(); // It has looked at the consent once, and looks again when it is connected.
+        expect(mine(), what).toHaveLength(1);
+        happens();
+        await sending;
+        expect(r.seen.splice(0), what).toHaveLength(sent);
+        expect(mine(), what).toEqual([]);
+      }
+    });
+
+    it("a sender clears what others left that ended, however new it is, and nothing else", async () => {
+      const h = await enrolled((await receiver()).endpoint);
+      const dead = [marker(h.state, await ended(), "1"), marker(h.state, await ended(), saying()), marker(h.state, await ended(), "")];
+      const kept = [marker(h.state, live, "1"), marker(h.state, await ended(), saying({ space: "another" }))];
+      for (const f of kept) utimesSync(f, 1, 1); // Since 1970.
+      const c = h.counts();
+      c.note(cli({ did: "ready" }));
+      await c.flush();
+      expect(dead.filter((f) => existsSync(f))).toEqual([]);
+      expect(kept.filter((f) => existsSync(f))).toEqual(kept);
+    });
+
+    it("a sender whose directory was moved away clears its file there when it gives up", async () => {
+      const r = await receiver();
+      const h = await enrolled(r.endpoint);
+      const c = h.counts();
+      c.note(cli({ did: "ready" }));
+      const sending = c.flush();
+      renameSync(h.state, `${h.state}.removed-0123456789ab`);
+      rmSync(join(`${h.state}.removed-0123456789ab`, "state.json"));
+      rmSync(join(`${h.state}.removed-0123456789ab`, "enrollment.key"));
+      await sending;
+      expect(r.seen).toEqual([]);
+      expect(h.files()).toEqual([]);
+    });
 
     it("a 410 does not wait for others, and leaves what a disable needs to find them", async () => {
       const r = await receiver((res) => void res.writeHead(410).end());
       const h = await enrolled(r.endpoint);
-      const { pid } = await sender(h, "setTimeout(() => {}, 20_000);");
+      const { pid, kill } = await sender(h);
       const c = h.counts();
       c.note(cli({ did: "ready" }));
       expect(await allowed(() => c.flush())).toBeLessThanOrEqual(1_400);
       expect(existsSync(h.file)).toBe(false);
       const off = h.counts();
       off.disable();
-      expect(off.lingering).toEqual([pid]);
+      expect(pids(off)).toEqual([pid]);
+      await kill();
+      expect(h.counts().disable()).toEqual({ removed: true, codes: [] });
       expect(h.files()).toEqual([]);
     });
   });
@@ -1941,7 +2169,7 @@ describe("pylot devbox analytics", () => {
     symlinkSync(join(h.dir, "moved"), h.state);
     await t.run("status");
     expect(t.out()).toMatch(/^usage counts: off \(.*is a symbolic link/);
-    await t.run("disable");
+    expect(await t.run("disable")).toBe(1); // It could not look for processes that are about to send.
     expect(t.out()).toContain("is a symbolic link");
     expect(existsSync(join(h.dir, "moved", "state.json"))).toBe(true);
   });

@@ -4203,7 +4203,7 @@ describe("what each command reports to the opt-in counts", () => {
       off?: true;
       /** The turn's record once its stream ended. */
       record?: (clock: Clocked) => Partial<Turn>;
-      arrange?: (t: ReturnType<typeof setup>, c: Counts) => void;
+      arrange?: (t: ReturnType<typeof setup>, c: Counts, clock: { t: number }) => void;
     }
     async function enable(c: Counts) {
       let screen = "";
@@ -4228,7 +4228,7 @@ describe("what each command reports to the opt-in counts", () => {
         const running = command[0] === "exec" ? turn("x-new", { kind: "exec", status: "running" }) : turn(ID, { status: "running" });
         t.runtime.turnList = [running];
         t.runtime.streams = { [running.id]: [{ type: "done", exitCode: 0 }] };
-        arrange?.(t, counts());
+        arrange?.(t, counts(), clock);
         let happened = 0;
         const happens = async () => void (happened++ || (await meanwhile(counts(), clock)));
         if (at === "provider") {
@@ -4346,7 +4346,12 @@ describe("what each command reports to the opt-in counts", () => {
         const { day } = await live(command, { at, meanwhile: attempt, record: finished });
         expect(day, `${command.join(" ")}, a start during ${at}`).toMatchObject({ create_attempted: true, useful_turn: true, ttfu: "none" });
       }
-      const before = (_t: unknown, c: Counts) => c.note({ surface: "cli", did: "create_attempted" }, c.standing());
+      // A millisecond before the command. In the same one it would not show that it came first.
+      const before = (_t: unknown, c: Counts, clock: { t: number }) => {
+        clock.t -= 1;
+        c.note({ surface: "cli", did: "create_attempted" }, c.standing());
+        clock.t += 1;
+      };
       for (const command of [PROMPT, SAVED]) {
         const { day } = await live(command, { arrange: before, at: "events", meanwhile: (_c, clock) => void (clock.t += 30_000), record: finished });
         expect(day, command.join(" ")).toMatchObject({ useful_turn: true, ttfu: "le2m" });
