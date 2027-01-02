@@ -8,8 +8,11 @@ import { fileURLToPath } from "node:url";
 const cpLink = (target: string, path: string) => symlinkSync(target, path, "dir");
 import * as cdk from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { DevboxesStack, MICROVM_SERVICE_PRINCIPAL, PLACEHOLDER, stageBrokerCode } from "./stack.js";
+
+// Synthesizing takes seconds of CPU, and many more on a busy machine. How long is not what these tests are about.
+vi.setConfig({ testTimeout: 120_000 });
 
 let codeDir: string;
 beforeAll(() => {

@@ -9,7 +9,7 @@ import { findProfile, profileSupports, type CliConfig, type RegionProfile } from
 import { chooseRegion, locateDevbox, noRegionError, providerHeadroom, RegionUnreadable, type HeadroomCheck, type RegionCache, type RegionSkip } from "../regions.js";
 import { EXIT } from "../exit-codes.js";
 import { createOps, DevboxUnavailable, NoHeadroom, UsageError, UserError, type Clock, type Ops, type OpsDeps, type UpOptions } from "../ops/index.js";
-import type { Counts, Reached } from "../analytics.js";
+import type { Counts, Reached, Standing } from "../analytics.js";
 import { routeOf, setupFailure } from "../analytics-stage.js";
 import { observeFailure, observeResult } from "./observe.js";
 import type { RecipeStore } from "../recipes.js";
@@ -148,8 +148,9 @@ export function createMcpServer(deps: McpDeps): McpServerHandle {
       .notification({ method: CHANNEL_METHOD, params: { content: `pylot devbox ${devboxId} turn ${turnId} ${status}`, meta: { devbox_id: devboxId, turn_id: turnId, status } } })
       .catch((err: unknown) => log(`channel push failed: ${(err as Error).message}`));
   };
-  const count = (config: CliConfig, e: Omit<Reached, "surface" | "route"> | undefined) => {
-    if (e) deps.counts?.note({ surface: "mcp", route: routeOf(config), ...e });
+  /** `by` is what was in force when the call came in, before its first request. */
+  const count = (config: CliConfig, e: Omit<Reached, "surface" | "route"> | undefined, by: Standing | undefined) => {
+    if (e) deps.counts?.note({ surface: "mcp", route: routeOf(config), ...e }, by);
   };
   const tagged = <A extends unknown[], T>(f: (...a: A) => Promise<T>) => (...a: A) => f(...a).catch((err: unknown) => { throw setupFailure(err); });
   /** One tool env, ops and endpoint cache per region; the turn watchers are shared. */
@@ -277,6 +278,7 @@ export function createMcpServer(deps: McpDeps): McpServerHandle {
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (req, extra): Promise<CallToolResult> => {
+    const standing = deps.counts?.standing();
     const entry = byName.get(req.params.name);
     const args = (req.params.arguments ?? {}) as Record<string, unknown>;
     const devbox = typeof args.devbox === "string" ? args.devbox : null;
@@ -291,7 +293,7 @@ export function createMcpServer(deps: McpDeps): McpServerHandle {
       const valid = entry.check(args);
       if (!valid.valid) throw new UsageError(`invalid arguments for ${entry.def.name}: ${valid.errorMessage}`);
       started = true;
-      if (entry.def.name === "up") count(config, { did: "create_attempted" });
+      if (entry.def.name === "up") count(config, { did: "create_attempted" }, standing);
       const token = extra._meta?.progressToken;
       if (entry.def.blocking && token !== undefined) void progress(token, ticker.signal, (n) => extra.sendNotification({ method: "notifications/progress", params: { progressToken: token, progress: n, message: `${entry.def.name}: still waiting` } }));
       if (regions && entry.def.name === "ls" && args.region === undefined) {
@@ -331,7 +333,7 @@ export function createMcpServer(deps: McpDeps): McpServerHandle {
     // After the result is on its way: counting never delays or changes it.
     if (deps.counts) {
       setImmediate(() => {
-        count(config, reached);
+        count(config, reached, standing);
         void deps.counts!.flush();
       });
     }

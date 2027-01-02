@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ANALYTICS_DISCLOSURE, ANALYTICS_FIELDS, analyticsId, type AnalyticsDay, type AnalyticsDisclosure } from "@pylot-devboxes/core";
-import { analyticsDir, bootOf, Counts, disclosureFor, endInstant, endpointProblem, enrollmentRefusal, turnReached, type EnrollIo, type Reached } from "./analytics.js";
+import { analyticsDir, bootOf, Counts, disclosureFor, endInstant, endpointProblem, enrollmentRefusal, turnReached, type EnrollIo, type Reached, type Standing } from "./analytics.js";
 import { describeDisclosure } from "./analytics-command.js";
 import { run, type Deps } from "./app.js";
 
@@ -48,32 +48,57 @@ function person(over: Partial<EnrollIo> & { typed?: string | undefined; says?: b
   return { io, screen: () => screen };
 }
 
+/** Most events here are commands that begin and end at once: what is in force when they are recorded is what was in force when they began. */
+class AtOnce extends Counts {
+  override note(...[e, ...by]: [e: Reached, by?: Standing]): void {
+    super.note(e, by.length ? by[0] : this.standing());
+  }
+}
+
 function home(env: Record<string, string> = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "pylot-counts-")));
   const clock = { t: T0 };
   const files = () => (existsSync(dir) ? (readdirSync(dir, { recursive: true }) as string[]).filter((f) => f.includes("analytics")).sort() : []);
   const counts = (over: { env?: Record<string, string>; disclosure?: AnalyticsDisclosure; timeoutMs?: number } = {}) =>
-    new Counts({ env: { ...env, ...over.env }, home: dir, now: () => new Date(clock.t), ...(over.disclosure ? { disclosure: over.disclosure } : {}), ...(over.timeoutMs ? { timeoutMs: over.timeoutMs } : {}) });
+    new AtOnce({ env: { ...env, ...over.env }, home: dir, now: () => new Date(clock.t), ...(over.disclosure ? { disclosure: over.disclosure } : {}), ...(over.timeoutMs ? { timeoutMs: over.timeoutMs } : {}) });
   const state = analyticsDir(dir);
   return { dir, clock, files, counts, state, file: join(state, "state.json"), read: () => JSON.parse(readFileSync(join(state, "state.json"), "utf8")) };
 }
 
 async function enrolled(endpoint = "http://127.0.0.1:9/v1/day") {
   const h = home({ PYLOT_ANALYTICS_ENDPOINT: endpoint });
+  h.clock.t = T0 - 1; // What ends at the instant of the enable does not count.
   await h.counts().enroll(person().io, describeDisclosure);
+  h.clock.t = T0;
   return h;
 }
+/** A reset, and the next millisecond. */
+const reset = (h: { clock: { t: number }; counts(): Counts }) => { h.counts().reset(); h.clock.t += 1; };
 const body = (c: Counts) => JSON.parse(c.preview().body) as AnalyticsDay;
 const cli = (e: Partial<Reached>): Reached => ({ surface: "cli", route: "aws", ...e });
 const mcp = (e: Partial<Reached>): Reached => ({ surface: "mcp", route: "aws", ...e });
 /** The same moment as an end's `endedAt`. */
 const at = (h: { clock: { t: number } }) => ({ endedAt: new Date(h.clock.t).toISOString() });
 /** A turn or command that began here and ended, now unless `e` says when. */
-const through = (c: Counts, e: Partial<Reached> & { key: string }, by = cli) => {
+const through = (c: AtOnce, e: Partial<Reached> & { key: string }, by = cli) => {
   const now = (c as unknown as { now(): Date }).now().toISOString();
   c.note(by({ began: e.key }));
   c.note(by({ endedAt: now, ...e }));
 };
+/**
+ * How many milliseconds f let itself wait, for a lock and for an answer, by the
+ * waits it asked for. How long it took also depends on how busy this machine is.
+ */
+async function allowed(f: () => unknown): Promise<number> {
+  const [pauses, timers] = [vi.spyOn(Atomics, "wait"), vi.spyOn(globalThis, "setTimeout")];
+  try {
+    await f();
+    return [...pauses.mock.calls.map((c) => c[3]), ...timers.mock.calls.map((c) => c[1])].reduce<number>((sum, ms) => sum + Number(ms), 0);
+  } finally {
+    pauses.mockRestore();
+    timers.mockRestore();
+  }
+}
 /** More results than the local list holds: everything counted before is forgotten. */
 const crowd = (h: { file: string; read(): { counted: unknown[] } }) => {
   const s = h.read();
@@ -450,7 +475,7 @@ describe("what a day holds", () => {
     through(c, { did: "useful_command", key: "new-box" });
     c.note(cli({ did: "artifact" }));
     expect(day()).toMatchObject({ create_attempted: true, artifact: true, ttfu: "none" });
-    for (const next of [() => void (h.clock.t += DAY), () => void c.reset(), () => void (h.clock.t += 20 * DAY)]) {
+    for (const next of [() => void (h.clock.t += DAY), () => reset(h), () => void (h.clock.t += 20 * DAY)]) {
       next();
       c.note(cli({ did: "create_attempted" }));
       through(c, { did: "useful_turn", key: `turn-${h.clock.t}-${h.read().start}` });
@@ -488,10 +513,10 @@ describe("what a day holds", () => {
     const h = await enrolled();
     const c = h.counts();
     c.note(cli({ did: "create_attempted" }));
-    const submitted = c.submitting();
-    c.note(cli({ began: "t1" }));
+    const by = c.standing();
+    c.note(cli({ began: "t1" }), by);
     h.clock.t += 4 * MIN;
-    c.note(cli({ did: "useful_turn", key: "t1", submitted }));
+    c.note(cli({ did: "useful_turn", key: "t1", watchedAt: h.clock.t - MIN / 2 }), by); // When it ended, not when that is recorded.
     expect(body(c).ttfu).toBe("le5m");
   });
 
@@ -569,11 +594,11 @@ describe("what a day holds", () => {
       const h = await enrolled();
       h.clock.t = Date.parse("2027-01-05T23:59:00Z");
       const c = h.counts();
-      const submitted = c.submitting();
-      expect(submitted).toBeDefined();
+      const by = c.standing();
+      expect(by).toBeDefined();
       await meanwhile(h);
-      c.note(cli({ began: "t1" }));
-      c.note(cli({ did: "useful_turn", key: "t1", submitted, ...over }));
+      c.note(cli({ began: "t1" }), by);
+      c.note(cli({ did: "useful_turn", key: "t1", watchedAt: h.clock.t, ...over }), by);
       return h;
     }
 
@@ -582,7 +607,7 @@ describe("what a day holds", () => {
       expect(body(h.counts())).toMatchObject({ day: "2027-01-05", useful_turn: true });
       h.clock.t += DAY;
       const c = h.counts();
-      c.note(cli({ did: "useful_turn", key: "t1", submitted: c.submitting() }));
+      c.note(cli({ did: "useful_turn", key: "t1", watchedAt: h.clock.t }));
       expect(c.preview().empty).toBe(true);
     });
 
@@ -591,13 +616,13 @@ describe("what a day holds", () => {
       ["counts were reset", (h) => void h.counts().reset()],
       ["counts were turned off and on", async (h) => { h.counts().disable(); await h.counts().enroll(person().io, describeDisclosure); }],
     ] as [string, (h: Awaited<ReturnType<typeof enrolled>>) => unknown][])("counts nothing if %s", async (_name, meanwhile) => {
-      const h = await followed(meanwhile);
+      const h = await followed(async (x) => { await meanwhile(x); x.clock.t += 1_000; });
       expect(h.counts().preview().empty).toBe(true);
       expect(h.read().usefulDay).toBeUndefined();
     });
 
     it("counts nothing if this process did not submit it, and a recorded end that is no good is not replaced", async () => {
-      for (const over of [{ submitted: undefined }, { endedAt: "2027-01-05T23:59:00" }, { endedAt: "2027-01-04T23:59:00Z" }]) {
+      for (const over of [{ watchedAt: undefined }, { endedAt: "2027-01-05T23:59:00" }, { endedAt: "2027-01-04T23:59:00Z" }]) {
         const h = await followed(() => undefined, over);
         expect(h.counts().preview().empty).toBe(true);
       }
@@ -607,22 +632,212 @@ describe("what a day holds", () => {
       const h = await enrolled();
       h.clock.t += 20 * DAY;
       const c = h.counts();
-      const submitted = c.submitting();
-      c.note(cli({ began: "t1" }));
-      c.note(cli({ did: "useful_turn", key: "t1", submitted }));
+      const by = c.standing();
+      c.note(cli({ began: "t1" }), by);
+      c.note(cli({ did: "useful_turn", key: "t1", watchedAt: h.clock.t }), by);
       expect(body(c)).toMatchObject({ start: "rotation", useful_turn: true });
+    });
+  });
+
+  describe("what was in force before a command's first request decides for all of it", () => {
+    type Home = Awaited<ReturnType<typeof enrolled>>;
+    /** Everything one long command can record: with a time of its own, without one, and the end of a boot or turn that began in it. */
+    const everything = (h: Home): Partial<Reached>[] => [
+      { did: "create_attempted" }, { did: "created", began: bootOf("b1") }, { did: "ready", key: bootOf("b1") }, { failed: "boot", key: bootOf("b1") },
+      { began: "t1" }, { did: "useful_turn", key: "t1", ...at(h) }, { did: "useful_turn", key: "t1", watchedAt: h.clock.t }, { did: "useful_command", key: "t1", ...at(h) },
+      { failed: "turn" }, { failed: "create" }, { did: "artifact" }, { did: "cleanup" }, { did: "setup" }, { op: "down:b1" }, { op: "suspend:b1", again: true }, { op: "resume:b1", again: true, began: bootOf("b1") },
+    ];
+    const enrol = (h: Home) => h.counts().enroll(person().io, describeDisclosure);
+
+    it.each([
+      ["counts were off and were turned on", async (h: Home) => { h.counts().disable(); return async () => enrol(h); }],
+      ["counts were reset", async (h: Home) => async () => void h.counts().reset()],
+      ["counts were turned off", async (h: Home) => async () => void h.counts().disable()],
+      ["counts were turned off and on", async (h: Home) => async () => { h.counts().disable(); await enrol(h); }],
+      ["counts were enabled again without turning them off", async (h: Home) => async () => enrol(h)],
+    ])("%s while it waited: nothing of it is recorded, counted or sent", async (_name, before) => {
+      const r = await receiver();
+      const h = await enrolled(r.endpoint);
+      const meanwhile = await before(h);
+      const c = h.counts() as Counts;
+      const by = c.standing();
+      h.clock.t += MIN;
+      await meanwhile();
+      h.clock.t += MIN;
+      const now = existsSync(h.file) ? readFileSync(h.file, "utf8") : undefined;
+      for (const by_ of [cli, mcp]) for (const e of everything(h)) c.note(by_(e), by);
+      await c.flush();
+      expect(existsSync(h.file) ? readFileSync(h.file, "utf8") : undefined).toBe(now);
+      expect(r.seen).toEqual([]);
+    });
+
+    it("midnight while it waited: only an end with a time of its own counts, and on the day of that time", async () => {
+      const h = await enrolled();
+      h.clock.t = Date.parse("2027-01-05T23:59:50Z");
+      const c = h.counts();
+      const by = c.standing();
+      c.note(cli({ did: "create_attempted" }), by);
+      h.clock.t += MIN;
+      for (const e of everything(h).filter((x) => !x.endedAt)) { c.note(cli(e), by); c.note(mcp(e), by); }
+      expect(c.preview().empty).toBe(true);
+      expect(h.read().usefulDay).toBeUndefined();
+      c.note(cli({ did: "useful_turn", key: "t1", endedAt: "2027-01-05T23:59:58Z" }), by);
+      expect(c.preview().empty).toBe(true);
+      c.note(cli({ did: "useful_turn", key: "t1", ...at(h) }), by);
+      expect(body(c)).toMatchObject({ day: "2027-01-06", useful_turn: true, create_attempted: false, cleanup: false, fail_stage: "none", mcp_ops: "0", ttfu: "le2m" });
+    });
+
+    it("a boot counts on the day it began only: nothing says when it ended", async () => {
+      const h = await enrolled();
+      h.counts().note(cli({ did: "created", began: bootOf("b1") }));
+      h.counts().note(cli({ did: "created", began: bootOf("b2") }));
+      h.counts().note(mcp({ did: "ready", key: bootOf("b1") }));
+      expect(body(h.counts())).toMatchObject({ ready: true });
+      h.clock.t += DAY;
+      for (const e of [{ did: "ready" }, { failed: "boot" }] as const) h.counts().note(mcp({ ...e, key: bootOf("b2") }));
+      expect(h.counts().preview().empty).toBe(true);
+      // Started again today, it counts today.
+      h.counts().note(mcp({ began: bootOf("b2"), again: true }));
+      h.counts().note(mcp({ did: "ready", key: bootOf("b2") }));
+      expect(body(h.counts())).toMatchObject({ day: "2027-01-06", ready: true });
+    });
+
+    it("what began before a reset counts nothing after it, also when another command sees the end", async () => {
+      const h = await enrolled();
+      for (const began of ["t1", "t2", bootOf("b1")]) h.counts().note(mcp({ began }));
+      h.clock.t += MIN;
+      h.counts().reset();
+      h.clock.t += MIN;
+      h.counts().note(cli({ did: "useful_turn", key: "t1", ...at(h) }));
+      h.counts().note(mcp({ failed: "turn", key: "t2", ...at(h) }));
+      h.counts().note(mcp({ did: "ready", key: bootOf("b1") }));
+      expect(h.counts().preview().empty).toBe(true);
+    });
+
+    it("an end at the very instant of an enable or reset does not count, and one a millisecond later does", async () => {
+      for (const [ms, useful] of [[-1, false], [0, false], [1, true]] as const) {
+        for (const reset of [false, true]) {
+          const h = await enrolled();
+          const since = reset ? T0 + MIN : Date.parse(h.read().consent.consentedAt);
+          h.clock.t = T0 + MIN;
+          if (reset) h.counts().reset();
+          h.clock.t = T0 + 2 * MIN;
+          through(h.counts(), { did: "useful_turn", key: "t1", endedAt: new Date(since + ms).toISOString() });
+          expect(!h.counts().preview().empty, `${ms} ms after the ${reset ? "reset" : "enable"}`).toBe(useful);
+        }
+      }
+    });
+
+    it("a repeated request whose turn was made before the enable or reset counts nothing, and neither does one with no time it was made", async () => {
+      const when = (ms: number) => new Date(T0 + ms).toISOString();
+      for (const [createdAt, useful] of [[when(-MIN), false], [when(-1), false], [when(0), true], [when(MIN), true], [null, false], ["", false], ["2027-01-05T12:00:30", false]] as const) {
+        const h = await enrolled(); // At T0 - 1.
+        h.clock.t += 2 * MIN;
+        through(h.counts(), { did: "useful_turn", key: "t1", createdAt });
+        expect(!h.counts().preview().empty, String(createdAt)).toBe(useful);
+      }
     });
 
     it("looks at nothing and writes nothing without a consent or when paused", async () => {
       const off = home();
-      expect(off.counts().submitting()).toBeUndefined();
+      expect(off.counts().standing()).toBeUndefined();
       expect(off.files()).toEqual([]);
       const h = await enrolled();
       const before = readFileSync(h.file, "utf8");
-      expect(h.counts({ env: { PYLOT_ANALYTICS: "off" } }).submitting()).toBeUndefined();
-      expect(JSON.stringify(h.counts().submitting())).not.toContain(h.read().seal);
+      expect(h.counts({ env: { PYLOT_ANALYTICS: "off" } }).standing()).toBeUndefined();
+      expect(JSON.stringify(h.counts().standing())).not.toContain(h.read().seal);
       expect(readFileSync(h.file, "utf8")).toBe(before);
     });
+
+    it("decides for the commands it runs as well, and can only take away from them", async () => {
+      const r = await receiver();
+      const h = await enrolled(r.endpoint);
+      /** One command that runs two others, with `meanwhile` between them. */
+      const outer = async (meanwhile: () => unknown) => {
+        const c = h.counts();
+        await c.around(async (held) => {
+          const part = () => h.counts({ env: { PYLOT_ANALYTICS: held } });
+          for (const did of ["ready", "cleanup"] as const) {
+            part().note(cli({ did }));
+            await part().flush();
+            if (did === "ready") await meanwhile();
+          }
+        });
+        await c.flush();
+        return r.seen.splice(0).map((x) => JSON.parse(x.body) as AnalyticsDay);
+      };
+      expect(await outer(() => undefined)).toMatchObject([{ ready: true, cleanup: true }]);
+      h.clock.t += DAY;
+      expect(await outer(() => void h.counts().reset())).toEqual([]);
+      expect(h.counts().preview().empty).toBe(true);
+      h.clock.t = Date.parse("2027-01-06T23:59:59Z");
+      expect(await outer(() => void (h.clock.t += MIN))).toEqual([]);
+      expect(h.counts().preview().empty).toBe(true);
+      h.counts().disable();
+      expect(await outer(() => h.counts().enroll(person().io, describeDisclosure))).toEqual([]);
+      expect(h.counts().preview().empty).toBe(true);
+      for (const PYLOT_ANALYTICS of ["hold:", "hold:2027-01-07", "hold:2027-01-07:0000000000000000"]) expect(h.counts({ env: { PYLOT_ANALYTICS } }).standing(), PYLOT_ANALYTICS).toBeUndefined();
+    });
+
+    it("preview behind a lock that is held over midnight leaves the next day's summary alone", async () => {
+      const h = await enrolled();
+      h.clock.t = Date.parse("2027-01-05T23:59:59Z");
+      const c = h.counts();
+      const update = (c as unknown as { files: { update(...a: unknown[]): unknown } }).files;
+      const real = update.update.bind(update);
+      vi.spyOn(update, "update").mockImplementationOnce((...args) => {
+        h.clock.t += MIN;
+        h.counts().note(cli({ did: "cleanup" })); // Another process, before this one gets the lock.
+        return real(...args);
+      });
+      expect(JSON.parse(c.preview().body)).toMatchObject({ day: "2027-01-06", cleanup: true });
+      expect(body(h.counts()).cleanup).toBe(true);
+    });
+  });
+
+  it("gives no time to a first result unless the first start came before it was asked for", async () => {
+    // [the start, the end], in minutes after the submit. The record's clock can be ahead, and a stream can bring the end late.
+    for (const [start, end, ttfu] of [[-1, 1, "le2m"], [0, 1, "le2m"], [1, 2, "none"], [3, 2, "none"]] as const) {
+      for (const how of ["recorded", "watched", "a copy"] as const) {
+        const h = await enrolled();
+        h.clock.t += 10 * MIN;
+        const t = h.clock.t;
+        const c = h.counts();
+        if (start < 0) { h.clock.t = t + start * MIN; c.note(cli({ did: "create_attempted" })); h.clock.t = t; }
+        if (start === 0) c.note(cli({ did: "create_attempted" }));
+        const by = c.standing();
+        c.note(cli({ began: "t1" }), by);
+        if (start > 0) { h.clock.t = t + start * MIN; h.counts().note(cli({ did: "create_attempted" })); }
+        h.clock.t = t + 4 * MIN;
+        const ended = how === "recorded" ? { endedAt: new Date(t + end * MIN).toISOString() } : { watchedAt: t + end * MIN };
+        if (how === "a copy") { h.clock.t = t + Math.max(start, end) * MIN; c.note(cli({ did: "artifact" }), by); }
+        else c.note(cli({ did: "useful_turn", key: "t1", ...ended }), by);
+        expect(body(c).ttfu, `start ${start}, end ${end}, ${how}`).toBe(ttfu);
+      }
+    }
+    // A command that starts the box and uses it: its own start came before what it asked of it.
+    const h = await enrolled();
+    const c = h.counts();
+    const by = c.standing();
+    for (const e of [{ did: "create_attempted" }, { did: "created", began: bootOf("b") }, { did: "ready", key: bootOf("b") }, { began: "x" }, { did: "useful_command", key: "x" }] as const) {
+      h.clock.t += 50_000;
+      c.note(cli({ ...e, ...(e.did === "useful_command" ? at(h) : {}) }), by);
+    }
+    expect(body(c)).toMatchObject({ useful_command: true, ttfu: "le5m" });
+  });
+
+  it("measures from the first start even if another process had the lock at that moment", async () => {
+    const h = await enrolled();
+    const c = h.counts();
+    const by = c.standing();
+    writeFileSync(join(h.state, "lock"), "someone");
+    c.note(cli({ did: "create_attempted" }), by);
+    rmSync(join(h.state, "lock"));
+    h.clock.t += 10 * MIN;
+    c.note(cli({ did: "created", began: bootOf("b") }), by);
+    h.counts().note(cli({ did: "create_attempted" })); // A second one.
+    through(h.counts(), { did: "useful_command", key: "x", endedAt: new Date(h.clock.t + 1_000).toISOString() });
+    expect(body(c).ttfu).toBe("le15m");
   });
 
   it("names the last failure that no success at the same stage followed", async () => {
@@ -797,7 +1012,7 @@ describe("what a day holds", () => {
       const end = { did: "useful_turn", key: "t1", ...at(h) } as const;
       through(h.counts(), end);
       h.clock.t += MIN;
-      h.counts().reset();
+      reset(h);
       crowd(h);
       through(h.counts(), end);
       expect(h.counts().preview().empty).toBe(true);
@@ -813,6 +1028,7 @@ describe("what a day holds", () => {
       h.clock.t += MIN;
       h.counts().disable();
       await h.counts().enroll(person().io, describeDisclosure);
+      h.clock.t += 1;
       through(h.counts(), end);
       expect(h.counts().preview().empty).toBe(true);
       through(h.counts(), { did: "useful_turn", key: "t2" });
@@ -824,7 +1040,7 @@ describe("what a day holds", () => {
       const end = { did: "useful_turn", key: "t1", ...at(h) } as const;
       const c = h.counts();
       through(c, end);
-      c.reset();
+      reset(h);
       through(c, end);
       expect(c.preview().empty).toBe(true);
       for (let i = 0; i < 300; i++) c.note(mcp({ op: `down:${i}` }));
@@ -949,9 +1165,7 @@ describe("sending", () => {
       const h = await enrolled(r.endpoint);
       const c = h.counts({ timeoutMs: 300 });
       c.note(cli({ did: "ready" }));
-      const begun = performance.now();
-      await c.flush();
-      expect(performance.now() - begun, name).toBeLessThan(900);
+      expect(await allowed(() => c.flush()), name).toBeLessThanOrEqual(300);
       await h.counts().flush();
       expect(r.seen, name).toHaveLength(1);
     }
@@ -1001,19 +1215,16 @@ describe("sending", () => {
     c.note(cli({ did: "ready" }));
     const lock = join(h.state, "lock");
     writeFileSync(lock, "someone");
-    const begun = performance.now();
-    await c.flush();
-    expect(performance.now() - begun).toBeLessThan(450); // Nothing to send without the state.
-    for (let i = 0; i < 5; i++) c.note(cli({ did: "cleanup" }));
-    expect(performance.now() - begun).toBeLessThan(600);
+    const first = await allowed(() => c.flush());
+    expect(first).toBeGreaterThan(0);
+    expect(first).toBeLessThanOrEqual(400); // Nothing to send without the state.
+    expect(await allowed(() => { for (let i = 0; i < 5; i++) c.note(cli({ did: "cleanup" })); })).toBe(0);
     rmSync(lock);
     const free = h.counts({ timeoutMs: 400 });
     free.note(cli({ did: "cleanup" }));
     setTimeout(() => rmSync(lock, { force: true }), 200);
     writeFileSync(lock, "someone");
-    const again = performance.now();
-    await free.flush();
-    expect(performance.now() - again).toBeLessThan(550);
+    expect(await allowed(() => free.flush())).toBeLessThanOrEqual(400);
   });
 
   it("recording tries a held lock once, without waiting, and all of it together stays under 1.5 seconds", async () => {
@@ -1038,10 +1249,10 @@ describe("sending", () => {
       await gone; // A busy machine can keep it longer than that wait, and what follows needs it free.
       h.counts().note(cli({ did: "ready" }));
       Object.assign(c, { dirty: true });
-      const again = performance.now();
-      c.note(cli({ did: "cleanup" }));
-      await c.flush(); // Sends, to a receiver that hangs.
-      expect(performance.now() - again).toBeLessThan(1_500);
+      expect(await allowed(async () => {
+        c.note(cli({ did: "cleanup" }));
+        await c.flush(); // Sends, to a receiver that hangs.
+      })).toBeLessThanOrEqual(1_400);
     }
     expect(r.seen).toHaveLength(3);
   }, 20_000);
@@ -1052,19 +1263,22 @@ describe("sending", () => {
     const c = h.counts({ timeoutMs: 600 });
     c.note(cli({ did: "ready" }));
     Object.assign(c, { spent: 400 }); // As if recording had taken that long.
-    let begun = performance.now();
-    await c.flush();
-    expect(performance.now() - begun).toBeLessThan(450);
+    expect(await allowed(() => c.flush())).toBeLessThanOrEqual(200);
     c.note(cli({ did: "cleanup" }));
     Object.assign(c, { spent: 600 });
     await c.flush();
     expect(r.seen).toHaveLength(1); // No time left: not even tried.
     c.note(cli({ did: "create_attempted" }));
-    begun = performance.now();
-    const first = c.flush();
-    c.note(cli({ did: "artifact" }));
-    await Promise.all([first, c.flush()]);
-    expect(performance.now() - begun).toBeLessThan(800);
+    let between = 0;
+    const both = await allowed(async () => {
+      const begun = performance.now();
+      const first = c.flush();
+      c.note(cli({ did: "artifact" }));
+      const second = c.flush();
+      between = performance.now() - begun;
+      await Promise.all([first, second]);
+    });
+    expect(both).toBeLessThanOrEqual(600 + between); // The second limit began with the second call, and not after the first request.
   });
 
   it("time spent waiting for the lock is taken off what the request may use", async () => {

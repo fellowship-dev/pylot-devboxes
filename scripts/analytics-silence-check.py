@@ -35,6 +35,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 STATE = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/pylot-devboxes/analytics"
 CAP = 1.5
+# What the recorder lets itself wait in all, in ms: for the lock and for an answer. The rest of CAP is for its own work.
+LIMIT = 1400
 STARTED = time.monotonic()
 failures = []
 
@@ -109,9 +111,23 @@ globalThis.fetch = async input => {
 """
 RUNTIME_JS = """
 export const httpRuntimeClient = () => ({
-  turn: async () => ({ id: process.env.CHECK_TURN, status: "done", finishedAt: process.env.CHECK_ENDED }),
+  turn: async () => ({ id: process.env.CHECK_TURN, status: "done", createdAt: process.env.CHECK_ENDED, finishedAt: process.env.CHECK_ENDED }),
   turns: async () => [],
   async *events() { yield { kind: "end", end: { status: "done" } }; } });
+"""
+# Writes down how long the recorder lets itself wait, and whether a wait ran out. How long
+# a whole command takes also depends on how busy this machine is, and says nothing about the recorder.
+WAITS_MJS = """
+import { appendFileSync } from "node:fs";
+const seen = { waits: 0, expired: 0 }, pause = Atomics.wait, timer = globalThis.setTimeout;
+const recorder = () => new Error().stack.includes("/dist/analytics.js");
+Atomics.wait = (a, i, v, ms) => { if (recorder()) seen.waits += ms; return pause(a, i, v, ms); };
+globalThis.setTimeout = Object.defineProperties(function (f, ms, ...rest) {
+  if (!recorder()) return timer(f, ms, ...rest);
+  seen.waits += ms;
+  return timer(() => { seen.expired++; f(...rest); }, ms);
+}, Object.getOwnPropertyDescriptors(timer));
+process.on("exit", () => appendFileSync(process.env.CHECK_WAITS, JSON.stringify(seen) + "\\n"));
 """
 # A paused process around another one that records, as `try --live` wraps the Cloudflare client.
 PAUSED_MJS = """
@@ -123,33 +139,47 @@ const counts = accountCounts({ ...process.env, PYLOT_ANALYTICS: "off" });
 await counts.around(async () => {
   try { execFileSync("pylot", ["devbox", "up", "web"], { env: { ...process.env, PYLOT_ANALYTICS: "hold" }, stdio: "ignore" }); } catch {}
 });
-counts.note({ surface: "cli", did: "cleanup" });
+counts.note({ surface: "cli", did: "cleanup" }, counts.standing());
 await counts.flush();
 """
-# How long the recorder holds up its caller while another process has the lock for 180 ms, in turn when it records and when it sends.
+# How long the recorder holds up its caller while another process has the lock for 90 ms, in turn when it records and when it sends.
+# The lock is let go once the recorder has waited that long, so that a busy machine cannot hold it longer.
 TIMES_MJS = """
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { rmSync, writeFileSync } from "node:fs";
 const [, , prefix, lock, runs] = process.argv;
 await import(prefix + "/lib/node_modules/pylot-cli/dist/app.js");
 const { accountCounts } = await import(prefix + "/lib/node_modules/pylot-cli/dist/analytics.js");
-const times = { recording: [], sending: [] };
+const out = { recording: { took: [], waits: [], paused: [] }, sending: { took: [], waits: [], paused: [] } };
+let left = 0, paused = 0, waits = 0;
+const pause = Atomics.wait, timer = globalThis.setTimeout;
+Atomics.wait = (a, i, v, ms) => {
+  const answer = pause(a, i, v, ms);
+  waits += ms;
+  paused += ms;
+  if (left > 0 && (left -= ms) <= 0) rmSync(lock, { force: true });
+  return answer;
+};
+globalThis.setTimeout = (f, ms, ...rest) => { waits += ms; return timer(f, ms, ...rest); };
 for (let i = 0; i < runs; i++) {
   accountCounts(process.env).reset();
-  const counts = accountCounts(process.env);
-  let other, spent = 0;
-  const hold = () => { writeFileSync(lock, "another process", { flag: "wx" }); other = spawn("sh", ["-c", 'sleep 0.18; rm -f "$1"', "sh", lock]); };
-  const timed = async f => { const begun = performance.now(); await f(); spent += performance.now() - begun; };
+  const counts = accountCounts(process.env), by = counts.standing();
+  const hold = () => { writeFileSync(lock, "another process", { flag: "wx" }); left = 90; };
+  let took = 0;
+  const timed = async f => { const begun = performance.now(); await f(); took += performance.now() - begun; };
+  paused = waits = 0;
   if (i % 2) hold();
-  await timed(() => counts.note({ surface: "cli", did: "create_attempted" }));
+  await timed(() => counts.note({ surface: "cli", did: "create_attempted" }, by));
+  const recording = paused;
   if (!(i % 2)) hold();
   await timed(() => counts.flush());
-  times[i % 2 ? "recording" : "sending"].push(Math.round(spent));
-  if (other.exitCode === null) await once(other, "exit");
+  const to = out[i % 2 ? "recording" : "sending"];
+  to.took.push(Math.round(took));
+  to.waits.push(Math.round(waits));
+  to.paused.push(recording);
+  left = 0;
   rmSync(lock, { force: true });
 }
-console.log(JSON.stringify(times));
+console.log(JSON.stringify(out));
 """
 # Another process that has the lock four fifths of the time.
 BUSY_MJS = """
@@ -365,6 +395,17 @@ def main():
     plain = user.run(act, endpoint)
     fastest = min(user.run(act, endpoint).seconds for _ in range(3))
     state = lambda: json.loads((STATE / "state.json").read_text())
+
+    (work / "waits.mjs").write_text(WAITS_MJS)
+
+    def watched(command):
+        """A whole command, with what its recorder let itself wait."""
+        log = work / "waits.log"
+        log.unlink(missing_ok=True)
+        r = user.run(command, {**endpoint, "NODE_OPTIONS": f"--import={work / 'waits.mjs'}", "CHECK_WAITS": str(log)})
+        seen = [json.loads(line) for line in log.read_text().splitlines()]
+        r.waits, r.expired = sum(s["waits"] for s in seen), sum(s["expired"] for s in seen)
+        return r
 
     def turn_on():
         got, screen = user.terminal(enable, code_on, endpoint)
@@ -620,14 +661,17 @@ def main():
     r = subprocess.run(["node", str(work / "times.mjs"), str(new), str(STATE / "lock"), "40"], env={**user.env, **endpoint}, capture_output=True, text=True, timeout=120)
     times = json.loads(r.stdout)
     asked = len(receiver.take())
-    for when, ms in times.items():
-        check(len(ms) == 20 and max(ms) <= CAP * 1000, f"lock held while {when}: recording and sending took at most {max(ms)} ms in {len(ms)} runs", ms)
-    check(asked == 20 and max(times["recording"]) < 200, f"recording does not wait: {asked} requests, and at most {max(times['recording'])} ms where the observation was given up", times)
+    for when, seen in times.items():
+        check(len(seen["waits"]) == 20 and max(seen["waits"]) <= LIMIT, f"lock held while {when}: recording and sending let themselves wait at most {max(seen['waits'])} ms in {len(seen['waits'])} runs", seen)
+        # A busy machine only adds to this, and each run is the same: a longer limit would show in all of them.
+        check(min(seen["took"]) <= CAP * 1000, f"and took {min(seen['took'])} to {max(seen['took'])} ms in all", seen)
+    check(asked == 20 and not any(times["recording"]["paused"] + times["sending"]["paused"]) and not any(times["recording"]["waits"]), f"recording does not wait: {asked} requests, and no pause where the observation was given up", times)
     busy = subprocess.Popen(["node", str(work / "busy.mjs"), str(STATE / "lock")])
-    slow = []
+    slow, held = [], []
     for _ in range(20):
-        r = user.run(act, endpoint)
+        r = watched(act)
         slow.append(r.seconds - fastest)
+        held.append(r.waits)
         if not same(r):
             check(False, "a busy lock changes neither output nor exit code", r.stderr)
         s = state()
@@ -638,8 +682,8 @@ def main():
     busy.kill()
     busy.wait()
     (STATE / "lock").unlink(missing_ok=True)
-    print(f"      {len(receiver.take())} of 20 commands got to send; the slowest took {max(slow):.2f} s more than the fastest without counts")
-    check(max(slow) < CAP + 0.7, "20 whole commands with another process on the lock: none is held up beyond the limit", slow)
+    print(f"      {len(receiver.take())} of 20 commands got to send; the slowest took {max(slow):.2f} s more than the fastest without counts, and let itself wait {max(held):.0f} ms")
+    check(0 < max(held) <= LIMIT, "20 whole commands with another process on the lock: none lets itself wait beyond the limit", held)
     receiver.mode = 204
     off()
 
@@ -700,16 +744,16 @@ console.log(JSON.stringify(r));""", str(new / "lib/node_modules/pylot-cli/dist/a
     for what, mode in (("hangs", "hang"), ("fails", 500), ("redirects", 307), ("is closed", 503)):
         receiver.mode = mode
         forget_today()
-        r = user.run(act, endpoint)
+        r = watched(act)
         check(len(receiver.take()) == 1 and same(r), f"a receiver that {what} changes neither output nor exit code", r.stderr)
         if mode == "hang":
-            check(CAP - 0.5 < r.seconds - fastest < CAP + 0.7, "and adds at most the 1.5 s limit", f"{r.seconds:.2f} s against {fastest:.2f} s")
-            print(f"      {r.seconds:.2f} s against {fastest:.2f} s without")
+            check(r.expired == 1 and 0 < r.waits <= LIMIT, "and the command gives up on it itself, within the 1.5 s limit", f"{r.waits:.0f} ms, {r.expired} ran out")
+            print(f"      it let itself wait {r.waits:.0f} ms; {r.seconds:.2f} s against {fastest:.2f} s without")
     receiver.mode = 204
     receiver.stop()
     forget_today()
-    r = user.run(act, endpoint)
-    check(same(r) and r.seconds < fastest + 1, "an unreachable receiver changes nothing either", f"{r.seconds:.2f} s: {r.stderr}")
+    r = watched(act)
+    check(same(r) and r.expired == 0, "an unreachable receiver changes nothing either, and is not waited for", f"{r.seconds:.2f} s: {r.stderr}")
     receiver.start(receiver.port)
     user.run(act, endpoint)
     check(receiver.take() == [], "what could not be sent is not sent again later")

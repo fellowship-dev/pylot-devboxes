@@ -159,8 +159,8 @@ interface State {
   open: AnalyticsFailStage[];
   /** Today's successful MCP operations. */
   ops: number;
-  /** Digests of turns, commands and boots started here whose end was not seen yet, and what started each. */
-  started: [string, Surface][];
+  /** Digests of turns, commands and boots started here whose end was not seen yet, what started each, and a moment before its request was sent (Standing). */
+  started: [string, Surface, string][];
   /**
    * Digests of the ends and MCP operations that were counted, and the day each
    * was. They outlive the day and the identifier, so that a replay is not counted
@@ -199,7 +199,7 @@ function isState(x: unknown): x is State {
     (s.install === undefined || (ANALYTICS_INSTALLS as readonly string[]).includes(s.install)) &&
     Array.isArray(s.open) && s.open.every((f) => (ANALYTICS_FAIL_STAGES as readonly string[]).includes(f)) &&
     Number.isSafeInteger(s.ops) &&
-    Array.isArray(s.started) && s.started.every((p) => Array.isArray(p) && typeof p[0] === "string" && ["cli", "mcp"].includes(p[1])) &&
+    Array.isArray(s.started) && s.started.every((p) => Array.isArray(p) && typeof p[0] === "string" && ["cli", "mcp"].includes(p[1]) && !Number.isNaN(Date.parse(p[2]))) &&
     Array.isArray(s.counted) && s.counted.every((p) => Array.isArray(p) && p.length === 2 && p.every((t) => typeof t === "string")) &&
     (s.sentDay === undefined || DAY.test(s.sentDay)) &&
     (s.resetAt === undefined || !Number.isNaN(Date.parse(s.resetAt))) &&
@@ -557,24 +557,41 @@ export interface Reached {
   /**
    * When the turn or command in `key` ended, as its devbox recorded it
    * (endInstant). It counts on that UTC day and on no other, so seeing it again
-   * later cannot make another useful day, however long ago it was counted. A boot needs none.
+   * later cannot make another useful day, however long ago it was counted. A
+   * boot has none: it counts only on the day it began.
    */
   endedAt?: string;
   /**
-   * Without `endedAt`: what was in force before this same process submitted the
-   * turn. If that still holds, the turn ended today. Without either it counts nothing.
+   * When that turn or command was made, as its devbox recorded it. Given where a
+   * repeated request answers with the turn of the first one, which may be from before counts were on.
    */
-  submitted?: Submission;
+  createdAt?: string | null;
+  /**
+   * Without `endedAt`: the moment this same process saw the turn end that it had
+   * submitted itself. Never the time a record was read or saved. Without either it counts nothing.
+   */
+  watchedAt?: number;
   /** A successful MCP operation that is over when its call returns. Each name is counted once. */
   op?: string;
   /** `began` and `op` can really happen again under the same name, as a resume can: then once a day, and a new start each time. */
   again?: true;
 }
 
-/** The UTC day and the enable or reset in force at one moment (Counts.submitting). */
-export interface Submission {
-  day: string;
-  under: string;
+/**
+ * What was in force before a command or tool call sent its first request
+ * (Counts.standing). It decides for all that the command or call records, however
+ * long it waits: nothing counts if counts were off then, or if they were reset or
+ * turned on again since.
+ */
+export interface Standing {
+  /** The UTC day then. What has no time of its own counts only if it still is that day. */
+  readonly day: string;
+  /** The enable or reset then (generation). */
+  readonly under: string;
+  /** That moment. */
+  readonly from: number;
+  /** When it attempted a start since, just before the request for that. */
+  attempt?: number;
 }
 
 const BOOT = "boot:";
@@ -586,12 +603,12 @@ export const bootOf = (devboxId: string): string => `${BOOT}${devboxId}`;
  * shows nothing. A command counts as useful when it exits 0; any other end is
  * a failure of that stage. `finishedAt` is the time in the turn's record.
  */
-export function turnReached(t: { id: string; kind?: string; status: string; exitCode?: number | null; finishedAt?: string | null }): Pick<Reached, "did" | "failed" | "key" | "endedAt"> | undefined {
+export function turnReached(t: { id: string; kind?: string; status: string; exitCode?: number | null; createdAt?: string | null; finishedAt?: string | null }): Pick<Reached, "did" | "failed" | "key" | "endedAt" | "createdAt"> | undefined {
   if (t.kind !== undefined && t.kind !== "exec") return undefined; // Maintenance, not work.
   const exec = t.kind === "exec";
   const stage = exec ? "command" : "turn";
   if (t.status === "unreachable") return { failed: stage };
-  const end = { key: t.id, ...(t.finishedAt ? { endedAt: t.finishedAt } : {}) };
+  const end = { key: t.id, ...(t.createdAt !== undefined ? { createdAt: t.createdAt } : {}), ...(t.finishedAt ? { endedAt: t.finishedAt } : {}) };
   if (t.status === "failed" || (t.status === "done" && exec && t.exitCode !== 0)) return { failed: stage, ...end };
   return t.status === "done" ? { did: exec ? "useful_command" : "useful_turn", ...end } : undefined;
 }
@@ -700,18 +717,26 @@ export function endInstant(x: unknown): number | undefined {
 const generation = (s: State) => digest(JSON.stringify([s.seal, s.resetAt ?? null]));
 
 /** When the turn or command in `e` ended, if that is certain to belong to this identifier's summary of today. */
-function endedToday(s: State, e: Reached, now: Date): number | undefined {
-  const today = utcDay(now);
-  if (e.endedAt === undefined) return e.submitted?.day === today && e.submitted.under === generation(s) ? now.getTime() : undefined;
-  const end = endInstant(e.endedAt);
-  if (end === undefined || end > now.getTime() + AHEAD_MS || end < Date.parse(s.resetAt ?? s.consent.consentedAt)) return undefined;
-  return utcDay(new Date(end)) === today ? end : undefined;
+function endedToday(s: State, e: Reached, now: Date, by: Standing): number | undefined {
+  const since = Date.parse(s.resetAt ?? s.consent.consentedAt);
+  // What happened at the very instant of an enable or reset is not after it.
+  if (e.createdAt !== undefined && !((endInstant(e.createdAt) ?? since) > since)) return undefined;
+  const end = e.endedAt !== undefined ? endInstant(e.endedAt) : by.day === utcDay(now) ? e.watchedAt : undefined;
+  if (end === undefined || end > now.getTime() + AHEAD_MS || end <= since) return undefined;
+  return utcDay(new Date(end)) === utcDay(now) ? end : undefined;
 }
 
-/** One observation added to the state. What it holds afterwards does not depend on who saw an end first. */
-function applyReached(before: State, e: Reached, now: Date): State {
+/**
+ * One observation added to the state, by a command or call that began as `by`
+ * says. What the state holds afterwards does not depend on who saw an end first.
+ */
+function applyReached(before: State, e: Reached, now: Date, by: Standing): State {
   let s = before;
   const today = utcDay(now);
+  /** A moment before anything this command or call asked for since. */
+  const sent = by.attempt ?? by.from;
+  // Also if the attempt itself could not be recorded: a later one is not the first.
+  if (by.attempt !== undefined && !(Date.parse(s.firstCreateAt ?? "") <= by.attempt)) s = { ...s, firstCreateAt: new Date(by.attempt).toISOString() };
   /** The day `name` was counted, if it was. */
   const countedOn = (name: string) => {
     const mark = digest(name);
@@ -720,27 +745,33 @@ function applyReached(before: State, e: Reached, now: Date): State {
   if (e.began !== undefined) {
     const began = digest(e.began);
     const replay = !e.again && (s.started.some(([k]) => k === began) || countedOn(`end:${e.began}`) !== undefined);
-    if (!replay) s = { ...s, started: [...s.started.filter(([k]) => k !== began), [began, e.surface] as [string, Surface]].slice(-MAX_STARTED) };
+    if (!replay) s = { ...s, started: [...s.started.filter(([k]) => k !== began), [began, e.surface, new Date(sent).toISOString()] as [string, Surface, string]].slice(-MAX_STARTED) };
   }
   let surface: AnalyticsSurface = e.surface;
   let opName = e.op;
   const marks: string[] = [];
-  /** When this happened: a copy of files just now, a turn or command when it ended. */
-  let ended = now.getTime();
+  /** When this happened: a copy of files just now, a turn or command when it ended. And a moment before it was asked for. */
+  let [ended, asked] = [now.getTime(), sent];
+  const timed = e.key !== undefined && !e.key.startsWith(BOOT);
+  // Without a time of its own it happened at some moment since the command or call began: on that day, or on one of two.
+  if (!timed && by.day !== today) return s;
   if (e.key !== undefined) {
     // What is kept here about earlier ends is a bounded list. The time of the end is what rules out a second day.
-    if (!e.key.startsWith(BOOT)) {
-      const end = endedToday(s, e, now);
+    if (timed) {
+      const end = endedToday(s, e, now, by);
       if (end === undefined) return s;
       ended = end;
     }
     const key = digest(e.key);
-    const origin = s.started.find(([k]) => k === key)?.[1];
+    const [, origin, from] = s.started.find(([k]) => k === key) ?? [];
     if (origin === undefined) {
       // It did not begin here, or is counted. Reading today's result through the other surface still uses both.
       if (!s.today || countedOn(`end:${e.key}`) !== today) return s;
       return { ...s, today: usedBy(s.today, e.surface, e.route) };
     }
+    asked = Date.parse(from!);
+    // Nothing says when a boot ended, only that it was between its start and now.
+    if (!timed && utcDay(new Date(asked)) !== today) return s;
     s = { ...s, started: s.started.filter(([k]) => k !== key) };
     marks.push(digest(`end:${e.key}`));
     surface = widen(origin, e.surface);
@@ -761,12 +792,13 @@ function applyReached(before: State, e: Reached, now: Date): State {
   if (did) {
     open = open.filter((f) => f !== "unknown" && !CLEARS[did].includes(f));
     if (did !== "setup" && did !== "created") t[did] = true;
-    if (did === "create_attempted") next.firstCreateAt ??= now.toISOString();
     if ((USEFUL as readonly string[]).includes(did)) {
       t.ready = true; // Nothing useful comes out of a box that never was.
       next.usefulDay ??= today;
-      // Only the first result has this time, up to its end and not to when it was read. If it ended before the first start, or there was none, it has none.
-      if (next.firstCreateAt && !next.ttfuDone && ended >= Date.parse(next.firstCreateAt)) t.ttfu = ttfuRange(ended - Date.parse(next.firstCreateAt));
+      // Only the first result has this time, up to its end and not to when it was read. It has none unless the first start came before it was asked for:
+      // that is known by this machine's clock alone, while the end can be another clock's, or seen late after a lost connection.
+      const first = Date.parse(next.firstCreateAt ?? "");
+      if (!next.ttfuDone && first <= asked && first < ended) t.ttfu = ttfuRange(ended - first);
       next.ttfuDone = true;
     }
   }
@@ -900,28 +932,42 @@ export class Counts {
     return this.allowed(s) && s.today ? analyticsBody(s.today) : undefined;
   }
 
-  /** Runs f, which starts other Pylot commands that record and leave the sending to this one (PYLOT_ANALYTICS=hold). */
-  async around<T>(f: () => Promise<T>): Promise<T> {
-    if (this.paused) return f();
+  /**
+   * Runs f, which starts other Pylot commands that record and leave the sending
+   * to this one. They are parts of this command, so they count by what is in
+   * force now: f gets the PYLOT_ANALYTICS that says so, and has to pass it on.
+   */
+  async around<T>(f: (held: string) => Promise<T>): Promise<T> {
+    const by = this.standing();
+    if (!by) return f("off");
     const before = this.today();
     try {
-      return await f();
+      return await f(`hold:${by.day}:${by.under}`);
     } finally {
-      if (this.today() !== before) this.dirty = true;
+      if (this.standing()?.under === by.under && this.today() !== before) this.dirty = true;
     }
   }
 
+  /** The standing of the command that this one is a part of (`around`). It can only take away: what is not in force here counts nothing. */
+  private get held(): { day: string; under: string } | undefined {
+    const [, day, under] = /^hold:([^:]*):?(.*)$/.exec(this.opts.env.PYLOT_ANALYTICS ?? "") ?? [];
+    return day === undefined ? undefined : { day, under: under! };
+  }
+
   /**
-   * For a turn this process is about to submit and follow to its end, on a route
-   * that does not say when it ended. Call it before the request is sent: the turn
-   * may end before the answer to it arrives. Undefined without a current consent. Never throws or writes.
+   * What is in force now, for `note`. Every command and tool call takes it once,
+   * before it sends its first request. Undefined without a current consent, and then nothing
+   * of that command or call is ever recorded, whatever a person does meanwhile. Never throws or writes.
    */
-  submitting(): Submission | undefined {
+  standing(): Standing | undefined {
     if (this.paused) return undefined;
     const begun = performance.now();
     try {
       const s = this.files.read();
-      return this.allowed(s) ? { day: utcDay(this.now()), under: generation(s) } : undefined;
+      if (!this.allowed(s)) return undefined;
+      const now = this.now();
+      const own = { day: utcDay(now), under: generation(s), from: now.getTime() };
+      return this.held && this.held.under !== own.under ? undefined : { ...own, ...this.held };
     } catch {
       return undefined; // Counting never affects the command.
     } finally {
@@ -930,20 +976,22 @@ export class Counts {
   }
 
   /**
-   * Record something that just happened. Without a current consent it does
-   * nothing. It never waits: while another process has the lock, this is lost. Never throws, prints or sends.
+   * Record something that just happened in a command or call that began as `by`
+   * says. Without that, or if counts were reset, turned off or turned on again
+   * since, it does nothing. It never waits: while another process has the lock, this is lost. Never throws, prints or sends.
    */
-  note(e: Reached): void {
-    if (this.paused) return;
+  note(e: Reached, by: Standing | undefined): void {
+    if (this.paused || !by) return;
     const begun = performance.now();
     try {
       if (!this.files.present() || !this.allowed(this.files.read())) return;
+      if (e.did === "create_attempted") by.attempt = this.now().getTime();
       const changed = this.files.update((s) => {
-        if (!this.allowed(s)) return { result: false };
+        if (!this.allowed(s) || generation(s) !== by.under) return { result: false };
         const now = this.now();
         const rolled = roll(s, now);
         rolled.install ??= installKind(profileBirths(this.opts.env, this.profileHome), Date.parse(s.consent.consentedAt));
-        const state = applyReached(rolled, e, now);
+        const state = applyReached(rolled, e, now, by);
         return { state, result: state.today !== undefined && (!s.today || analyticsBody(state.today) !== analyticsBody(s.today)) };
       }, 0);
       if (changed) this.dirty = true;
@@ -964,7 +1012,7 @@ export class Counts {
     const until = performance.now() + this.timeoutMs - this.spent;
     this.spent = 0;
     while (this.sending) await this.sending; // Changes of a long-lived server that arrive meanwhile go together in one request.
-    if (!this.dirty || this.opts.env.PYLOT_ANALYTICS === "hold") return;
+    if (!this.dirty || this.opts.env.PYLOT_ANALYTICS?.startsWith("hold")) return;
     this.dirty = false;
     this.sending = this.send(until)
       .catch(() => undefined)
@@ -1005,15 +1053,15 @@ export class Counts {
 
   /** The exact body for today. Without a current consent it is an example: no identifier exists, and nothing is written. */
   preview(): { body: string; example: boolean; empty: boolean } {
-    const now = this.now();
     const s = this.allowed(this.files.read())
       ? this.files.update((current) => {
+          const now = this.now(); // Not before the wait: the day may end during it, and another process may have begun the next.
           const state = roll(current, now);
-          return { state, result: state };
+          return { state, result: { today: state.today, blank: blankDay(state, utcDay(now)) } };
         }, LOCK_WAIT_MS)
       : undefined;
-    if (!s) return { body: exampleBody(now), example: true, empty: true };
-    return { body: analyticsBody(s.today ?? blankDay(s, utcDay(now))), example: false, empty: s.today === undefined };
+    if (!s) return { body: exampleBody(this.now()), example: true, empty: true };
+    return { body: analyticsBody(s.today ?? s.blank), example: false, empty: s.today === undefined };
   }
 
   /**
@@ -1059,7 +1107,8 @@ export class Counts {
     return this.files.update((s) => {
       if (!this.allowed(s)) return { result: undefined };
       const now = this.now();
-      return { state: { ...replaceSecret(s, "reset", utcDay(now)), resetAt: now.toISOString() }, result: s.secret };
+      // What began before belongs to the last identifier, whenever it ends.
+      return { state: { ...replaceSecret(s, "reset", utcDay(now)), started: [], resetAt: now.toISOString() }, result: s.secret };
     }, PATIENT_MS);
   }
 

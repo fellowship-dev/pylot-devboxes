@@ -151,14 +151,16 @@ async function pylotCli(file) {
 
 // Opt-in usage counts. The recorder is pylot-cli's and is loaded only after a person turned counts on there.
 // Otherwise this client looks whether the file exists and does nothing else.
-let analytics, counts;
+// `standing` is what was in force before this command's first request. It decides for all that the command records.
+let analytics, counts, standing;
 // What the command is doing, for a failure that does not name its own stage. An error with a null stage is none.
 let stage;
-const reached = event => { if (event) counts?.note({ route: "cloudflare", surface: "cli", ...event }); };
+const reached = event => { if (event) counts?.note({ route: "cloudflare", surface: "cli", ...event }, standing); };
 // A turn, command or boot that started here. Its end counts when a command sees it.
 const began = turnId => reached({ began: turnId });
 const booted = id => ({ did: "ready", key: analytics?.bootOf(id) });
-const ended = turn => reached(analytics?.turnReached({ id: turn.id, kind: turn.kind, status: turn.status, exitCode: turn.exec?.exitCode, finishedAt: turn.finishedAt }));
+// A repeated submit-once answers with the turn of the first one, so here the turn's record also has to say when it was made.
+const ended = turn => reached(analytics?.turnReached({ id: turn.id, kind: turn.kind, status: turn.status, exitCode: turn.exec?.exitCode, createdAt: turn.createdAt ?? null, finishedAt: turn.finishedAt }));
 const failedAt = error => { const at = error.stage === undefined ? stage : error.stage; if (at) reached({ failed: at }); };
 
 async function openCounts() {
@@ -166,6 +168,7 @@ async function openCounts() {
     if (!existsSync(join(userInfo().homedir, ".local", "state", "pylot-devboxes", "analytics", "state.json"))) return;
     const recorder = await import(pathToFileURL(await pylotCli("analytics.js")).href);
     counts = recorder.accountCounts(process.env);
+    standing = counts?.standing();
     analytics = recorder;
   } catch {} // An older pylot-cli, or an account without a home directory. Counting never affects the command.
 }

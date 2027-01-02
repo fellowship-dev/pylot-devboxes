@@ -63,7 +63,7 @@ import { BUILD_FLAGS, coneArchive, parseSourceDirs, splitBuildFlags, type Source
 import { describeTier, diskCell, diskWarning, PRICE_LABEL, recipeTier, tierCell, tierJson, gib, usd, type Tier } from "./pricing.js";
 import { applyLogRetention, buildRetentionTarget } from "./retention.js";
 import { captureFlags, describeCapture, renderCapture } from "./capture.js";
-import { bootOf, turnReached, type Counts, type EnrollIo, type Reached, type Submission } from "./analytics.js";
+import { bootOf, turnReached, type Counts, type EnrollIo, type Reached, type Standing } from "./analytics.js";
 import { registerAnalytics } from "./analytics-command.js";
 import { failStage, readyReached, routeOf, setupFailure } from "./analytics-stage.js";
 import { exportAll, exportPage, ExportRequestError, EXPORT_MAX_LIMIT, isHealthy, type ExportPage, type ExportSource } from "./export.js";
@@ -213,8 +213,10 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
   let code: number = EXIT.DONE;
 
   // ---- opt-in counts: what this command reached (analytics.ts; a no-op unless a person turned them on) ----
+  /** What was in force when this command began (preAction, below): before its first request. */
+  let standing: Standing | undefined;
   const reached = (e: Omit<Reached, "surface" | "route"> | undefined) => {
-    if (e) deps.analytics?.counts.note({ surface: "cli", route: routeOf(deps.config.config), ...e });
+    if (e) deps.analytics?.counts.note({ surface: "cli", route: routeOf(deps.config.config), ...e }, standing);
   };
   /** What the command is doing, for a failure it throws. */
   let during: AnalyticsFailStage | undefined;
@@ -506,12 +508,6 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     return ops.awakeClient(id, { ...(info ? { info } : {}), ...opts, onEvent: render });
   }
 
-  /** Report the end of a turn that was followed. */
-  function ended({ submitted }: WatchedTurn, end: Parameters<typeof turnReached>[0]): void {
-    const e = turnReached(end);
-    if (e) reached({ ...e, ...(submitted && e.endedAt === undefined ? { submitted } : {}) });
-  }
-
   async function waitReady(id: string): Promise<number> {
     return readyCode(id, await ops.waitReady(id, render));
   }
@@ -532,8 +528,9 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     if (r.result === "timeout") out.error(`turn ${turnId} is still running after ${timeoutSeconds}s; it was left running. Keep waiting: pylot devbox wait ${shortId(id)} ${turnId}\n`);
     else if (r.result === "unreachable") out.error(st.red(`error: runtime unreachable; the outcome of turn ${turnId} is unknown: ${r.error}`) + "\n");
     else if (r.error) out.error(st.red(`error: ${r.error}`) + "\n");
-    // The stream does not say when a turn ended. When this process saw it end is no answer: a turn that it did not submit itself may have ended long before.
-    if (!quiet || r.result === "unreachable") ended(turn, { id: turnId, kind, status: r.result, exitCode, finishedAt: isTerminalTurn(turn.status) ? turn.finishedAt : undefined });
+    // The stream does not say when a turn ended. The moment it ended here is an answer only for the turn that this process submitted itself: any other may have ended long before.
+    const end = turnReached({ id: turnId, kind, status: r.result, exitCode, finishedAt: isTerminalTurn(turn.status) ? turn.finishedAt : undefined });
+    if (end && (!quiet || r.result === "unreachable")) reached({ ...end, ...(turn.submitted && r.endedAt !== undefined ? { watchedAt: r.endedAt } : {}) });
     return r.exitCode;
   }
 
@@ -550,7 +547,8 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
       return code;
     }
     const saved = await ops.saveTurn(id, turnId, opts.out, { force: opts.force });
-    ended(turn, { id: turnId, kind: saved.turn.kind, status: saved.turn.status, exitCode: saved.turn.exec?.exitCode, finishedAt: saved.turn.finishedAt });
+    // The record decides, and one without a time counts nothing: when it was saved or read says nothing about the turn.
+    reached(turnReached({ id: turnId, kind: saved.turn.kind, status: saved.turn.status, exitCode: saved.turn.exec?.exitCode, finishedAt: saved.turn.finishedAt }));
     out.write(summaryLine(saved) + "\n");
     return code;
   }
@@ -640,7 +638,8 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     .showHelpAfterError(false)
     // Subcommand help lists the global --region too.
     .configureHelp({ showGlobalOptions: true })
-    .option("--region <name|auto>", "region profile to act in (default: the devbox's own region, else defaultRegion); up --region auto picks one with the harness, a build and headroom");
+    .option("--region <name|auto>", "region profile to act in (default: the devbox's own region, else defaultRegion); up --region auto picks one with the harness, a build and headroom")
+    .hook("preAction", () => void (standing = deps.analytics?.counts.standing()));
 
   const report = (text: string, status: number) => { out.write(text); code = status; };
   fitCommand(program, report);
@@ -1140,7 +1139,6 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         during = "turn";
         const { rc, info: awakeInfo } = await awake(id, info, { resume: opts.resume, resumable: true });
         const waits = opts.wait || opts.out !== undefined;
-        const submitted = waits ? deps.analytics?.counts.submitting() : undefined; // Before the request: see there.
         const res = await rc.prompt({
           prompt: text.join(" "),
           ...(opts.model ? { model: opts.model } : {}),
@@ -1148,7 +1146,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         });
         reached({ began: res.turnId });
         out.write(res.turnId + "\n");
-        return waits ? waitTurn(id, awakeInfo, { id: res.turnId, status: res.status, ...(submitted ? { submitted } : {}) }, opts) : EXIT.DONE;
+        return waits ? waitTurn(id, awakeInfo, { id: res.turnId, status: res.status, submitted: true }, opts) : EXIT.DONE;
       }),
     );
 
@@ -2191,8 +2189,8 @@ function describeHarnesses(recipe: Recipe): string {
   return `harnesses: ${recipe.harness.install.join(", ")}${missing.length ? ` (${missing.join(", ")} not installed; up --harness ${missing.join("|")} will refuse this build)` : ""}`;
 }
 
-/** A turn about to be streamed, as it was last read, and for the opt-in counts what was in force before this process submitted it. */
-type WatchedTurn = Pick<TurnSummary, "id" | "kind" | "status" | "finishedAt"> & { submitted?: Submission };
+/** A turn about to be streamed, as it was last read, and for the opt-in counts whether this same process submitted it. */
+type WatchedTurn = Pick<TurnSummary, "id" | "kind" | "status" | "finishedAt"> & { submitted?: true };
 
 /** --out <path> and --force on the verbs that read a turn (R2). */
 interface TurnOutOptions {

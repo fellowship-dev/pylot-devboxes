@@ -4107,8 +4107,13 @@ describe("what each command reports to the opt-in counts", () => {
   /** The events of one command line, as analytics.ts would receive them. */
   async function events(t: ReturnType<typeof setup>, ...args: string[]) {
     const notes: Record<string, unknown>[] = [];
-    t.deps.analytics = { counts: { note: (e: Record<string, unknown>) => void notes.push(e), submitting: () => "before" } as never, io: () => { throw new Error("unused"); } };
-    const code = await t.run(...args);
+    // What was in force is read once, before anything else, and decides for every note.
+    let taken = 0;
+    const provider = t.deps.provider;
+    t.deps.provider = (...a) => { expect(taken).toBe(1); return provider(...a); };
+    const counts = { standing: () => `before ${++taken}`, note: (e: Record<string, unknown>, by: unknown) => { expect(by).toBe("before 1"); notes.push(e); } };
+    t.deps.analytics = { counts: counts as never, io: () => { throw new Error("unused"); } };
+    const code = await t.run(...args).finally(() => { t.deps.provider = provider; });
     return { code, notes: notes.map(({ surface, route, ...e }) => { expect([surface, route]).toEqual(["cli", "local"]); return e; }) };
   }
   const boot = expect.stringMatching(/^boot:./);
@@ -4143,7 +4148,7 @@ describe("what each command reports to the opt-in counts", () => {
     t.provider.boxes = [box(ID_A)];
     t.runtime.turnList = [turn("x-new", { kind: "exec", exec: { exitCode: 0 } as never, finishedAt: ago(5) }), turn("t-new"), turn("t-bad", { status: "failed", error: "private detail", finishedAt: ago(90_000) })];
     t.runtime.streams = { "t-new": [{ type: "done", exitCode: 0 }], "x-new": [{ type: "done", exitCode: 0 }] };
-    expect((await events(t, "devbox", "prompt", ID_A, "private words", "--wait")).notes).toEqual([{ began: "t-new" }, { did: "useful_turn", key: "t-new", submitted: "before" }]);
+    expect((await events(t, "devbox", "prompt", ID_A, "private words", "--wait")).notes).toEqual([{ began: "t-new" }, { did: "useful_turn", key: "t-new", watchedAt: NOW.getTime() }]);
     // One that had ended before is reported with its own time, not with the time it was looked at.
     for (const command of ["wait", "turn"]) expect((await events(t, "devbox", command, ID_A, "t-bad")).notes, command).toEqual([{ failed: "turn", key: "t-bad", endedAt: ago(90_000) }]);
     expect((await events(t, "devbox", "wait", ID_A, "t-new")).notes).toEqual([{ did: "useful_turn", key: "t-new" }]); // Its record has no time.
@@ -4158,7 +4163,7 @@ describe("what each command reports to the opt-in counts", () => {
     expect((await events(t, "devbox", "exec", ID_A, "--", "true")).notes).toEqual([{ began: "x-new" }, { did: "useful_command", key: "x-new", endedAt: ago(5) }]);
   });
 
-  it("a turn that was still going: what was in force before the submit, or nothing known for one submitted elsewhere", async () => {
+  it("a turn that was still going and was submitted elsewhere: nothing is known about when it ended", async () => {
     const t = setup();
     t.provider.boxes = [box(ID_A)];
     t.runtime.turnList = [turn("t-new", { status: "running" })];
@@ -4185,56 +4190,167 @@ describe("what each command reports to the opt-in counts", () => {
     }
   });
 
-  describe("a turn whose stream does not say when it ended", () => {
+  describe("with the real counts, while something else happens on this machine", () => {
     const LATE = Date.parse("2026-10-11T23:59:00.000Z");
-    /** One command line with the real counts. The turn was started on this machine before, and `during` is when time passes or a reset comes. */
-    async function follow(command: "prompt" | "wait", during: "prompt" | "turns" | "events" | "never", meanwhile: (c: Counts, clock: { t: number }) => void = (_c, clock) => void (clock.t += 60_000)) {
-      const dir = await mkdtemp(join(tmpdir(), "pylot-follow-"));
-      const clock = { t: LATE };
+    const ID = "0f0e0d0c-0b0a-4908-8706-050403020100";
+    type Clocked = { t: number };
+    type Meanwhile = (c: Counts, clock: Clocked) => unknown;
+    interface Case {
+      /** The request during which `meanwhile` happens: before it is answered. */
+      at?: "provider" | "create" | "terminate" | "prompt" | "exec" | "turns" | "events" | "turn" | "status";
+      meanwhile?: Meanwhile;
+      /** Counts are still off when the command begins. */
+      off?: true;
+      /** The turn's record once its stream ended. */
+      record?: (clock: Clocked) => Partial<Turn>;
+      arrange?: (t: ReturnType<typeof setup>, c: Counts) => void;
+    }
+    async function enable(c: Counts) {
+      let screen = "";
+      await c.enroll({ stdinIsTTY: true, stdoutIsTTY: true, write: (s) => void (screen += s), readLine: async () => /type (\w{6}) and/.exec(screen)![1] }, () => "");
+    }
+    const midnight: Meanwhile = (_c, clock) => void (clock.t += 60_000);
+    const reset: Meanwhile = (c, clock) => { clock.t += 1_000; c.reset(); };
+    const enabled: Meanwhile = async (c, clock) => { clock.t += 1_000; await enable(c); clock.t += 1_000; };
+
+    /** One command line, and what today's summary says after it. Without `off`, counts were turned on a second before. */
+    async function live(command: string[], { at, meanwhile = midnight, off, record, arrange }: Case = {}) {
+      const dir = await mkdtemp(join(tmpdir(), "pylot-live-"));
+      const clock = { t: LATE - 1_000 };
       const now = () => new Date(clock.t);
       const counts = () => new Counts({ env: { PYLOT_ANALYTICS_ENDPOINT: "http://127.0.0.1:9/v1/day" }, home: dir, now });
       try {
-        let screen = "";
-        await counts().enroll({ stdinIsTTY: true, stdoutIsTTY: true, write: (s) => void (screen += s), readLine: async () => /type (\w{6}) and/.exec(screen)![1] }, () => "");
-        if (command === "wait") counts().note({ surface: "cli", began: "t-new" });
-        const t = setup();
-        t.provider.boxes = [box(ID_A)];
-        t.runtime.turnList = [turn("t-new", { status: "running" })];
-        t.runtime.streams = { "t-new": [{ type: "done", exitCode: 0 }] };
-        const rt = t.runtime as unknown as Record<string, (...args: unknown[]) => unknown>;
-        if (during !== "never") {
-          const real = rt[during]!.bind(t.runtime);
-          rt[during] = (...args) => { meanwhile(counts(), clock); return real(...args); };
+        if (!off) await enable(counts());
+        clock.t = LATE;
+        const t = withBuild();
+        t.provider.boxes = [box(ID_A, { runtime: { version: "2.1.0", capabilities: ["exec"] } })];
+        t.runtime.newTurnId = ID;
+        const running = command[0] === "exec" ? turn("x-new", { kind: "exec", status: "running" }) : turn(ID, { status: "running" });
+        t.runtime.turnList = [running];
+        t.runtime.streams = { [running.id]: [{ type: "done", exitCode: 0 }] };
+        arrange?.(t, counts());
+        let happened = 0;
+        const happens = async () => void (happened++ || (await meanwhile(counts(), clock)));
+        if (at === "provider") {
+          const real = t.deps.provider;
+          t.deps.provider = async (...a) => { await happens(); return real(...a); };
+        } else if (at !== undefined && at !== "events") {
+          const on = (at === "create" || at === "terminate" ? t.provider : t.runtime) as unknown as Record<string, (...args: unknown[]) => unknown>;
+          const real = on[at]!.bind(on);
+          on[at] = async (...args) => { await happens(); return real(...args); };
         }
+        const stream = t.runtime.events.bind(t.runtime);
+        t.runtime.events = async function* (...args) {
+          if (at === "events") await happens();
+          if (record) t.runtime.turnList = [{ ...running, status: "done", ...record(clock) }];
+          yield* stream(...args);
+        };
         t.deps.clock.now = now;
         t.deps.analytics = { counts: counts(), io: () => { throw new Error("unused"); } };
-        const code = await t.run("devbox", ...(command === "prompt" ? ["prompt", ID_A, "private words", "--wait"] : ["wait", ID_A, "t-new"]));
+        const code = await t.run("devbox", ...command.map((arg) => (arg === "OUT" ? join(dir, "turn.jsonl") : arg)));
+        if (at !== undefined) expect(happened, `${command[0]} asked for ${at}`).toBeGreaterThan(0);
         const day = counts().preview();
-        return { code, useful: !day.empty && (JSON.parse(day.body) as { useful_turn: boolean }).useful_turn };
+        return { code, day: day.empty ? undefined : (JSON.parse(day.body) as Record<string, unknown>) };
       } finally {
         await rm(dir, { recursive: true });
       }
     }
+    const PROMPT = ["prompt", ID_A, "private words", "--wait"];
+    const SAVED = ["prompt", ID_A, "private words", "--out", "OUT"];
+    const WAIT = ["wait", ID_A, ID];
+    const EXEC = ["exec", ID_A, "--", "true"];
+    const UP = ["up", "web", "--wait"];
+    const finished = (clock: Clocked): Partial<Turn> => ({ finishedAt: new Date(clock.t).toISOString() });
+    /** The turn was started on this machine by an earlier command. */
+    const startedBefore = (_t: unknown, c: Counts) => c.note({ surface: "cli", began: ID }, c.standing());
 
-    it("counts for prompt --wait on the day of the submit", async () => {
-      expect(await follow("prompt", "never")).toEqual({ code: 0, useful: true });
-      expect(await follow("prompt", "prompt", (_c, clock) => void (clock.t += 30_000))).toEqual({ code: 0, useful: true });
+    describe("a turn whose stream does not say when it ended", () => {
+      async function follow(command: string[], over: Case = {}) {
+        const { code, day } = await live(command, { ...(command === WAIT ? { arrange: startedBefore } : {}), ...over });
+        return { code, useful: day?.useful_turn === true };
+      }
+      const moments = [[PROMPT, "prompt"], [PROMPT, "events"], [WAIT, "turns"], [WAIT, "events"]] as const;
+
+      it("counts for prompt --wait on the day of the submit", async () => {
+        expect(await follow(PROMPT)).toEqual({ code: 0, useful: true });
+        expect(await follow(PROMPT, { at: "prompt", meanwhile: (_c, clock) => void (clock.t += 30_000) })).toEqual({ code: 0, useful: true });
+      });
+
+      it("counts nothing when midnight passes, however late the answer to the submit or the list of turns is", async () => {
+        for (const [command, at] of moments) expect(await follow(command, { at }), `${command[0]}, midnight during ${at}`).toEqual({ code: 0, useful: false });
+      });
+
+      it("counts nothing when a reset comes in between, before or after the answer to the submit", async () => {
+        for (const [command, at] of moments) expect(await follow(command, { at, meanwhile: reset }), `${command[0]}, reset during ${at}`).toEqual({ code: 0, useful: false });
+      });
+
+      it("counts nothing for wait on a turn that another command submitted, also on the same day", async () => {
+        expect(await follow(WAIT)).toEqual({ code: 0, useful: false });
+      });
     });
 
-    it("counts nothing when midnight passes, however late the answer to the submit or the list of turns is", async () => {
-      for (const [command, during] of [["prompt", "prompt"], ["prompt", "events"], ["wait", "turns"], ["wait", "events"]] as const) {
-        expect(await follow(command, during), `${command}, midnight during ${during}`).toEqual({ code: 0, useful: false });
+    it("counts nothing of a command that began while counts were off, whenever a person turns them on", async () => {
+      const cases: [string[], NonNullable<Case["at"]>[]][] = [
+        [SAVED, ["provider", "prompt", "events"]], [PROMPT, ["provider", "prompt", "events"]], [EXEC, ["provider", "exec"]], [UP, ["provider", "create", "status"]], [["down", ID_A], ["provider", "terminate"]],
+      ];
+      for (const [command, moments] of cases) {
+        for (const at of moments) {
+          const r = await live(command, { off: true, at, meanwhile: enabled, record: finished });
+          expect(r, `${command.join(" ")}, turned on during ${at}`).toEqual({ code: 0, day: undefined });
+        }
       }
     });
 
-    it("counts nothing when a reset comes in between, before or after the answer to the submit", async () => {
-      for (const [command, during] of [["prompt", "prompt"], ["prompt", "events"], ["wait", "turns"], ["wait", "events"]] as const) {
-        expect(await follow(command, during, (c, clock) => { clock.t += 1_000; c.reset(); }), `${command}, reset during ${during}`).toEqual({ code: 0, useful: false });
+    it("counts nothing of a command during which counts are reset, from then on", async () => {
+      for (const [command, at] of [[SAVED, "prompt"], [SAVED, "events"], [EXEC, "exec"], [UP, "create"], [UP, "status"], [["down", ID_A], "terminate"]] as const) {
+        const r = await live([...command], { at, meanwhile: (c, clock) => { reset(c, clock); clock.t += 1_000; }, record: finished });
+        expect(r, `${command.join(" ")}, reset during ${at}`).toEqual({ code: 0, day: undefined });
       }
     });
 
-    it("counts nothing for wait on a turn that another command submitted, also on the same day", async () => {
-      expect(await follow("wait", "never")).toEqual({ code: 0, useful: false });
+    it("counts nothing on the new day of what has no time of its own, if midnight passes", async () => {
+      for (const [command, at] of [[UP, "create"], [UP, "status"], [["down", ID_A], "terminate"]] as const) {
+        expect(await live([...command], { at }), `${command.join(" ")}, midnight during ${at}`).toEqual({ code: 0, day: undefined });
+      }
+      // The record of a turn has one.
+      expect((await live(SAVED, { at: "events", record: finished })).day).toMatchObject({ day: "2026-10-12", useful_turn: true });
+    });
+
+    it("--out counts by the time in the saved record alone, and without a valid one nothing", async () => {
+      const records: [string, Case["record"], boolean][] = [
+        ["a valid one", finished, true],
+        ["none", () => ({}), false],
+        ["null", () => ({ finishedAt: null as never }), false],
+        ["empty", () => ({ finishedAt: "" }), false],
+        ["no zone", (clock) => ({ finishedAt: new Date(clock.t).toISOString().slice(0, 19) }), false],
+        ["a number", (clock) => ({ finishedAt: clock.t as never }), false],
+        ["an earlier day", () => ({ finishedAt: "2026-10-10T23:59:00.000Z" }), false],
+        ["the moment counts were turned on", () => ({ finishedAt: new Date(LATE - 1_000).toISOString() }), false],
+      ];
+      for (const [name, record, useful] of records) {
+        for (const command of [SAVED, [...WAIT, "--out", "OUT"]]) {
+          const r = await live(command, { record, ...(command === SAVED ? {} : { arrange: startedBefore }) });
+          expect({ code: r.code, useful: r.day?.useful_turn === true }, `${command[0]}, ${name}`).toEqual({ code: 0, useful });
+        }
+      }
+    });
+
+    it("gives no time to a first result when the first start came after it was asked for", async () => {
+      const attempt: Meanwhile = (c, clock) => {
+        clock.t += 5_000;
+        c.note({ surface: "cli", did: "create_attempted" }, c.standing());
+        clock.t += 5_000;
+      };
+      // While it is submitted, while it runs, and after its end but before the record is saved.
+      for (const [command, at] of [[PROMPT, "prompt"], [PROMPT, "events"], [SAVED, "prompt"], [SAVED, "events"], [SAVED, "turn"]] as const) {
+        const { day } = await live(command, { at, meanwhile: attempt, record: finished });
+        expect(day, `${command.join(" ")}, a start during ${at}`).toMatchObject({ create_attempted: true, useful_turn: true, ttfu: "none" });
+      }
+      const before = (_t: unknown, c: Counts) => c.note({ surface: "cli", did: "create_attempted" }, c.standing());
+      for (const command of [PROMPT, SAVED]) {
+        const { day } = await live(command, { arrange: before, at: "events", meanwhile: (_c, clock) => void (clock.t += 30_000), record: finished });
+        expect(day, command.join(" ")).toMatchObject({ useful_turn: true, ttfu: "le2m" });
+      }
     });
   });
 

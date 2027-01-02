@@ -4,7 +4,7 @@ import type { Counts } from "./analytics.js";
 import { ANALYTICS_INVITATION } from "./analytics-command.js";
 import { cloudflareProfile, CLOUDFLARE_SETUP_URL } from "./doctor.js";
 import { EXIT } from "./exit-codes.js";
-import { runLiveTrial } from "./live-trial.js";
+import { liveTrialHolding, runLiveTrial } from "./live-trial.js";
 
 export function registerTrial(program: Command, output: (text: string, status: number) => void, counts?: Counts) {
   program.command("try")
@@ -20,7 +20,7 @@ export function registerTrial(program: Command, output: (text: string, status: n
       if (options.live && cloudflareProfile() === "absent") {
         throw new Error(`No Cloudflare profile on this machine. Set up Cloudflare: ${CLOUDFLARE_SETUP_URL}`);
       }
-      const result = !options.live ? replay() : counts ? await counts.around(() => runLiveTrial()) : await runLiveTrial();
+      const result = !options.live ? replay() : counts ? await counts.around(liveTrialHolding) : await runLiveTrial();
       const intro = "boxId" in result
         ? `Cloudflare task ${result.turnId} · devbox ${result.boxId} stopped`
         : "Local replay of a real OpenSEO edit. No cloud or model calls.";
