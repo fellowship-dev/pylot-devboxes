@@ -6,12 +6,14 @@ import { syncBuiltinESMExports } from "node:module";
 import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { ANALYTICS_DISCLOSURE, ANALYTICS_FIELDS, analyticsId, type AnalyticsDay, type AnalyticsDisclosure } from "@pylot-devboxes/core";
-import { analyticsDir, bootOf, Counts, disclosureFor, endInstant, endpointProblem, enrollmentRefusal, turnReached, type EnrollIo, type Reached, type Standing } from "./analytics.js";
+import { analyticsDir, bootOf, Counts, disclosureFor, endInstant, endpointProblem, enrollmentRefusal, moment, turnReached, type EnrollIo, type Moment, type Reached, type Standing } from "./analytics.js";
 import { describeDisclosure } from "./analytics-command.js";
-import { identity, look } from "./analytics-sender.js";
+import { identity, look, mark } from "./analytics-sender.js";
 import { run, type Deps } from "./app.js";
 
 const ample = () => 1_000;
@@ -2127,9 +2129,9 @@ describe("turning it off, starting over and deleting", () => {
 
     /** A person types the code now, and nothing else can happen in between. */
     const typeCode = (h: Home) => {
-      const other = h.counts() as unknown as { files: { begin(): void; answer(at: number): string }; record(key: string): void };
+      const other = h.counts() as unknown as { files: { begin(): void; answer(untyped: Moment): string }; record(key: string): void };
       other.files.begin();
-      other.record(other.files.answer(performance.now()));
+      other.record(other.files.answer(moment()));
     };
 
     it.each(offs)("a reset or an enable at every step of %s does not count after that said off", async (off, _old, status, turnOff) => {
@@ -2241,9 +2243,9 @@ describe("turning it off, starting over and deleting", () => {
       const c = h.counts();
       const { files } = c as unknown as { files: { settled(): void } };
       const settled = files.settled.bind(files);
-      const other = h.counts() as unknown as { files: { begin(): void; answer(at: number): string }; record(key: string): void };
+      const other = h.counts() as unknown as { files: { begin(): void; answer(untyped: Moment): string }; record(key: string): void };
       let key = "";
-      files.settled = () => { settled(); other.files.begin(); key = other.files.answer(performance.now()); };
+      files.settled = () => { settled(); other.files.begin(); key = other.files.answer(moment()); };
       await expect(c.delete(() => undefined)).rejects.toThrow("usage counts are off");
       rmSync(lock);
       expect(key).toMatch(/^[0-9a-f]{16}$/);
@@ -2287,6 +2289,196 @@ describe("turning it off, starting over and deleting", () => {
         const pending = vi.spyOn((c as unknown as { files: { pending(): unknown } }).files, "pending");
         expect(await cliOf(h, person(), c).run(what), what).toBe(code);
         expect(pending, `${what} ${on}`).not.toHaveBeenCalled();
+      }
+    });
+
+    /** Like a terminal: what is typed waits in the system until this process gets to read it. `at` is called with the code when the prompt has been there for a while. */
+    async function typing(at: (type: () => void) => Promise<void>) {
+      const server = createServer().listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const input = connect((server.address() as AddressInfo).port, "127.0.0.1");
+      const [[far]] = (await Promise.all([once(server, "connection"), once(input, "connect")])) as [[ReturnType<typeof connect>], unknown];
+      cleanup.push(() => { input.destroy(); far.destroy(); server.close(); });
+      const who = person();
+      const readLine = () => new Promise<string | undefined>((resolve) => {
+        const lines = createInterface({ input });
+        lines.once("line", (line) => { resolve(line); lines.close(); });
+        void sleep(150).then(async () => at(((code) => () => void far.write(`${code}\n`))(await who.io.readLine())));
+      });
+      return { ...who.io, readLine };
+    }
+    /** Nothing in this process runs meanwhile, as while it is suspended. */
+    const still = (ms: number) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    const HELD_UP = /held up while you typed the code.*Nothing was recorded; to turn them on, run/;
+
+    it.each(offs)("a code typed while enable stands still at its prompt does not count after %s said off", async (_off, _old, status, turnOff) => {
+      const r = await receiver((res) => void res.writeHead(status).end());
+      const h = await enrolled(r.endpoint);
+      writeFileSync(h.file, readFileSync(h.file, "utf8").replace(/"seal":"./, '"seal":"x')); // Off, so that it asks.
+      let said: Promise<unknown> | undefined;
+      const io = await typing(async (type) => {
+        type();
+        said = Promise.resolve(turnOff(h.counts())).catch(() => undefined);
+        still(400);
+      });
+      await expect(h.counts().enroll(io, describeDisclosure)).rejects.toThrow(HELD_UP);
+      await said;
+      expect(h.counts().status().consent.state).toBe("off");
+      expect(existsSync(h.state) ? readdirSync(h.state).filter((f) => f.startsWith("enrollment.key")) : []).toHaveLength(0);
+    });
+
+    it.each<[string, (look: () => void) => void, () => unknown]>([
+      ["is slow twice, but never still for as long as a quarter of a second", () => still(200), () => still(200)],
+      ["gets the line from another thread, a little after it goes on", () => still(400), () => sleep(5)],
+      ["goes on, and looks twice before it gets to read", (look) => { still(400); look(); look(); }, () => undefined],
+    ])("nor one typed while enable %s", async (_what, meanwhile, then) => {
+      const intervals = vi.spyOn(globalThis, "setInterval");
+      cleanup.push(() => intervals.mockRestore());
+      const h = home({ PYLOT_ANALYTICS_ENDPOINT: "http://127.0.0.1:9/v1/day" });
+      const io = await typing(async (type) => {
+        type();
+        h.counts().disable();
+        meanwhile(intervals.mock.calls.at(-1)![0] as () => void);
+      });
+      const readLine = async () => { const line = await io.readLine(); await then(); return line; };
+      await expect(h.counts().enroll({ ...io, readLine }, describeDisclosure)).rejects.toThrow(HELD_UP);
+      expect(h.files()).toEqual([]);
+    });
+
+    it("nor one typed while enable stands still just after it showed the code", async () => {
+      const h = home({ PYLOT_ANALYTICS_ENDPOINT: "http://127.0.0.1:9/v1/day" });
+      const who = person();
+      const write = (text: string) => {
+        who.io.write(text);
+        if (!text.includes("and press Enter")) return;
+        h.counts().disable(); // The person has typed it just before, and it waits in the terminal.
+        still(400);
+      };
+      await expect(h.counts().enroll({ ...who.io, write }, describeDisclosure)).rejects.toThrow(HELD_UP);
+      expect(h.files()).toEqual([]);
+    });
+
+    it("nor one typed before the machine slept, where the clock of the time limits stands still meanwhile", async () => {
+      const h = home({ PYLOT_ANALYTICS_ENDPOINT: "http://127.0.0.1:9/v1/day" });
+      const real = Date.now.bind(Date);
+      const io = await typing(async (type) => {
+        type();
+        const spy = vi.spyOn(Date, "now").mockImplementation(() => real() + 60_000);
+        cleanup.push(() => spy.mockRestore());
+      });
+      await expect(h.counts().enroll(io, describeDisclosure)).rejects.toThrow(HELD_UP);
+      expect(h.files()).toEqual([]);
+    });
+
+    it("a code typed after that is a new choice, also where enable stood still before", async () => {
+      for (const [, , status, turnOff] of offs.slice(0, 2)) {
+        const r = await receiver((res) => void res.writeHead(status).end());
+        const h = home({ PYLOT_ANALYTICS_ENDPOINT: r.endpoint });
+        const io = await typing(async (type) => {
+          await Promise.resolve(turnOff(h.counts())).catch(() => undefined);
+          still(400);
+          await sleep(150);
+          type();
+        });
+        await h.counts().enroll(io, describeDisclosure);
+        expect(h.counts().status().consent.state).toBe("active");
+      }
+    });
+
+    it("a code typed while delete waits for the receiver is a new choice under a new identifier", async () => {
+      const h = await enrolled((await receiver()).endpoint);
+      const first = h.read().secret;
+      const r = await receiver(() => undefined);
+      const other = new AtOnce({ env: { PYLOT_ANALYTICS_ENDPOINT: r.endpoint }, home: h.dir, now: () => new Date(h.clock.t) });
+      writeFileSync(h.file, JSON.stringify({ ...h.read(), consent: { ...h.read().consent, endpoint: r.endpoint } }), { mode: 0o600 });
+      let off = "";
+      const done = other.delete(() => { off = other.status().consent.state; });
+      await vi.waitFor(() => expect(r.seen).toHaveLength(1));
+      await h.counts().enroll(person().io, describeDisclosure);
+      cleanup.pop()!(); // The receiver goes away without an answer.
+      expect(await done).toMatchObject({ left: 1, kept: true });
+      expect([off, h.counts().status().consent.state]).toEqual(["off", "active"]);
+      expect(h.read().secret).not.toBe(first);
+    });
+
+    it.each([["disable", 204], ["delete", 204], ["delete", 503], ["reset", 204]] as const)("status names every place where a secret is still on disk after %s was killed at any step (%i)", async (what, status) => {
+      const r = await receiver((res) => void res.writeHead(status).end());
+      const wrong: string[] = [];
+      const snaps: string[] = [];
+      const h = await enrolled(r.endpoint);
+      const { secret } = h.read();
+      const c = h.counts();
+      // What is on disk just before each call is what a kill there leaves.
+      const end = eachCall((n) => { const snap = join(h.dir, `../${basename(h.dir)}-${n}`); cpSync(h.dir, snap, { recursive: true }); snaps.push(realpathSync(snap)); });
+      try {
+        await (what === "delete" ? c.delete(() => undefined) : c[what]());
+      } finally {
+        end();
+      }
+      let aside = 0;
+      for (const dir of snaps) {
+        const at = { ...h, dir, state: analyticsDir(dir) };
+        const t = cliOf(at, person(), new Counts({ env: { PYLOT_ANALYTICS_ENDPOINT: r.endpoint }, home: dir, now: () => new Date(T0) }));
+        const has = (readdirSync(dir, { recursive: true }) as string[]).map((f) => join(dir, f)).filter((f) => statSync(f).isFile() && readFileSync(f, "utf8").includes(secret));
+        await t.run("status");
+        const said = t.out();
+        const step = `${snaps.indexOf(dir)} of ${snaps.length}`;
+        for (const f of has) if (!said.includes(dirname(f)) || said.includes("nothing")) wrong.push(`${step}: ${said}`);
+        if (has.some((f) => f.includes(".removed-"))) aside++;
+        await t.run("disable");
+        if (has.length && !t.out().includes(secret)) wrong.push(`${step}: the code was not shown`);
+        const left = readdirSync(dirname(at.state));
+        if (left.length) wrong.push(`${step}: left ${left.join()}`);
+        rmSync(dir, { recursive: true });
+      }
+      expect(snaps.length).toBeGreaterThan(5);
+      if (what === "disable") expect(aside).toBeGreaterThan(1);
+      expect(wrong).toEqual([]);
+    }, 60_000);
+
+    it("status, delete and disable with a directory that a killed disable had moved aside", async () => {
+      for (const on of [false, true]) {
+        const r = await receiver();
+        const h = await enrolled(r.endpoint);
+        const first = h.read().secret;
+        const away = `${h.state}.removed-0123456789ab`;
+        renameSync(h.state, away);
+        if (on) await h.counts().enroll(person().io, describeDisclosure);
+        const t = cliOf(h);
+        expect(await t.run("status")).toBe(0);
+        const said = t.out();
+        expect(said).toMatch(on ? /^usage counts: on/ : /^usage counts: off\n/);
+        expect(said).toContain(`was ended before it was done (${away}); to remove them and see any deletion code in them: pylot devbox analytics disable${on ? ", which also turns counts off" : ""}\n`);
+        expect(said).not.toContain("nothing\n");
+        expect(await t.run("delete")).toBe(1);
+        expect(t.err()).toMatch(/has files in .*\.removed-0123456789ab, and nothing was asked about any deletion code in them: run pylot devbox analytics disable/);
+        expect(t.out()).not.toContain("Nothing about usage counts is left");
+        expect(existsSync(join(away, "state.json"))).toBe(true);
+        expect(await t.run("disable")).toBe(0);
+        expect(t.out()).toContain(`delete --code ${first}`);
+        expect(h.files()).toEqual([]);
+        expect(await t.run("status")).toBe(0);
+        expect(t.out()).toContain("kept on this machine: nothing\n");
+      }
+    });
+
+    it("status names what else can be left: an empty directory, the file of a killed sender, and codes it cannot read", async () => {
+      const lay: [string, (h: ReturnType<typeof home>) => string][] = [
+        ["an empty directory", (h) => `${h.state}.removed-0123456789ab`],
+        ["a killed sender", (h) => { const away = `${h.state}.removed-0123456789ab`; mkdirSync(away, { recursive: true }); writeFileSync(join(away, "sending-999999999-0123456789abcdef"), mark(ample), { mode: 0o600 }); return away; }],
+        ["unreadable codes", (h) => { mkdirSync(h.state, { recursive: true }); writeFileSync(join(h.state, "deleting.json"), "[{", { mode: 0o600 }); return h.state; }],
+      ];
+      for (const [what, put] of lay) {
+        const h = home();
+        const dir = put(h);
+        mkdirSync(dir, { recursive: true });
+        const t = cliOf(h);
+        await t.run("status");
+        expect(t.out(), what).toContain(`(${dir}); to remove them`);
+        expect(await t.run("disable"), what).toBe(0);
+        t.out();
+        await t.run("status");
+        expect(t.out(), what).toContain("kept on this machine: nothing\n");
       }
     });
 
@@ -2756,7 +2948,9 @@ describe("pylot devbox analytics", () => {
     renameSync(h.state, join(h.dir, "moved"));
     symlinkSync(join(h.dir, "moved"), h.state);
     await t.run("status");
-    expect(t.out()).toMatch(/^usage counts: off \(.*is a symbolic link/);
+    const behind = t.out();
+    expect(behind).toMatch(/^usage counts: off \(.*is a symbolic link/);
+    expect(behind).toMatch(/kept on this machine: not known, because .*is a symbolic link/);
     expect(await t.run("disable")).toBe(1); // It could not look for processes that are about to send.
     expect(t.out()).toContain("is a symbolic link");
     expect(existsSync(join(h.dir, "moved", "state.json"))).toBe(true);

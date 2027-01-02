@@ -25,6 +25,8 @@ pylot devbox analytics status    # on or off, recipient, identifier, what is kep
 pylot devbox analytics disable   # off at once, removes everything kept here
 ```
 
+`preview` prints today's body if counts are on. If they are off, it prints an example with nobody's identifier and says that they are off. If they are on, but another process keeps the lock of [the file](#what-is-kept-on-this-machine) for longer than `preview` waits (a quarter of a second), it prints the same example and says that it could not read the current state.
+
 The commands are the same with `pylot-cloudflare devbox analytics`, and the choice is shared. It covers the command line, the MCP server and the Cloudflare client of this operating system account.
 
 | | |
@@ -109,16 +111,16 @@ It does not come from you, your account or this machine. It is used for 14 days 
 
 The maintainers count how many installations have a second useful day within 14 days of the first. Because the identifier ends, that count can see at most the 13 days after the first useful day. A return on a later day, or under another identifier, is missed.
 
-The secret is the deletion code. It stays on this machine until you delete, when it is sent so that the receiver can find the rows. Codes of earlier identifiers stay here until their rows have expired.
+The secret is the deletion code. Pylot sends it only when you ask for a deletion, so that the receiver can find the rows. The code of an earlier identifier stays on this machine until 36 days after the UTC day of the last summary that Pylot sent or tried to send under it. The next command that records something, and the next `reset` or `enable`, then drops it. That schedule is this machine's own: it does not ask the receiver, whose cleanup can come later. `disable` and a confirmed deletion remove codes earlier.
 
 ## Turn it off, reset or delete
 
 - `pylot devbox analytics disable` [stops at once](#what-at-once-means), removes everything kept on this machine and prints your deletion codes. They exist nowhere else afterwards. What was already sent expires as above.
 - `pylot devbox analytics reset` starts over with a new identifier and prints the code of the last one.
-- `pylot devbox analytics delete` turns counts off, prints the codes and asks the receiver to delete the rows of every identifier still kept here. A code is forgotten only when the receiver has confirmed that deletion (`204`). After any other answer, or none, it stays here and you can run the command again. Nothing is counted meanwhile.
+- `pylot devbox analytics delete` turns counts off, prints the codes and asks the receiver to delete the rows of every identifier still kept here. Codes that [a killed command left](#what-is-kept-on-this-machine) in a directory of its own are not among them: `delete` then names that directory, points to `disable` and exits 1. A code is forgotten only when the receiver has confirmed that deletion (`204`). After any other answer, or none, it stays here and you can run the command again. Nothing is counted meanwhile, unless you turn counts on again.
 - `pylot devbox analytics delete --code <code>` does the same with a printed code as well, after `disable` or from another machine. It also turns counts off. The code is written to this machine before it is sent, even if counts were never on here, so that an unconfirmed deletion can be repeated without it. A confirmed deletion removes it, and so does `disable`.
 
-If the receiver says that the identifier in use was deleted (`410`), Pylot turns counts off on this machine. It first leaves an empty file with that identifier in its name, which needs no lock, and from then on no Pylot process counts or sends under it. Then it removes the choice. If another process has the file's lock for so long that this cannot be done, the choice stays there and reads as off, and `status` says why. The next `disable`, `delete` or `enable` clears it. A `410` for an earlier identifier changes nothing for a later one. Codes that still wait for a deletion stay.
+If the receiver says that the identifier in use was deleted (`410`), the process that gets this answer stops using the identifier. It first writes a marker, an empty file with that identifier in its name, which needs no lock. If it can write it, every later look at your choice, by any Pylot process on this machine, reads as off. Then it removes the choice. If another process has the file's lock for so long that this cannot be done, the choice stays there and reads as off, and `status` says why. The next `disable`, `delete` or `enable` clears it. A `410` for an earlier identifier changes nothing for a later one. Codes that still wait for a deletion stay.
 
 ### What "at once" means
 
@@ -140,24 +142,35 @@ macOS gives the start of a process to the second only. If the process was killed
 
 ### Commands that overlap
 
-Once `disable` or `delete` has said that counts are off, nothing that was already under way turns them on again. Only a code that you type into `enable` after that does. It makes no difference whether the other command had the file's lock, waited for it or was suspended:
+Once `disable` or `delete` has said that counts are off, nothing that was already under way turns them on again, [except within the quarter of a second described below](#the-quarter-of-a-second). Only a code that you type into `enable` after that does, and that is a new choice. It makes no difference whether the other command had the file's lock, waited for it or was suspended:
 
 - A `reset` changes nothing any more, or its new identifier does not count. It says so, prints every deletion code it had and exits 1.
-- An `enable` in which you had already typed the code stays off, says so and exits 1. One that still shows you its text goes on, and the code you then type is a new choice.
+- An `enable` in which you had already typed the code stays off, says so and exits 1, also if it had not read the code yet because it was suspended or slow. One that still waits for the code goes on, and the code you then type is a new choice.
 - What a command or MCP server writes after having read your choice earlier does not count.
+- A summary that another command was already sending [can still arrive](#what-at-once-means).
 
-How it works: each `enable` and `reset` first makes a key file of its own with a random name, and what you accepted counts only while the key it names is there. `reset` makes its key before it looks at your choice, and `enable` at once when you have typed the code. `disable` and `delete` remove every key they find, until there is none, and look once more before they say that counts are off. No key is ever made again. If an `enable` could not make its key within a quarter of a second after you typed the code, for example because it was suspended, it stays off and asks you to try again, since a `disable` may have been done in between. If you type the code while a `disable` or `delete` is just finishing, within that quarter of a second either of the two can come last.
+`delete` says that counts are off before it asks the receiver. So a code that you type into `enable` while `delete` still waits for the receiver comes after that, and can turn counts on, under a new identifier. That `delete` does not ask for the deletion of the new one.
+
+How it works: each `enable` and `reset` first makes a key file of its own with a random name, and what you accepted counts only while the key it names is there. `reset` makes its key before it looks at your choice, and `enable` at once when it has read the code. `disable` and `delete` remove every key they find, until there is none, and look once more before they say that counts are off. No key is ever made again.
+
+#### The quarter of a second
+
+A code that you typed waits in the terminal until `enable` reads it. So the moment at which it is read does not show when you typed it. While `enable` waits, it therefore looks for the code 40 times a second. It has to make its key within a quarter of a second, counted from the last moment at which it knows that the code was not typed yet. To be sure of that moment, it takes the look before the last one that found nothing. So the time begins shortly before you press Enter, not when the code is read.
+
+If that takes longer, counts stay off, and `enable` says so, exits 1 and asks you to run it again, since a `disable` may have been done in between. That happens when, around the time you press Enter, `enable` is suspended, the machine is too busy to let it look, or the machine sleeps. It also happens when nobody turned anything off: `enable` cannot tell.
+
+If a `disable` or `delete` that was already running finishes within that quarter of a second, either of the two can come last, and counts can be on after it said off. `status` shows which it was.
 
 ### How long these commands take
 
-`disable`, `delete`, `reset` and `enable` take at most 2 seconds on this machine, from when the program has started (starting Node.js comes before that and often takes up to a second). One clock covers all their steps: waiting for the file's lock, waiting for processes that are about to send, asking the system about them, and writing. Each step gets what the ones before it left. When the time is over, the command does not guess. It says what it could not confirm and exits 1:
+`disable`, `delete`, `reset` and `enable` take at most 2 seconds on this machine. The time begins when the command starts its work on the counts. Starting Node.js, which often takes up to a second, comes before that. So does a first look at your choice by `reset` and `enable`. One clock covers all their steps: waiting for the file's lock, waiting for processes that are about to send, asking the system about them, and writing. Each step gets what the ones before it left. When the time is over, the command does not guess. It says what it could not confirm and exits 1:
 
 - `disable` needs no lock. It turns counts off first and then looks for processes that may still send.
 - `delete` also turns counts off first, without the lock. If another process keeps the lock, `delete` then says that counts are off and that it asked for no deletion. The codes of this machine stay here, and you run it again.
 - `reset` and `enable` need the lock. If another process keeps it, nothing changes: the identifier is still the last one, or counts stay off.
 - If everything was done but it took more than 2 seconds, for example because its disk was busy or the command was suspended, the command says how long it took and exits 1 as well, because until then a summary could still be sent. A disk that does not answer at all holds up any program, and this one too. Time that the whole machine sleeps is part of the 2 seconds on macOS. On Linux it is not, because the clock used there stands still meanwhile, as do all other processes.
 
-Two things are not part of the 2 seconds: the time you take to read and answer `enable`, and the receiver's answers to `delete`. Each deletion request waits for an answer for at most 10 seconds, and all requests of one `delete` together for at most 30. A slow receiver that answers within that time is fine, and the command exits 0. A code that was not confirmed by then stays on this machine, and you can run `delete` again. Counts are off all that time.
+Two things are not part of the 2 seconds: the time you take to read and answer `enable`, and the receiver's answers to `delete`. Each deletion request waits for an answer for at most 10 seconds, and all requests of one `delete` together for at most 30. A `204` within that time confirms the deletion at the receiver, however slow it was. Exit code 0 also needs the rest to be done on this machine: every confirmed code removed, no other process that may still send, and no files of a killed command left. A code that was not confirmed by then stays on this machine, and you can run `delete` again. Counts are off all that time, unless you turn them on again meanwhile.
 
 A process that died while it had the lock can hold up `reset`, `enable` and the deletion request for up to 5 seconds. After that the next command clears the lock.
 
@@ -177,11 +190,13 @@ What you accept covers what you were shown. If a later release changes the recip
 
 ## What is kept on this machine
 
-While counts are on, while a choice that no longer counts is still there, a deletion is unconfirmed, the clean-up after a `410` or a `delete` could not finish, a process [may still send](#what-at-once-means), or one was killed while it changed these files: `~/.local/state/pylot-devboxes/analytics` in the home directory of your operating system account, whatever `HOME`, `XDG_STATE_HOME` or `PYLOT_DEVBOXES_STATE_DIR` say. The files are readable by you alone:
+While counts are on, while a choice that no longer counts is still there, a deletion is unconfirmed, the clean-up after a `410` or a `delete` could not finish, a process [may still send](#what-at-once-means), or one was killed while it changed these files: the directory `~/.local/state/pylot-devboxes/analytics` in the home directory of your operating system account, whatever `HOME`, `XDG_STATE_HOME` or `PYLOT_DEVBOXES_STATE_DIR` say. In two cases there is also a directory `analytics.removed-…` beside it. `disable` and the end of a confirmed `delete` first give the directory such a name, and then remove it. If one is killed in between, it stays, with all files that were not removed yet. These can include `state.json` with the deletion codes, and its key. Counts are off all the same. `status` names every such directory, also while counts are on again, and `disable` removes it and prints each code in it. The other case is a process that [may still send](#what-at-once-means).
+
+The files are readable by you alone:
 
 - `state.json` has what you accepted, the name of its key file, the secret and when it was made, earlier secrets, the day's summary, when each stage last failed and last succeeded that day, the time of the first start attempt, whether there was a useful result, the time of the last `reset`, digests of the turns, commands and boots that started here and have not been seen to end, with a moment just before each was asked for, and digests of the last 2,048 results and operations counted, with the day of each. These digests are never sent. They stay through a new day and a new identifier. A `reset` forgets those still going, which then never count, and keeps those counted, so that a repeat is not counted twice while it is in the list. That a result never makes a second useful day does not depend on the list, but on the time it ended.
 - `enrollment.key-…` is a random key in a file with a random name, made by `enable`, and a new one by each `reset`. It seals what you accepted to this home directory, this user and this `enable` or `reset`. So no two of them are the same, even within one millisecond, and what an earlier one left does not count. It is there while counts are on, and from the moment you typed the code of an `enable` that is then stored or given up. For a moment there can be two: a `reset` removes the last one after it has stored its own. `disable` and `delete` remove [every one](#commands-that-overlap), and without it counts are off.
-- `deleted-…` is an empty file that is there only after the receiver said that the identifier in its name was deleted, and until the choice is removed. `lock`, and a file whose name ends in `.tmp`, are there for the moment in which a process changes these files. If one is killed just then, such a file or its key can stay. `disable` removes it, and if nothing else is there, `status` says so.
+- `deleted-…` is an empty file that is there only after the receiver said that the identifier in its name was deleted, and until the choice is removed. `lock`, and a file whose name ends in `.tmp`, are there for the moment in which a process changes these files. If one is killed just then, such a file or its key can stay. `disable` removes it, and `status` names the directory.
 - `sending-…` is there only while a command or MCP server sends, or was killed or suspended while it did. Its name has the number of that process. It holds when that process started, which start of the system that was in, on Linux also the container's process space, and a digest of the machine's name and id. None of that is ever sent. One that a killed process left behind is removed by the next command that sends, or by the next `disable`, `delete`, `reset` or `enable`. If `disable` or `delete` has to leave one, it is in a directory `analytics.removed-…` beside this one, with nothing else, and `status` shows it.
 - `deleting.json` has the codes of deletions the receiver has not confirmed, and the receiver each belongs to. It is the one file that can be written without your consent to counts: after `delete --code` it holds the code you passed, and nothing else about you or this machine. Nothing is counted because of it, and it is used only when you run `delete`. It is gone after the last confirmed deletion, or after `disable`.
 
