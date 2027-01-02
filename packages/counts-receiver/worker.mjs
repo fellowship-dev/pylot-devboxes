@@ -91,8 +91,9 @@ async function read(request, env, query) {
  * `{}` reads the gate and `{"open"}` opens or closes it. `{"hold"}` closes it for
  * one restore or migration, and answers with the generation in `changes`. From
  * then on only that generation is heard: `copy` keeps the deletion records in the
- * gate's object, `sending` says that a restore is about to be sent and needs that
- * copy, `ready` that the work in the database is confirmed, and after that `open`.
+ * gate's object, and with "complete" says that the wait for earlier work is over.
+ * `sending` says that a restore is about to be sent and needs the complete copy,
+ * `ready` that the work in the database is confirmed, and after that `open`.
  */
 async function setGate(request, env) {
   const body = await readBody(request);
@@ -102,9 +103,11 @@ async function setGate(request, env) {
     || Number.isSafeInteger(body?.generation) && (
       hasExactly(body, ["open", "generation"]) && body.open === true
       || ["copy", "sending", "ready"].some(key => hasExactly(body, [key, "generation"]) && body[key] === true)
+      || hasExactly(body, ["copy", "generation"]) && body.copy === "complete"
       || hasExactly(body, ["hold", "generation"]) && HOLDS.includes(body.hold));
   if (!valid) return 400;
   const { copy, ...change } = body;
+  if (copy === "complete") change.complete = Math.floor(Date.now() / 1000); // when the look begins, not when it ends
   const state = await gate(env, copy ? { ...change, records: await deletions(env) } : change);
   return state ? json(state) : 409;
 }

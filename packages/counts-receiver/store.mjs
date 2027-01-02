@@ -178,8 +178,11 @@ export async function settle(env) {
 
 /** The daily schedule. Logs are off, so its mark is how an operator sees that it works. */
 export async function maintain(env) {
-  await settle(env);
-  await gate(env, { expire: true }); // the copy a restore holds ends like the records it was made from
+  try {
+    await settle(env);
+  } finally {
+    await gate(env, { expire: true }); // the gate's object does this by itself too, in case its alarm was lost
+  }
   await env.DB.prepare("INSERT OR REPLACE INTO counters (day, name, n) VALUES (?1, 'maintenance', 1)").bind(utcDay()).run();
 }
 
@@ -190,26 +193,29 @@ export async function maintain(env) {
 //
 // A row can be older than a rule in payload.mjs. So what the figures promise about
 // each other is made true here, whatever the rows say: a useful day is a ready one,
-// and a time counts only on a useful day.
-const USEFUL = "(useful_command | useful_turn | artifact)";
+// and a time counts only on a useful day. SQLite also keeps a value of another type
+// than its column's, so a yes is exactly 1 and a day is a real date or none.
+const USEFUL = "(d.useful_command IS 1 OR d.useful_turn IS 1 OR d.artifact IS 1)";
 const PER_INSTALL = `SELECT d.id AS id, COALESCE(l.label, 'unlabelled') AS cohort,
     MIN(d.start) AS start, MIN(d.install) AS install,
     substr(MAX(d.day || d.fail_stage), 11) AS fail_stage,
     MAX(d.route & 1) | MAX(d.route & 2) | MAX(d.route & 4) AS route,
     MAX(d.surface & 1) | MAX(d.surface & 2) AS surface,
     MAX(d.mcp_ops) AS mcp_ops, MAX(CASE WHEN ${USEFUL} THEN d.ttfu ELSE 0 END) AS ttfu,
-    MAX(d.create_attempted) AS create_attempted, MAX(d.ready | ${USEFUL}) AS ready, MAX${USEFUL} AS useful,
-    MAX(d.artifact) AS artifact, MAX(d.cleanup) AS cleanup, MIN(d.first_useful) AS first_useful,
+    MAX(d.create_attempted IS 1) AS create_attempted, MAX(d.ready IS 1 OR ${USEFUL}) AS ready, MAX${USEFUL} AS useful,
+    MAX(d.artifact IS 1) AS artifact, MAX(d.cleanup IS 1) AS cleanup,
+    MIN(CASE WHEN d.first_useful IS date(d.first_useful) THEN d.first_useful END) AS first_useful,
     MAX(${USEFUL} AND d.day > d.first_useful AND d.day <= date(d.first_useful, '+${RETURN_DAYS} days')) AS returned
   FROM days d LEFT JOIN labels l ON l.id = d.id
-  WHERE d.day BETWEEN ?1 AND ?2 GROUP BY d.id`;
+  WHERE d.day BETWEEN ?1 AND ?2 AND d.day IS date(d.day) GROUP BY d.id`;
 
 // The same for a value that is no longer, or never was, in its list. An identifier
-// whose beginning is not known is not counted as a first enrollment.
+// whose beginning is not known is not counted as a first enrollment, and one with a
+// label that is not known is not counted as an outsider's.
 const listed = (key, value, otherwise) => ENUMS[key].includes(value) ? value : otherwise;
-const within = (key, i) => Math.min(Math.max(i, 0), ENUMS[key].length - 1);
+const within = (key, i) => Number.isSafeInteger(i) ? Math.min(Math.max(i, 0), ENUMS[key].length - 1) : 0;
 const inLists = row => ({
-  ...row, start: listed("start", row.start, "rotation"), install: listed("install", row.install, "unknown"),
+  ...row, cohort: COHORTS.includes(row.cohort) ? row.cohort : "internal", start: listed("start", row.start, "rotation"), install: listed("install", row.install, "unknown"),
   fail_stage: listed("fail_stage", row.fail_stage, "unknown"), mcp_ops: within("mcp_ops", row.mcp_ops), ttfu: within("ttfu", row.ttfu),
 });
 const FUNNEL = ["create_attempted", "ready", "useful", "artifact", "cleanup"];
@@ -247,7 +253,7 @@ export async function readout(env, cohort) {
   };
   const first = enrolled.filter(row => row.useful && row.first_useful >= from);
 
-  const marks = (await env.DB.prepare("SELECT day, name, n FROM counters ORDER BY day").all()).results;
+  const marks = (await env.DB.prepare("SELECT day, name, n FROM counters WHERE day IS date(day) ORDER BY day").all()).results;
   const gaps = [...GAPS];
   for (const name of ["new_ids", "writes"]) {
     const full = marks.filter(mark => mark.name === name && mark.n > CAPS[name]);

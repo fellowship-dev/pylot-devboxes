@@ -10,13 +10,19 @@ crypto.subtle.timingSafeEqual = (a, b) => timingSafeEqual(Buffer.from(a), Buffer
 
 const schema = readFileSync(new URL("schema.sql", import.meta.url), "utf8");
 
+/** D1 gives every integer as a JavaScript number, also one too large to be exact. Node would throw. */
+function rowsOf(statement, values) {
+  statement.setReadBigInts(true);
+  return statement.all(...values).map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, typeof value === "bigint" ? Number(value) : value])));
+}
+
 function d1() {
   const db = new DatabaseSync(":memory:");
   db.exec(schema);
   const statement = (sql, values = []) => {
     const run = () => {
       const before = db.prepare("SELECT total_changes() AS n").get().n;
-      const results = db.prepare(sql).all(...values).map(row => ({ ...row }));
+      const results = rowsOf(db.prepare(sql), values);
       return { success: true, results, meta: { changes: db.prepare("SELECT total_changes() AS n").get().n - before } };
     };
     return { sql, values, execute: run, bind: (...next) => statement(sql, next), run: async () => run(), all: async () => run(), first: async () => run().results[0] ?? null };
@@ -34,7 +40,7 @@ function d1() {
         throw error;
       }
     },
-    query: (sql, ...values) => db.prepare(sql).all(...values).map(row => ({ ...row })),
+    query: (sql, ...values) => rowsOf(db.prepare(sql), values),
   };
 }
 
@@ -60,11 +66,15 @@ function kv() {
 
 function gates() {
   const objects = new Map(), stored = new Map();
-  const create = () => {
-    return new Gate({ storage: { kv: { get: key => stored.get(key), put: (key, value) => { stored.set(key, structuredClone(value)); }, delete: key => stored.delete(key) } } });
-  };
-  return {
-    failing: false, stored,
+  const made = {
+    failing: false, full: false, stored, alarm: null,
+    /** Runs the object's alarm as often as it is due, as Cloudflare would. */
+    async ring() {
+      while (made.alarm !== null && made.alarm <= Date.now()) {
+        made.alarm = null;
+        await objects.get("gate").alarm();
+      }
+    },
     idFromName: name => name,
     get(id) {
       if (!objects.has(id)) objects.set(id, create());
@@ -74,6 +84,28 @@ function gates() {
       } };
     },
   };
+  const create = () => new Gate({ storage: {
+    kv: {
+      get: key => structuredClone(stored.get(key)),
+      put: (key, value) => {
+        if (made.full && key === "copy") throw new Error("The value is too large");
+        stored.set(key, structuredClone(value));
+      },
+      delete: key => stored.delete(key),
+    },
+    transactionSync(work) {
+      const before = new Map(stored);
+      try {
+        return work();
+      } catch (error) {
+        stored.clear();
+        for (const [key, value] of before) stored.set(key, value);
+        throw error;
+      }
+    },
+    async setAlarm(at) { made.alarm = at; },
+  } });
+  return made;
 }
 
 function limiter() {

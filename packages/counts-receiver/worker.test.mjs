@@ -313,6 +313,8 @@ test("an answer that was under way when the gate closed is not given, even if it
 });
 
 const gateAnswer = async change => { const r = await admin(env, "/v1/admin/gate", change); return r.status === 200 ? r.json() : r.status; };
+/** What the operator does before a restore: waits for earlier work to end, and then copies. */
+const copyAll = generation => { mock.timers.setTime(Date.now() + 60_000); return gateAnswer({ copy: "complete", generation }); };
 
 test("a restore holds the gate: nobody else can open it, close it or start another restore", async () => {
   await send(1);
@@ -328,8 +330,8 @@ test("a restore holds the gate: nobody else can open it, close it or start anoth
   assert.deepEqual(await gateAnswer({}), held);
   assert.deepEqual([await send(1), await readoutStatus()], [503, 503]);
 
-  assert.equal((await gateAnswer({ copy: true, generation: 1 })).hold.copied, 0);
-  assert.deepEqual(await gateAnswer({ ready: true, generation: 1 }), { ...held, hold: { ...held.hold, ready: true, copied: 0 } });
+  assert.equal((await copyAll(1)).hold.copied, 0);
+  assert.deepEqual(await gateAnswer({ ready: true, generation: 1 }), { ...held, hold: { ...held.hold, ready: true, copied: 0, copy_complete: true } });
   for (const change of refused.slice(0, 7)) assert.equal(await gateAnswer(change), 409, JSON.stringify(change));
   assert.deepEqual([await send(1), await readoutStatus()], [503, 503]);
   assert.deepEqual(await gateAnswer({ open: true, generation: 1 }), { open: true, changes: 2 });
@@ -345,7 +347,7 @@ test("whoever looked at the gate before a restore cannot open it during or after
   const { changes: seen } = await gateAnswer({ open: false }); // an operator begins to verify
   const { changes: generation } = await gateAnswer({ hold: "restore" });
   assert.equal(await gateAnswer({ open: true, generation: seen }), 409);
-  await gateAnswer({ copy: true, generation });
+  await copyAll(generation);
   await gateAnswer({ ready: true, generation });
   assert.equal(await gateAnswer({ open: true, generation: seen }), 409);
   await gateAnswer({ open: true, generation });
@@ -360,13 +362,13 @@ test("an abandoned restore can be taken over by its number after ten minutes, by
   assert.equal(await gateAnswer({ hold: "restore", generation: 0 }), 409); // nothing to take over
   assert.deepEqual(await gateAnswer({}), { open: true, changes: 0 });
   await gateAnswer({ hold: "restore" });
-  await gateAnswer({ copy: true, generation: 1 });
+  await copyAll(1);
   mock.timers.setTime(START + 599_000);
   assert.equal(await gateAnswer({ hold: "restore", generation: 1 }), 409);
   mock.timers.setTime(START + 600_000);
   assert.equal(await gateAnswer({ hold: "restore" }), 409); // not without the number
   assert.equal(await gateAnswer({ open: true, generation: 1 }), 409); // and time alone opens nothing
-  const taken = { open: false, changes: 2, hold: { for: "restore", ready: false, since: START / 1000 + 600, copied: 0 } };
+  const taken = { open: false, changes: 2, hold: { for: "restore", ready: false, since: START / 1000 + 600, copied: 0, copy_complete: true } };
   assert.deepEqual(await gateAnswer({ hold: "restore", generation: 1 }), taken);
   assert.equal(await gateAnswer({ hold: "restore", generation: 1 }), 409);
   for (const change of [{ ready: true, generation: 1 }, { open: true, generation: 1 }, { open: true, generation: 2 }]) {
@@ -378,28 +380,104 @@ test("an abandoned restore can be taken over by its number after ten minutes, by
 
 const copyOf = async generation => { const r = await admin(env, "/v1/admin/gate/copy", { generation }); return r.status === 200 ? r.json() : r.status; };
 
+const forward = { sending: true, ready: true, open: true };
+const refuses = async (generation, changes = Object.keys(forward)) => {
+  for (const key of changes) assert.equal(await gateAnswer({ [key]: true, generation }), 409, key);
+};
+
 test("no restore is sent, and no restore's gate opens, without the deletion records from before it", async () => {
   await gateAnswer({ hold: "restore" });
-  const closed = async () => {
-    assert.equal(await copyOf(1), 409);
-    for (const change of [{ sending: true, generation: 1 }, { ready: true, generation: 1 }, { open: true, generation: 1 }]) {
-      assert.equal(await gateAnswer(change), 409, JSON.stringify(change));
-    }
-  };
+  const closed = async () => { assert.equal(await copyOf(1), 409); await refuses(1); };
   await closed();
-  env.DELETED.failing = true; // the records cannot all be listed, so there is no copy
-  assert.equal(await gateAnswer({ copy: true, generation: 1 }), 503);
-  env.DELETED.failing = false;
-  env.DB.query("INSERT INTO deleted VALUES ('a', '2027-04-10')"); // nor with one whose end is not known
-  assert.equal(await gateAnswer({ copy: true, generation: 1 }), 503);
-  env.DB.query("DELETE FROM deleted");
+  mock.timers.setTime(START + 60_000);
+  for (const copy of [true, "complete"]) {
+    env.DELETED.failing = true; // the records cannot all be listed, so there is no copy
+    assert.equal(await gateAnswer({ copy, generation: 1 }), 503);
+    env.DELETED.failing = false;
+    env.DB.query("INSERT INTO deleted VALUES ('a', '2027-04-10')"); // nor with one whose end is not known
+    assert.equal(await gateAnswer({ copy, generation: 1 }), 503);
+    env.DB.query("DELETE FROM deleted");
+  }
   await closed();
   mock.timers.setTime(START + 600_000);
   await gateAnswer({ hold: "restore", generation: 1 }); // a take-over makes none either
-  assert.equal(await gateAnswer({ ready: true, generation: 2 }), 409);
+  await refuses(2);
   assert.equal(await gateAnswer({ copy: true, generation: 1 }), 409);
-  assert.equal((await gateAnswer({ copy: true, generation: 2 })).hold.copied, 0);
-  for (const change of ["sending", "ready", "open"]) assert.notEqual(await gateAnswer({ [change]: true, generation: 2 }), 409, change);
+  assert.equal((await copyAll(2)).hold.copied, 0);
+  for (const change of Object.keys(forward)) assert.notEqual(await gateAnswer({ [change]: true, generation: 2 }), 409, change);
+});
+
+test("a copy made before the wait for earlier work is not enough, whoever holds the gate", async () => {
+  await send(1); await send(2);
+  const saved = snapshot(), until = START / 1000 + 40 * 86_400;
+  await post(env, "/v1/delete", { secret: secret(1) });
+  await gateAnswer({ hold: "restore" });
+  assert.deepEqual((await gateAnswer({ copy: true, generation: 1 })).hold, { for: "restore", ready: false, since: START / 1000, copied: 1 });
+  await refuses(1);
+  mock.timers.setTime(START + 59_999);
+  assert.equal(await gateAnswer({ copy: "complete", generation: 1 }), 409); // the object itself knows that it is too early
+  // A deletion that had passed the gate is written now. KV does not list it yet, and the first operator is never seen again.
+  env.DB.query("DELETE FROM days WHERE id = ?", idOf(2));
+  env.DB.query("INSERT INTO deleted VALUES (?, ?)", idOf(2), until);
+  mock.timers.setTime(START + 600_000);
+  const taken = (await gateAnswer({ hold: "restore", generation: 1 })).hold;
+  assert.deepEqual([taken.copied, "copy_complete" in taken], [1, false]);
+  await refuses(2);
+  assert.equal(await gateAnswer({ copy: "complete", generation: 2 }), 409); // the next operator waits too
+  assert.deepEqual((await copyAll(2)).hold.copied, 2);
+  mock.timers.setTime(START + 1_300_000);
+  assert.equal((await gateAnswer({ hold: "restore", generation: 2 })).hold.copy_complete, true); // and this stays known
+  assert.notEqual(await gateAnswer({ sending: true, generation: 3 }), 409);
+  restore(saved);
+  env.DELETED.entries.clear();
+  assert.deepEqual(await copyOf(3), { [idOf(1)]: until, [idOf(2)]: until });
+});
+
+test("a look that began before the wait was over, or after a restore was sent, does not complete the copy", async () => {
+  await gateAnswer({ hold: "restore" });
+  mock.timers.setTime(START + 59_000);
+  const list = env.DELETED.list;
+  env.DELETED.list = function (...args) { mock.timers.setTime(START + 90_000); return list.apply(this, args); }; // it takes long
+  assert.equal(await gateAnswer({ copy: "complete", generation: 1 }), 409);
+  env.DELETED.list = list;
+  await gateAnswer({ copy: "complete", generation: 1 });
+  await gateAnswer({ sending: true, generation: 1 });
+  assert.equal(await gateAnswer({ copy: "complete", generation: 1 }), 409);
+  assert.equal((await gateAnswer({ copy: true, generation: 1 })).hold.copy_complete, true); // adding to it is allowed
+});
+
+test("the state never speaks of a copy that could not be stored, and nothing goes on without the copy itself", async () => {
+  await send(1);
+  await post(env, "/v1/delete", { secret: secret(1) });
+  await gateAnswer({ hold: "restore" });
+  const before = await gateAnswer({});
+  env.GATE.full = true;
+  for (const copy of [() => gateAnswer({ copy: true, generation: 1 }), () => copyAll(1)]) assert.equal(await copy(), 503);
+  assert.deepEqual(await gateAnswer({}), before);
+  await refuses(1);
+  env.GATE.full = false;
+  await copyAll(1);
+  await gateAnswer({ ready: true, generation: 1 });
+  const copy = env.GATE.stored.get("copy");
+  env.GATE.stored.delete("copy");
+  assert.equal(await copyOf(1), 409);
+  await refuses(1);
+  env.GATE.stored.set("copy", copy);
+  assert.equal((await gateAnswer({ open: true, generation: 1 })).open, true);
+});
+
+test("a migration needs a copy only once somebody began to restore in it", async () => {
+  await gateAnswer({ hold: "migration" });
+  await refuses(1, ["sending"]);
+  await gateAnswer({ ready: true, generation: 1 });
+  await gateAnswer({ copy: true, generation: 1 }); // a restore under the migration's hold began, and stopped
+  await refuses(1);
+  await copyAll(1);
+  await gateAnswer({ ready: true, generation: 1 });
+  assert.equal((await gateAnswer({ open: true, generation: 1 })).open, true);
+  await gateAnswer({ hold: "migration" });
+  await gateAnswer({ ready: true, generation: 3 });
+  assert.equal((await gateAnswer({ open: true, generation: 3 })).open, true);
 });
 
 test("the deletion records from before a restore survive it and the operator who made them", async () => {
@@ -415,7 +493,7 @@ test("the deletion records from before a restore survive it and the operator who
   assert.equal(state.hold.copied, 2);
   assert.doesNotMatch(JSON.stringify(await gateAnswer({})), /[0-9a-f]{32}/); // the state of the gate names nobody
   env.DB.query("UPDATE deleted SET until = ? WHERE id = ?", until + 3, idOf(2)); // what was under way ends later
-  await gateAnswer({ copy: true, generation: 1 });
+  await copyAll(1);
   await gateAnswer({ sending: true, generation: 1 });
   restore(saved);
   assert.equal((await gateAnswer({ copy: true, generation: 1 })).hold.copied, 2); // KV has the earlier expiry, and a look only adds
@@ -437,8 +515,8 @@ test("the deletion records from before a restore survive it and the operator who
 
 test("a restore that was sent stays on record until it is confirmed, whoever holds the gate", async () => {
   await gateAnswer({ hold: "migration" });
-  await gateAnswer({ copy: true, generation: 1 });
-  const sent = { generation: 1, at: START / 1000 };
+  await copyAll(1);
+  const sent = { generation: 1, at: START / 1000 + 60 };
   assert.deepEqual((await gateAnswer({ sending: true, generation: 1 })).hold.sent, sent);
   mock.timers.setTime(START + 600_000);
   assert.deepEqual((await gateAnswer({ hold: "restore", generation: 1 })).hold.sent, sent);
@@ -451,25 +529,59 @@ test("a restore that was sent stays on record until it is confirmed, whoever hol
   assert.deepEqual([again.hold.ready, again.hold.sent.generation, await gateAnswer({ open: true, generation: 3 })], [false, 3, 409]);
 });
 
-test("the copy of the deletion records ends like the records, also while the gate stays closed", async () => {
+test("the gate's object removes an expired record within an hour by itself, also while KV and D1 fail", async () => {
+  const held = () => Object.keys(env.GATE.stored.get("copy") ?? {}).sort();
   await post(env, "/v1/delete", { secret: secret(1) });
   mock.timers.setTime(START + DAY);
   await post(env, "/v1/delete", { secret: secret(2) });
   await gateAnswer({ hold: "restore" });
-  await runSchedule(env);
-  assert.deepEqual([...env.GATE.stored.keys()], ["gate"]);
-  await gateAnswer({ copy: true, generation: 1 });
-  mock.timers.setTime(START + 40 * DAY - 1);
-  await runSchedule(env);
-  assert.deepEqual(Object.keys(env.GATE.stored.get("copy")).sort(), [idOf(1), idOf(2)].sort());
+  assert.equal(env.GATE.alarm, null);
+  await copyAll(1);
+  env.DELETED.failing = true;
+  const { DB } = env;
+  env.DB = { prepare() { throw new Error("D1 is down"); } };
+  const reach = async time => { // as time passes, hour by hour
+    while (Date.now() < time) { mock.timers.setTime(Math.min(Date.now() + 3_600_000, time)); await env.GATE.ring(); }
+  };
+  await reach(START + 40 * DAY - 1);
+  assert.deepEqual(held(), [idOf(1), idOf(2)].sort());
   mock.timers.setTime(START + 40 * DAY);
-  assert.deepEqual(Object.keys(await copyOf(1)), [idOf(2)]); // not given even before the schedule
-  await runSchedule(env);
-  assert.deepEqual(Object.keys(env.GATE.stored.get("copy")), [idOf(2)]);
-  mock.timers.setTime(START + 41 * DAY);
-  await runSchedule(env);
-  assert.deepEqual(env.GATE.stored.get("copy"), {});
+  assert.deepEqual(Object.keys(await copyOf(1)), [idOf(2)]); // not given from its very second
+  await reach(START + 40 * DAY + 3_600_000);
+  assert.deepEqual(held(), [idOf(2)]); // and gone within the hour
+  await reach(START + 41 * DAY + 3_600_000);
+  assert.deepEqual([held(), env.GATE.alarm], [[], null]); // nothing is left to come back for
   assert.deepEqual((await gateAnswer({})).hold.copied, 2); // the count is not about anyone
+  env.DB = DB;
+  env.DELETED.failing = false;
+  await gateAnswer({ ready: true, generation: 1 }); // all expired is still a copy
+  assert.equal((await gateAnswer({ open: true, generation: 1 })).open, true);
+});
+
+test("the daily schedule also removes expired records from the gate's copy, and starts a lost alarm again", async () => {
+  await post(env, "/v1/delete", { secret: secret(1) });
+  await gateAnswer({ hold: "restore" });
+  await runSchedule(env);
+  assert.deepEqual([...env.GATE.stored.keys()], ["gate"]); // it makes no copy
+  await copyAll(1);
+  env.GATE.alarm = null;
+  env.DELETED.failing = true;
+  mock.timers.setTime(START + 39 * DAY);
+  await assert.rejects(runSchedule(env));
+  assert.equal(env.GATE.alarm, Date.now() + 3_600_000);
+  mock.timers.setTime(START + 40 * DAY);
+  await assert.rejects(runSchedule(env));
+  assert.deepEqual(env.GATE.stored.get("copy"), {});
+});
+
+test("an alarm that rings after the gate opened does nothing", async () => {
+  await gateAnswer({ hold: "restore" });
+  await copyAll(1);
+  await gateAnswer({ ready: true, generation: 1 });
+  await gateAnswer({ open: true, generation: 1 });
+  mock.timers.setTime(START + DAY);
+  await env.GATE.ring();
+  assert.deepEqual([[...env.GATE.stored.keys()], env.GATE.alarm], [["gate"], null]);
 });
 
 test("rows of the earlier tables move into the present ones, and nothing ends earlier than it did", () => {
@@ -766,6 +878,75 @@ test("whatever rows are stored, the figures of a readout agree", async () => {
   for (const [what, n] of Object.entries(seen)) assert.ok(n > 30, `${what}: ${n}`);
 });
 
+test("whatever SQLite can hold in a column, the readout has its keys and its figures agree", async () => {
+  const { random, pick, often } = chooser(20_270_103);
+  // SQLite keeps a value that does not convert to the column's type as it is.
+  const odd = [0.5, -0.5, 1.5, 4.5, -1, 2, 7, 99, 2 ** 31, 2n ** 60n, -(2n ** 60n), 1e300, -1e300, Infinity, -Infinity, "", "abc", "1x", "2027-03-01", "__proto__", "undefined", Buffer.from([1, 2]), Buffer.alloc(0)];
+  const loose = read("schema.sql").match(/CREATE TABLE IF NOT EXISTS days[^;]*;/)[0].replaceAll(" NOT NULL", "");
+  const seen = { odd_ordinal: 0, odd_boolean: 0, odd_bits: 0, odd_day: 0, odd_first_useful: 0, null: 0, label: 0, counter: 0, useful: 0, mature: 0 };
+  const ordinary = { start: ENUMS.start, install: ENUMS.install, fail_stage: ENUMS.fail_stage, route: [0, 1, 2, 4, 7], surface: [1, 2, 3], mcp_ops: [0, 1, 2, 3, 4], ttfu: [0, 1, 2, 3, 4, 5, 6], ...Object.fromEntries(BOOLEANS.map(key => [key, [0, 1]])) };
+  for (let round = 0; round < 400; round++) {
+    env = makeEnv();
+    const nulls = round % 4 === 0; // the tables refuse NULL, but the readout does not rely on that
+    if (nulls) { env.DB.query("DROP TABLE days"); env.DB.query(loose); }
+    const value = (key, good) => {
+      if (often(0.75)) return pick(good);
+      const bad = nulls && often(0.3) ? null : pick(odd);
+      seen.null += bad === null;
+      seen.odd_ordinal += key === "mcp_ops" || key === "ttfu";
+      seen.odd_boolean += BOOLEANS.includes(key);
+      seen.odd_bits += key === "route" || key === "surface";
+      return bad;
+    };
+    for (let i = Math.floor(random() * 14); i >= 0; i--) {
+      const near = daysAgo(Math.floor(random() * 30)), oddDay = often(0.1), oddFirst = often(0.3);
+      seen.odd_day += oddDay;
+      seen.odd_first_useful += oddFirst;
+      storeRow({
+        id: idOf(Math.floor(random() * 6)), day: oddDay ? pick([near + "x", near + " 10:00", near.slice(0, 7), "zzz", "", "now", 5, Buffer.from(near)]) : near,
+        ...Object.fromEntries(Object.entries(ordinary).map(([key, good]) => [key, value(key, good)])),
+        first_useful: oddFirst ? pick([...odd, "now", "2027-02-30", "9999-99-99", near + "x"]) : often(0.4) ? null : daysAgo(Math.floor(random() * 34)),
+      });
+    }
+    for (const n of [0, 1, 2]) {
+      if (often(0.5)) continue;
+      const label = pick(["synthetic", "internal", "friend", "", "all", "__proto__", Buffer.from("internal")]);
+      seen.label += !["synthetic", "internal"].includes(label);
+      env.DB.query("INSERT INTO labels VALUES (?, ?, ?)", idOf(n), label, START);
+    }
+    if (often(0.5)) {
+      seen.counter++;
+      env.DB.query("INSERT INTO counters VALUES (?, ?, ?)", pick(["zzz", "9".repeat(900), "now", today()]), pick(["writes", "maintenance", "new_ids"]), pick(odd));
+    }
+    for (const cohort of ["unlabelled", "internal", "synthetic"]) {
+      const result = await readout(env, cohort);
+      assertAgrees(result, `round ${round}, ${cohort}`);
+      assert.ok(result.coverage_gaps.every(text => typeof text === "string" && text.length <= 400));
+      seen.useful += result.funnel.useful > 0;
+      seen.mature += result.return.mature_with_useful > 0;
+    }
+    const all = await readout(env, "all");
+    assert.equal(all.installs.observed, Object.values(all.labels).reduce((a, b) => a + b, 0)); // each one is in exactly one cohort
+  }
+  for (const [what, n] of Object.entries(seen)) assert.ok(n > 30, `${what}: ${n}`);
+});
+
+test("a stored value of another kind counts as what it is not known to be", async () => {
+  const plain = { day: today(), start: "enrollment", install: "new_profile", route: 1, surface: 1, create_attempted: 1, ready: 1, useful_command: 1, useful_turn: 0, artifact: 0, cleanup: 0, fail_stage: "none", mcp_ops: 1, ttfu: 1, first_useful: today() };
+  storeRow({ ...plain, id: idOf(1), mcp_ops: 0.5, ttfu: 0.5 });
+  storeRow({ ...plain, id: idOf(2), mcp_ops: 2n ** 60n, ttfu: "abc", first_useful: "zzz" });
+  storeRow({ ...plain, id: idOf(3), useful_command: 0.5, artifact: "yes", cleanup: 2, mcp_ops: 99 });
+  storeRow({ ...plain, id: idOf(4), day: daysAgo(3) + "x" }); // no day, so in no window
+  storeRow({ ...plain, id: idOf(5) });
+  env.DB.query("INSERT INTO labels VALUES (?, 'friend', ?)", idOf(5), START); // somebody marked it, so it is no outsider
+  const result = await readout(env);
+  assertAgrees(result, "values of another kind");
+  assert.deepEqual(result.mcp.ops_buckets, { "0": 2, "1": 0, "2_5": 0, "6_20": 0, "21_plus": 1 });
+  assert.deepEqual([result.ttfu.none, result.ttfu.le2m], [3, 0]);
+  assert.deepEqual(result.funnel, { create_attempted: 3, ready: 3, useful: 2, artifact: 0, cleanup: 0 });
+  assert.deepEqual([result.return.not_yet_mature, result.labels], [1, { unlabelled: 3, internal: 1, synthetic: 0 }]);
+});
+
 test("no sequence of accepted reports makes the figures of a readout disagree", async () => {
   const { random, pick, often } = chooser(20_270_101);
   const seen = { accepted: 0, refused: 0, expired: 0, timed: 0, tight: 0, returned: 0 };
@@ -861,7 +1042,7 @@ test("private operations need their own token", async () => {
   for (const bad of [{ open: "false" }, { open: null }, { open: 0 }, { open: true, id: idOf(1) }, { closed: true }, [], "x", null,
     { generation: 0 }, { open: true, generation: "0" }, { open: true, generation: null }, { open: false, generation: 0 }, { ready: true },
     { ready: false, generation: 0 }, { hold: "other" }, { hold: true }, { hold: "restore", generation: 0.5 }, { hold: "restore", open: true },
-    { copy: true }, { copy: false, generation: 0 }, { copy: { a: 1 }, generation: 0 }, { sending: true }, { records: {}, generation: 0 }, { copied: 0, generation: 0 }, { read: true, generation: 0 }, { expire: true }]) {
+    { copy: true }, { copy: false, generation: 0 }, { copy: "complete" }, { copy: "other", generation: 0 }, { sending: "complete", generation: 0 }, { complete: 0, generation: 0 }, { copy_complete: true, generation: 0 }, { copy: { a: 1 }, generation: 0 }, { sending: true }, { records: {}, generation: 0 }, { copied: 0, generation: 0 }, { read: true, generation: 0 }, { expire: true }]) {
     assert.equal((await admin(env, "/v1/admin/gate", bad)).status, 400, JSON.stringify(bad));
   }
   for (const bad of [{}, { generation: "0" }, { generation: null }, { generation: 0, read: true }, []]) assert.equal((await admin(env, "/v1/admin/gate/copy", bad)).status, 400);
@@ -905,7 +1086,7 @@ test("daily limits stop storage, and say so in the readout", async () => {
   assert.equal(await send(3), 204);
 });
 
-test("the daily limit on deletions never refuses an install that has rows", async () => {
+test("the daily limit refuses only a deletion for an identifier with no rows, no label and no deletion record", async () => {
   const remove = async n => (await post(env, "/v1/delete", { secret: secret(n) })).status;
   const counter = () => env.DB.query("SELECT n FROM counters WHERE name = 'deletions'")[0]?.n;
   for (const n of [1, 2, 3]) await send(n);
@@ -914,10 +1095,13 @@ test("the daily limit on deletions never refuses an install that has rows", asyn
   env.DB.query("UPDATE counters SET n = 998 WHERE name = 'deletions'");
   assert.deepEqual([await remove(50), await remove(2), counter()], [204, 204, 1_000]); // with rows or without
   assert.deepEqual([await remove(51), await remove(52)], [429, 429]);
-  assert.equal(await remove(3), 204);
+  assert.equal(await remove(3), 204); // the 1,001st and later, with rows: done, and not refused
   assert.deepEqual(rows(), []);
   assert.equal(await send(3), 410);
-  assert.equal(await remove(50), 204);
+  assert.equal(await remove(50), 204); // deleted already: nothing is left to do
+  await admin(env, "/v1/admin/label", { id: idOf(53), label: "synthetic" });
+  assert.equal(await remove(53), 204); // a label is stored about it too
+  assert.deepEqual([env.DB.query("SELECT * FROM labels"), counter()], [[], 1_001]);
   assert.equal(env.DELETED.entries.has("deleted:" + idOf(51)), false);
   mock.timers.setTime(START + DAY);
   assert.equal(await remove(51), 204);
