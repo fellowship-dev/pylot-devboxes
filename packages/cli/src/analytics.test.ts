@@ -1076,7 +1076,7 @@ describe("the public page", () => {
       expect(row, f.key).toBeDefined();
       if (/^[a-z0-9_]+(, [a-z0-9_]+)+$/.test(f.values)) for (const value of f.values.split(", ")) expect(row).toContain(`\`${value}\``);
     }
-    for (const text of [ANALYTICS_DISCLOSURE.recipient, ANALYTICS_DISCLOSURE.endpoint, "35 days", "30 more days", "65 days", "40 days", "Exact figures exist only in the receiver, where they expire with the rows", 'Every count is a range of five, for example "10 to 14"', "With fewer than 20 installations enrolled, nothing but the enrolled range is kept", "No breakdown that adds up to the total is kept", "it ends 13 days after that day", ...ANALYTICS_DISCLOSURE.limits]) expect(page).toContain(text);
+    for (const text of [ANALYTICS_DISCLOSURE.recipient, ANALYTICS_DISCLOSURE.endpoint, "35 days", "30 more days", "65 days", "40 days", "Exact figures exist only in the receiver, where they expire with the rows", 'Every count is a range of five, for example "10 to 14", or, from 10,000 up, "10,000 or more"', "With fewer than 20 installations enrolled, nothing but the enrolled range is kept", "No breakdown that adds up to the total is kept", "it ends 13 days after that day", ...ANALYTICS_DISCLOSURE.limits]) expect(page).toContain(text);
     expect(page).not.toMatch(/fewer than 5|under 5/i);
   });
 });

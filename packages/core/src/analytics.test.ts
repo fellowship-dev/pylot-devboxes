@@ -58,7 +58,7 @@ describe("the disclosure", () => {
     expect(d).toMatchObject({ recipient: "Fellowship (the Pylot maintainers)", infrastructure: "Cloudflare", endpoint: "https://pylot-counts.fellowshipdev.workers.dev/v1/day", schemaVersion: ANALYTICS_SCHEMA_VERSION });
     expect(d.purposes.length).toBeGreaterThan(0);
     for (const period of ["35 days", "30 more days", "65 days in all", "40 days"]) expect(d.retention).toContain(period);
-    for (const kept of ["exact figures exist only in the receiver, where they expire with the rows", 'every count in them is a range of five (for example "10 to 14")', "when fewer than 20 installations are enrolled they hold nothing but the enrolled range", "never hold a breakdown that adds up to the total"]) expect(d.retention).toContain(kept);
+    for (const kept of ["exact figures exist only in the receiver, where they expire with the rows", 'every count in them is a range of five (for example "10 to 14") or, from 10,000 up, "10,000 or more"', "when fewer than 20 installations are enrolled they hold nothing but the enrolled range", "never hold a breakdown that adds up to the total"]) expect(d.retention).toContain(kept);
     expect(d.retention).not.toMatch(/fewer than 5|under 5/);
     expect(d.fields).toHaveLength(ANALYTICS_FIELDS.length);
     ANALYTICS_FIELDS.forEach((f, i) => expect(d.fields[i]).toContain(`${f.key}: ${f.values}`));
@@ -66,7 +66,7 @@ describe("the disclosure", () => {
 
   it("is the text that was reviewed: another digest turns counts off for everyone who accepted this one", () => {
     // Change this only together with a reviewed change of the recipient, address, format, purposes, retention or fields.
-    expect(disclosureBinding(ANALYTICS_DISCLOSURE)).toBe("c35488a75d64fb24ff89a1deca46fdd8a4b7eae416a64a6e66be4aad597358eb");
+    expect(disclosureBinding(ANALYTICS_DISCLOSURE)).toBe("db541b083979540333eb893a4caa1c1820b8300042161f0e025a9db2716b06ff");
   });
 });
 

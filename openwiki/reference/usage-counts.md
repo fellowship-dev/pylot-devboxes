@@ -87,7 +87,7 @@ Cloudflare can recover any earlier state of the database for up to 30 more days,
 
 Exact figures exist only in the receiver, where they expire with the rows. Fellowship also keeps dated summaries in its private project records. They are not deleted. They hold no identifiers, and this is all they can hold:
 
-- Every count is a range of five, for example "10 to 14". No exact count and no percentage is kept.
+- Every count is a range of five, for example "10 to 14", or, from 10,000 up, "10,000 or more". No exact count and no percentage is kept.
 - With fewer than 20 installations enrolled, nothing but the enrolled range is kept.
 - From 20 on, they also have the ranges of installations that attempted a start, had a devbox ready, got a useful result, copied files out, stopped a devbox, used MCP operations, had their first useful day at least 14 days ago and came back for a second one, and of identifiers that began with a reset or a rotation.
 - No breakdown that adds up to the total is kept. Of failure stages, times to a first useful result and routes, only the name of the most common one is, and a stage or time only when at least five installations share it.
