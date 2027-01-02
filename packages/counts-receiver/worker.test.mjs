@@ -409,15 +409,18 @@ test("the deletion records from before a restore survive it and the operator who
   env.DB.query("UPDATE deleted SET until = until + 7 WHERE id = ?", idOf(1)); // the later expiry counts, in either store
   env.DB.query("UPDATE deleted SET until = until - 7 WHERE id = ?", idOf(2));
   env.DB.query("INSERT INTO deleted VALUES ('over', ?)", START / 1000);
-  const until = START / 1000 + 40 * 86_400, records = { [idOf(1)]: until + 7, [idOf(2)]: until };
+  const until = START / 1000 + 40 * 86_400, records = { [idOf(1)]: until + 7, [idOf(2)]: until + 3 };
   await gateAnswer({ hold: "restore" });
   const state = await gateAnswer({ copy: true, generation: 1 });
   assert.equal(state.hold.copied, 2);
   assert.doesNotMatch(JSON.stringify(await gateAnswer({})), /[0-9a-f]{32}/); // the state of the gate names nobody
+  env.DB.query("UPDATE deleted SET until = ? WHERE id = ?", until + 3, idOf(2)); // what was under way ends later
+  await gateAnswer({ copy: true, generation: 1 });
   await gateAnswer({ sending: true, generation: 1 });
   restore(saved);
+  assert.equal((await gateAnswer({ copy: true, generation: 1 })).hold.copied, 2); // KV has the earlier expiry, and a look only adds
   env.DELETED.entries.clear(); // and nothing of them is left anywhere else
-  assert.equal((await gateAnswer({ copy: true, generation: 1 })).hold.copied, 2); // a second look only adds
+  assert.equal((await gateAnswer({ copy: true, generation: 1 })).hold.copied, 2);
 
   mock.timers.setTime(START + 600_000); // that operator never comes back
   assert.equal((await gateAnswer({ hold: "restore", generation: 1 })).hold.copied, 2);
