@@ -132,7 +132,7 @@ macOS gives the start of a process to the second only. If the process was killed
 
 ### How long these commands take
 
-`disable`, `delete`, `reset` and `enable` take at most 2 seconds on this machine, from when the program has started (Node.js needs a moment for that, often about half a second). One clock covers all their steps: waiting for the file's lock, waiting for processes that are about to send, asking the system about them, and writing. Each step gets what the ones before it left. When the time is over, the command does not guess. It says what it could not confirm and exits 1:
+`disable`, `delete`, `reset` and `enable` take at most 2 seconds on this machine, from when the program has started (starting Node.js comes before that and often takes up to a second). One clock covers all their steps: waiting for the file's lock, waiting for processes that are about to send, asking the system about them, and writing. Each step gets what the ones before it left. When the time is over, the command does not guess. It says what it could not confirm and exits 1:
 
 - `disable` needs no lock. It turns counts off first and then looks for processes that may still send.
 - `delete` also turns counts off first, without the lock. If another process keeps the lock, `delete` then says that counts are off and that it asked for no deletion. The codes of this machine stay here, and you run it again.
