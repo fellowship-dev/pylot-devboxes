@@ -56,6 +56,8 @@ const STALE_LOCK_MS = 5_000;
 const LOCK_WAIT_MS = 250;
 /** For a command a person waits for: longer than a dead process can hold the lock. */
 const PATIENT_MS = STALE_LOCK_MS + 1_000;
+/** How far the clock of a devbox may be ahead of this machine's. */
+const AHEAD_MS = 2 * 60_000;
 const MAX_STARTED = 256;
 const MAX_COUNTED = 2_048;
 
@@ -553,16 +555,26 @@ export interface Reached {
    */
   key?: string;
   /**
-   * When the turn or command in `key` ended, as its devbox recorded it. It
-   * counts on that UTC day and on no other, so seeing it again later cannot make
-   * another useful day, however long ago it was counted. Without a time it
-   * counts nothing. A boot needs none.
+   * When the turn or command in `key` ended, as its devbox recorded it
+   * (endInstant). It counts on that UTC day and on no other, so seeing it again
+   * later cannot make another useful day, however long ago it was counted. A boot needs none.
    */
   endedAt?: string;
+  /**
+   * Without `endedAt`: what was in force before this same process submitted the
+   * turn. If that still holds, the turn ended today. Without either it counts nothing.
+   */
+  submitted?: Submission;
   /** A successful MCP operation that is over when its call returns. Each name is counted once. */
   op?: string;
   /** `began` and `op` can really happen again under the same name, as a resume can: then once a day, and a new start each time. */
   again?: true;
+}
+
+/** The UTC day and the enable or reset in force at one moment (Counts.submitting). */
+export interface Submission {
+  day: string;
+  under: string;
 }
 
 const BOOT = "boot:";
@@ -665,10 +677,35 @@ function usedBy(day: AnalyticsDay, surface: AnalyticsSurface, route: AnalyticsRo
   return { ...day, surface: widen(day.surface, surface), route: routes };
 }
 
-/** Whether something that ended at `endedAt` belongs to this identifier's summary of today. */
-function endedToday(s: State, endedAt: string | undefined, now: Date): boolean {
-  const end = Date.parse(endedAt ?? "");
-  return end >= Date.parse(s.resetAt ?? s.consent.consentedAt) && utcDay(new Date(end)) === utcDay(now);
+const END = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d{3}))?(?:Z|([+-])(\d\d):(\d\d))$/;
+
+/**
+ * The instant in a devbox's record of an end: a string YYYY-MM-DDTHH:MM:SS, with
+ * or without .mmm, followed by Z or an offset of at most 14 hours such as -03:00.
+ * Anything else is undefined, a date that does not exist included. Date.parse
+ * would read a time without a zone as this machine's, so as another day on another machine.
+ */
+export function endInstant(x: unknown): number | undefined {
+  const m = typeof x === "string" ? END.exec(x) : null;
+  if (!m) return undefined;
+  const n = (i: number) => Number(m[i] ?? 0);
+  const written = Date.UTC(n(1), n(2) - 1, n(3), n(4), n(5), n(6), n(7));
+  if (new Date(written).toISOString().slice(0, 19) !== m[0].slice(0, 19)) return undefined; // Date.UTC rolls February 30 over.
+  const offset = n(9) * 60 + n(10);
+  if (n(10) > 59 || offset > 14 * 60) return undefined;
+  return written - (m[8] === "-" ? -offset : offset) * 60_000;
+}
+
+/** Names the last enable or reset, without showing the seal. */
+const generation = (s: State) => digest(JSON.stringify([s.seal, s.resetAt ?? null]));
+
+/** When the turn or command in `e` ended, if that is certain to belong to this identifier's summary of today. */
+function endedToday(s: State, e: Reached, now: Date): number | undefined {
+  const today = utcDay(now);
+  if (e.endedAt === undefined) return e.submitted?.day === today && e.submitted.under === generation(s) ? now.getTime() : undefined;
+  const end = endInstant(e.endedAt);
+  if (end === undefined || end > now.getTime() + AHEAD_MS || end < Date.parse(s.resetAt ?? s.consent.consentedAt)) return undefined;
+  return utcDay(new Date(end)) === today ? end : undefined;
 }
 
 /** One observation added to the state. What it holds afterwards does not depend on who saw an end first. */
@@ -688,9 +725,15 @@ function applyReached(before: State, e: Reached, now: Date): State {
   let surface: AnalyticsSurface = e.surface;
   let opName = e.op;
   const marks: string[] = [];
+  /** When this happened: a copy of files just now, a turn or command when it ended. */
+  let ended = now.getTime();
   if (e.key !== undefined) {
     // What is kept here about earlier ends is a bounded list. The time of the end is what rules out a second day.
-    if (!e.key.startsWith(BOOT) && !endedToday(s, e.endedAt, now)) return s;
+    if (!e.key.startsWith(BOOT)) {
+      const end = endedToday(s, e, now);
+      if (end === undefined) return s;
+      ended = end;
+    }
     const key = digest(e.key);
     const origin = s.started.find(([k]) => k === key)?.[1];
     if (origin === undefined) {
@@ -722,8 +765,8 @@ function applyReached(before: State, e: Reached, now: Date): State {
     if ((USEFUL as readonly string[]).includes(did)) {
       t.ready = true; // Nothing useful comes out of a box that never was.
       next.usefulDay ??= today;
-      // Only the first result has this time. With no start before it, as on a box that was already there, it has none.
-      if (next.firstCreateAt && !next.ttfuDone) t.ttfu = ttfuRange(now.getTime() - Date.parse(next.firstCreateAt));
+      // Only the first result has this time, up to its end and not to when it was read. If it ended before the first start, or there was none, it has none.
+      if (next.firstCreateAt && !next.ttfuDone && ended >= Date.parse(next.firstCreateAt)) t.ttfu = ttfuRange(ended - Date.parse(next.firstCreateAt));
       next.ttfuDone = true;
     }
   }
@@ -865,6 +908,24 @@ export class Counts {
       return await f();
     } finally {
       if (this.today() !== before) this.dirty = true;
+    }
+  }
+
+  /**
+   * For a turn this process is about to submit and follow to its end, on a route
+   * that does not say when it ended. Call it before the request is sent: the turn
+   * may end before the answer to it arrives. Undefined without a current consent. Never throws or writes.
+   */
+  submitting(): Submission | undefined {
+    if (this.paused) return undefined;
+    const begun = performance.now();
+    try {
+      const s = this.files.read();
+      return this.allowed(s) ? { day: utcDay(this.now()), under: generation(s) } : undefined;
+    } catch {
+      return undefined; // Counting never affects the command.
+    } finally {
+      this.spent += performance.now() - begun;
     }
   }
 

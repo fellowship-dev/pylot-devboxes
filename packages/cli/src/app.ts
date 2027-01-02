@@ -63,7 +63,7 @@ import { BUILD_FLAGS, coneArchive, parseSourceDirs, splitBuildFlags, type Source
 import { describeTier, diskCell, diskWarning, PRICE_LABEL, recipeTier, tierCell, tierJson, gib, usd, type Tier } from "./pricing.js";
 import { applyLogRetention, buildRetentionTarget } from "./retention.js";
 import { captureFlags, describeCapture, renderCapture } from "./capture.js";
-import { bootOf, turnReached, type Counts, type EnrollIo, type Reached } from "./analytics.js";
+import { bootOf, turnReached, type Counts, type EnrollIo, type Reached, type Submission } from "./analytics.js";
 import { registerAnalytics } from "./analytics-command.js";
 import { failStage, readyReached, routeOf, setupFailure } from "./analytics-stage.js";
 import { exportAll, exportPage, ExportRequestError, EXPORT_MAX_LIMIT, isHealthy, type ExportPage, type ExportSource } from "./export.js";
@@ -506,14 +506,22 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     return ops.awakeClient(id, { ...(info ? { info } : {}), ...opts, onEvent: render });
   }
 
+  /** Report the end of a turn that was followed. */
+  function ended({ submitted }: WatchedTurn, end: Parameters<typeof turnReached>[0]): void {
+    const e = turnReached(end);
+    if (e) reached({ ...e, ...(submitted && e.endedAt === undefined ? { submitted } : {}) });
+  }
+
   async function waitReady(id: string): Promise<number> {
     return readyCode(id, await ops.waitReady(id, render));
   }
 
-  /** Stream a turn to its end and return its KTD2 exit code; exit 3 (DevboxUnavailable) if the box goes away. */
+  /**
+   * Stream a turn to its end and return its KTD2 exit code; exit 3 (DevboxUnavailable) if the box goes away.
+   * The caller of a `quiet` one reads the turn's record afterwards and counts it by that.
+   */
   async function streamTurn(id: string, info: DevboxInfo, turn: WatchedTurn, timeoutSeconds?: number, quiet = false): Promise<number> {
     const { id: turnId, kind } = turn;
-    const from = clock.now().toISOString();
     let exitCode: number | undefined;
     const show: EventSink = quiet ? (e) => void (e.type !== "turn.event" && render(e)) : render;
     const sink: EventSink = (e) => {
@@ -524,10 +532,8 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     if (r.result === "timeout") out.error(`turn ${turnId} is still running after ${timeoutSeconds}s; it was left running. Keep waiting: pylot devbox wait ${shortId(id)} ${turnId}\n`);
     else if (r.result === "unreachable") out.error(st.red(`error: runtime unreachable; the outcome of turn ${turnId} is unknown: ${r.error}`) + "\n");
     else if (r.error) out.error(st.red(`error: ${r.error}`) + "\n");
-    // The stream does not say when a turn ended. One that was still going ended since then: today, unless the day changed meanwhile.
-    const to = clock.now().toISOString();
-    const finishedAt = isTerminalTurn(turn.status) ? turn.finishedAt : from.slice(0, 10) === to.slice(0, 10) ? to : undefined;
-    reached(turnReached({ id: turnId, kind, status: r.result, exitCode, finishedAt }));
+    // The stream does not say when a turn ended. When this process saw it end is no answer: a turn that it did not submit itself may have ended long before.
+    if (!quiet || r.result === "unreachable") ended(turn, { id: turnId, kind, status: r.result, exitCode, finishedAt: isTerminalTurn(turn.status) ? turn.finishedAt : undefined });
     return r.exitCode;
   }
 
@@ -543,7 +549,9 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
       out.error(`no turn file written: ${opts.out}\n`);
       return code;
     }
-    out.write(summaryLine(await ops.saveTurn(id, turnId, opts.out, { force: opts.force })) + "\n");
+    const saved = await ops.saveTurn(id, turnId, opts.out, { force: opts.force });
+    ended(turn, { id: turnId, kind: saved.turn.kind, status: saved.turn.status, exitCode: saved.turn.exec?.exitCode, finishedAt: saved.turn.finishedAt });
+    out.write(summaryLine(saved) + "\n");
     return code;
   }
 
@@ -1131,6 +1139,8 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         const { id, info } = await resolveDevbox(prefix);
         during = "turn";
         const { rc, info: awakeInfo } = await awake(id, info, { resume: opts.resume, resumable: true });
+        const waits = opts.wait || opts.out !== undefined;
+        const submitted = waits ? deps.analytics?.counts.submitting() : undefined; // Before the request: see there.
         const res = await rc.prompt({
           prompt: text.join(" "),
           ...(opts.model ? { model: opts.model } : {}),
@@ -1138,7 +1148,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         });
         reached({ began: res.turnId });
         out.write(res.turnId + "\n");
-        return opts.wait || opts.out !== undefined ? waitTurn(id, awakeInfo, { id: res.turnId, status: res.status }, opts) : EXIT.DONE;
+        return waits ? waitTurn(id, awakeInfo, { id: res.turnId, status: res.status, ...(submitted ? { submitted } : {}) }, opts) : EXIT.DONE;
       }),
     );
 
@@ -2181,8 +2191,8 @@ function describeHarnesses(recipe: Recipe): string {
   return `harnesses: ${recipe.harness.install.join(", ")}${missing.length ? ` (${missing.join(", ")} not installed; up --harness ${missing.join("|")} will refuse this build)` : ""}`;
 }
 
-/** A turn about to be streamed, as it was last read. */
-type WatchedTurn = Pick<TurnSummary, "id" | "kind" | "status" | "finishedAt">;
+/** A turn about to be streamed, as it was last read, and for the opt-in counts what was in force before this process submitted it. */
+type WatchedTurn = Pick<TurnSummary, "id" | "kind" | "status" | "finishedAt"> & { submitted?: Submission };
 
 /** --out <path> and --force on the verbs that read a turn (R2). */
 interface TurnOutOptions {

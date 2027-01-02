@@ -210,9 +210,29 @@ test("the same turn is one useful day, even after 2,048 newer results, a reset a
   assert.deepEqual(result.sent.map(body => [body.day, body.useful_turn]), [[NOW.slice(0, 10), true]]);
 });
 
-test("a turn whose record has no end time, or one of an earlier day, counts nothing", async () => {
+test("an end time without a zone is no useful day, and one with a zone is the same day, whatever zone this machine is in", async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const tomorrow = new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10);
+  for (const [finishedAt, expected] of [[today + "T23:59:40", []], [today + "T20:59:40-03:00", [today]]]) {
+    await enable();
+    const days = new Set();
+    for (const [TZ, NOW] of [["UTC", today + "T23:59:50Z"], ["America/Santiago", tomorrow + "T00:00:05Z"], ["America/Santiago", tomorrow + "T03:00:00Z"], ["Asia/Tokyo", today + "T23:59:50Z"]]) {
+      for (const args of [["submit-once", id, "12345678-1234-4123-8123-123456789def", "private words"], ["wait", id, turnId]]) {
+        const saved = JSON.parse(readFileSync(state, "utf8"));
+        writeFileSync(state, JSON.stringify({ ...saved, counted: [] })); // As after 2,048 newer results.
+        const result = await run(args, { turn: { id: turnId, kind: "prompt", finishedAt }, env: { NOW, TZ } });
+        assert.equal(result.status, 0, result.stderr);
+        for (const body of result.sent) if (body.useful_turn) days.add(body.day);
+      }
+    }
+    assert.deepEqual([...days], expected, finishedAt);
+  }
+});
+
+test("a turn whose record has no end time, a bad one, or one of an earlier day or in the future, counts nothing", async () => {
   await enable();
-  for (const finishedAt of [null, "", "2026-01-01T00:00:00.000Z"]) {
+  const now = new Date().toISOString();
+  for (const finishedAt of [null, "", "2026-01-01T00:00:00.000Z", now.slice(0, 19), [now], Date.parse(now), new Date(Date.parse(now) + 600_000).toISOString()]) {
     const result = await run(["prompt", id, "private words"], { turn: { kind: "prompt", finishedAt } });
     assert.deepEqual([result.status, result.sent], [0, []], result.stderr);
   }

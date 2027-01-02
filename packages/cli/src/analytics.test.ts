@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ANALYTICS_DISCLOSURE, ANALYTICS_FIELDS, analyticsId, type AnalyticsDay, type AnalyticsDisclosure } from "@pylot-devboxes/core";
-import { analyticsDir, bootOf, Counts, disclosureFor, endpointProblem, enrollmentRefusal, turnReached, type EnrollIo, type Reached } from "./analytics.js";
+import { analyticsDir, bootOf, Counts, disclosureFor, endInstant, endpointProblem, enrollmentRefusal, turnReached, type EnrollIo, type Reached } from "./analytics.js";
 import { describeDisclosure } from "./analytics-command.js";
 import { run, type Deps } from "./app.js";
 
@@ -467,6 +467,162 @@ describe("what a day holds", () => {
     o.note(cli({ did: "create_attempted" }));
     o.note(cli({ did: "artifact" }));
     expect(body(o).ttfu).toBe("le5m");
+  });
+
+  it("measures the time to a first result up to its end, not to when it was read", async () => {
+    for (const [ended, ttfu] of [[1, "le2m"], [4, "le5m"], [30, "le1h"], [-1, "none"]] as const) {
+      const h = await enrolled();
+      const c = h.counts();
+      h.clock.t += 5 * MIN;
+      c.note(cli({ began: "t1" }));
+      c.note(cli({ did: "create_attempted" }));
+      const endedAt = new Date(h.clock.t + ended * MIN).toISOString();
+      h.clock.t += 30 * MIN;
+      c.note(cli({ did: "useful_turn", key: "t1", endedAt }));
+      expect(body(c), `${ended} minutes after the start`).toMatchObject({ useful_turn: true, ttfu });
+      // It is settled, also by a result that ended before the first start.
+      through(c, { did: "useful_turn", key: "t2" });
+      expect(body(c).ttfu).toBe(ttfu);
+    }
+    // Followed by the process that submitted it: the moment it saw the end.
+    const h = await enrolled();
+    const c = h.counts();
+    c.note(cli({ did: "create_attempted" }));
+    const submitted = c.submitting();
+    c.note(cli({ began: "t1" }));
+    h.clock.t += 4 * MIN;
+    c.note(cli({ did: "useful_turn", key: "t1", submitted }));
+    expect(body(c).ttfu).toBe("le5m");
+  });
+
+  describe("the time in a devbox's record", () => {
+    const zones = ["UTC", "America/Santiago", "Asia/Tokyo", "Pacific/Kiritimati", "Pacific/Pago_Pago"];
+    /** Runs f with this process in each time zone, and proves that it is. */
+    async function everywhere(f: (zone: string) => unknown) {
+      const before = process.env.TZ;
+      const offsets = new Set<number>();
+      try {
+        for (const zone of zones) {
+          process.env.TZ = zone;
+          offsets.add(new Date(T0).getTimezoneOffset());
+          await f(zone);
+        }
+      } finally {
+        if (before === undefined) delete process.env.TZ;
+        else process.env.TZ = before;
+      }
+      expect(offsets.size).toBe(zones.length);
+    }
+
+    it("is one exact form with a zone, and the same instant on every machine", async () => {
+      const noon = Date.parse("2027-01-05T12:00:00.000Z");
+      const good: [string, number][] = [
+        ["2027-01-05T12:00:00.000Z", noon], ["2027-01-05T12:00:00Z", noon], ["2027-01-05T12:00:00.250Z", noon + 250],
+        ["2027-01-05T09:00:00.000-03:00", noon], ["2027-01-05T17:45:00+05:45", noon], ["2027-01-06T02:00:00+14:00", noon],
+        ["2028-02-29T00:00:00Z", Date.parse("2028-02-29T00:00:00.000Z")],
+      ];
+      const bad: unknown[] = [
+        "2027-01-05T12:00:00", "2027-01-05T12:00:00.000", "2027-01-05", "2027-01-05 12:00:00Z", "2027-01-05T12:00Z", "2027-01-05T12:00:00z", "2027-01-05t12:00:00Z",
+        "2027-01-05T12:00:00.0Z", "2027-01-05T12:00:00.000000Z", "2027-01-05T12:00:00+0300", "2027-01-05T12:00:00+03", "2027-01-05T12:00:00 GMT", "Tue, 05 Jan 2027 12:00:00 GMT", "2027-1-5T12:00:00Z",
+        " 2027-01-05T12:00:00Z", "2027-01-05T12:00:00Z\n", "+002027-01-05T12:00:00Z", "0027-01-05T12:00:00Z",
+        "2027-02-29T12:00:00Z", "2027-02-30T12:00:00Z", "2027-13-01T12:00:00Z", "2027-00-10T12:00:00Z", "2027-01-00T12:00:00Z", "2027-01-05T24:00:00Z", "2027-01-05T12:60:00Z", "2027-01-05T12:00:60Z",
+        "2027-01-05T12:00:00+14:01", "2027-01-05T12:00:00+03:60", "2027-01-05T12:00:00-99:00",
+        "", "soon", String(noon), noon, null, undefined, true, new Date(noon), ["2027-01-05T12:00:00.000Z"], { toString: () => "2027-01-05T12:00:00.000Z" }, new String("2027-01-05T12:00:00.000Z"),
+      ];
+      await everywhere((zone) => {
+        for (const [text, instant] of good) expect(endInstant(text), `${text} in ${zone}`).toBe(instant);
+        for (const text of bad) expect(endInstant(text), `${String(text)} in ${zone}`).toBeUndefined();
+      });
+    });
+
+    it("counts the same on every machine: never without a zone, and with one on one day only", async () => {
+      await everywhere(async (zone) => {
+        const h = await enrolled();
+        const c = h.counts();
+        const useful: string[] = [];
+        // On the evening it ended and on the next morning, each time as if it was never seen: the local list is bounded.
+        for (const now of ["2027-01-05T23:59:50Z", "2027-01-06T00:00:05Z", "2027-01-06T05:00:00Z"]) {
+          h.clock.t = Date.parse(now);
+          for (const endedAt of ["2027-01-05T23:59:40", "2027-01-05T20:59:40-03:00"]) {
+            crowd(h);
+            through(c, { did: "useful_turn", key: "t1", endedAt });
+            if (c.preview().empty === false && body(c).useful_turn) useful.push(`${endedAt} on ${body(c).day}`);
+          }
+        }
+        expect(useful, zone).toEqual(["2027-01-05T20:59:40-03:00 on 2027-01-05"]);
+      });
+    });
+
+    it("counts nothing of another type, or more than two minutes ahead of this machine", async () => {
+      const ahead = (ms: number) => new Date(T0 + ms).toISOString();
+      for (const [endedAt, counts] of [[ahead(0), true], [ahead(2 * MIN), true], [ahead(2 * MIN + 1), false], [ahead(11 * 60 * MIN), false], [[ahead(0)], false], [T0, false]] as [unknown, boolean][]) {
+        const h = await enrolled();
+        through(h.counts(), { did: "useful_turn", key: "t1", endedAt: endedAt as string });
+        expect(h.counts().preview().empty, String(endedAt)).toBe(!counts);
+      }
+    });
+  });
+
+  describe("a turn without a recorded end, followed by the process that submitted it", () => {
+    /** Submits at 23:59 on the first day, lets `meanwhile` happen, and sees the end. */
+    async function followed(meanwhile: (h: Awaited<ReturnType<typeof enrolled>>) => unknown, over: Partial<Reached> = {}) {
+      const h = await enrolled();
+      h.clock.t = Date.parse("2027-01-05T23:59:00Z");
+      const c = h.counts();
+      const submitted = c.submitting();
+      expect(submitted).toBeDefined();
+      await meanwhile(h);
+      c.note(cli({ began: "t1" }));
+      c.note(cli({ did: "useful_turn", key: "t1", submitted, ...over }));
+      return h;
+    }
+
+    it("counts once if the day and the identifier are still those of before the submit", async () => {
+      const h = await followed((x) => void (x.clock.t += 30_000));
+      expect(body(h.counts())).toMatchObject({ day: "2027-01-05", useful_turn: true });
+      h.clock.t += DAY;
+      const c = h.counts();
+      c.note(cli({ did: "useful_turn", key: "t1", submitted: c.submitting() }));
+      expect(c.preview().empty).toBe(true);
+    });
+
+    it.each([
+      ["midnight passed", (h) => void (h.clock.t += MIN)],
+      ["counts were reset", (h) => void h.counts().reset()],
+      ["counts were turned off and on", async (h) => { h.counts().disable(); await h.counts().enroll(person().io, describeDisclosure); }],
+    ] as [string, (h: Awaited<ReturnType<typeof enrolled>>) => unknown][])("counts nothing if %s", async (_name, meanwhile) => {
+      const h = await followed(meanwhile);
+      expect(h.counts().preview().empty).toBe(true);
+      expect(h.read().usefulDay).toBeUndefined();
+    });
+
+    it("counts nothing if this process did not submit it, and a recorded end that is no good is not replaced", async () => {
+      for (const over of [{ submitted: undefined }, { endedAt: "2027-01-05T23:59:00" }, { endedAt: "2027-01-04T23:59:00Z" }]) {
+        const h = await followed(() => undefined, over);
+        expect(h.counts().preview().empty).toBe(true);
+      }
+    });
+
+    it("counts the first turn under an identifier that was due to end", async () => {
+      const h = await enrolled();
+      h.clock.t += 20 * DAY;
+      const c = h.counts();
+      const submitted = c.submitting();
+      c.note(cli({ began: "t1" }));
+      c.note(cli({ did: "useful_turn", key: "t1", submitted }));
+      expect(body(c)).toMatchObject({ start: "rotation", useful_turn: true });
+    });
+
+    it("looks at nothing and writes nothing without a consent or when paused", async () => {
+      const off = home();
+      expect(off.counts().submitting()).toBeUndefined();
+      expect(off.files()).toEqual([]);
+      const h = await enrolled();
+      const before = readFileSync(h.file, "utf8");
+      expect(h.counts({ env: { PYLOT_ANALYTICS: "off" } }).submitting()).toBeUndefined();
+      expect(JSON.stringify(h.counts().submitting())).not.toContain(h.read().seal);
+      expect(readFileSync(h.file, "utf8")).toBe(before);
+    });
   });
 
   it("names the last failure that no success at the same stage followed", async () => {
