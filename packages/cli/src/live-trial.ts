@@ -61,13 +61,18 @@ console.log(label);
 
 type Run = (args: string[], timeout: number, signal?: AbortSignal) => Promise<{ ok: boolean; stdout: string; stderr: string }>;
 const cli = fileURLToPath(new URL("../cloudflare/cli.mjs", import.meta.url));
-const companion: Run = (args, timeout, signal) => new Promise(resolve => {
-  execFile(process.execPath, [cli, "devbox", ...args], { timeout, signal, maxBuffer: 2 ** 20 },
+/** `held` is the PYLOT_ANALYTICS of Counts.around: if usage counts were on when this command began, it sends them once, at its end. */
+const companion = (held: string): Run => (args, timeout, signal) => new Promise(resolve => {
+  // Its own checks in the box are not anyone's command.
+  const env = { ...process.env, PYLOT_ANALYTICS: args[0] === "exec" ? "off" : held };
+  execFile(process.execPath, [cli, "devbox", ...args], { timeout, signal, env, maxBuffer: 2 ** 20 },
     (error, stdout, stderr) => resolve({ ok: !error, stdout: stdout.trim(), stderr }));
 });
 
+export const liveTrialHolding = (held: string) => runLiveTrial(companion(held));
+
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-export async function runLiveTrial(run: Run = companion) {
+export async function runLiveTrial(run: Run = companion("off")) {
   const controller = new AbortController();
   const stop = () => controller.abort();
   const deadline = Date.now() + 360_000;

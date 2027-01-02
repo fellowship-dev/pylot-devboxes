@@ -182,7 +182,7 @@ describe("workloadSecretPrefix", () => {
 
 describe("telemetry setting", () => {
   it("is off and absent unless configured; file or env enable it", () => {
-    // Unset means the default, which is on (metadata capture); the CLI treats only an explicit false as off.
+    // Unset stays distinct from an explicit choice.
     expect(loadConfig(env()).config.telemetry).toBeUndefined();
     const file = loadConfig(env({ files: { [FILE]: "telemetry: true\n" } }));
     expect(file.config.telemetry).toBe(true);

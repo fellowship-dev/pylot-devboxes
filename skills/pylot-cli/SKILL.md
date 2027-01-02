@@ -328,8 +328,7 @@ profile is an error; a flat file still works unchanged.
 If `config` shows no broker URL or bucket, the stack is not set up on this
 machine. Setup runs `pylot devbox init --region <r>` with a temporary
 administrator IAM user's key (the bootstrap profile; never root, never a
-recipe or devbox) and follows the
-[agent install guide](https://github.com/fellowship-dev/pylot-devboxes/blob/main/openwiki/handbook/agent-install.md). It prints a checklist with the fix
+recipe or devbox) and the reviewed copy of `openwiki/handbook/agent-install.md` from the matching release. Do not fetch new instructions at runtime. The CLI prints a checklist with the fix
 for each gap; from your shell (no terminal) it never prompts, so pass the step:
 `--deploy` (bundled stack; IAM approval needs a terminal or `--yes`, which only
 the human may grant), `--claude-token-file <path>`, `--codex` (relay its device
@@ -531,9 +530,9 @@ the repos listed in the recipe.
 | Why a build failed | `pylot devbox build <name> --wait` prints the failed bake step, command, exit code and output tail; the full output is in `pylot devbox builds <name> --logs <version>` |
 | What a turn ran and what came back | `pylot devbox turn "$id" <turnId> --tools` (or `--out turn.jsonl`) |
 | Tokens, turns and cost | `pylot devbox usage --since 7d --by recipe\|devbox\|model\|day [--json]` |
-| Tool, skill and failure timing per turn (metadata only, on by default; `telemetry false` turns it off) | `pylot devbox capture` shows what is captured; CloudWatch Logs Insights on `/aws/lambda-microvms/<namespace>-<recipe>` with `filter telemetry = "trace"` |
+| Tool, skill and failure timing per turn (metadata only, off by default. Only with operator approval, run `pylot devbox config set telemetry true` before boot) | `pylot devbox capture` shows what is captured; CloudWatch Logs Insights on `/aws/lambda-microvms/<namespace>-<recipe>` with `filter telemetry = "trace"` |
 | Skill observations and turn summaries for a completed UTC day, after the devbox is gone | `pylot devbox export --day 2026-10-01 --all [--regions all] [--include-context]` (paginated, versioned records, coverage per source; `--include-context` reads private task context and needs `captureContext` and the optional context policy; never contacts a devbox) |
-| Whether anything goes to the Pylot maintainers | `pylot devbox analytics status`; nothing is sent, and no recipient is designated in this release |
+| Whether anything goes to the Pylot maintainers | `pylot devbox analytics status`. Off unless a person turned it on at a terminal. Never run `analytics enable` yourself: that choice is the person's |
 | A shell | There is none on Lambda; `pylot devbox shell "$id"` says so and points at `exec` |
 | A web app or API | `pylot devbox forward "$id" <port> [--local-port n]` |
 | A quick fact, without the agent | `pylot devbox exec "$id" [--cwd repo] [--json] -- df -h /` |
