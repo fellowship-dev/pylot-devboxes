@@ -29,7 +29,7 @@ import {
   type AnalyticsStart,
   type AnalyticsSurface,
 } from "@pylot-devboxes/core";
-import { fateOf, mark, type Fate } from "./analytics-sender.js";
+import { fateOf, LAST_LOOK_MS, mark, type Fate, type Left } from "./analytics-sender.js";
 import { UsageError, UserError } from "./ops/context.js";
 import { defaultStateDir } from "./state-dir.js";
 
@@ -50,15 +50,22 @@ const DAY_MS = 86_400_000;
  * lock, the name lookup and the request. 1.5 s is promised; the rest is for a timer that fires late.
  */
 const TIME_LIMIT_MS = 1_400;
-const DELETE_TIMEOUT_MS = 10_000;
+/** How long `delete` waits for the answer to one request, and for those to all of them together. */
+export const DELETE_ONE_MS = 10_000;
+export const DELETE_ALL_MS = 30_000;
 /** A lock older than this was left by a process that died: holders keep it for milliseconds. */
 const STALE_LOCK_MS = 5_000;
 /** The longest a send waits for the lock, within its time limit. Recording never waits. */
 const LOCK_WAIT_MS = 250;
-/** For a command a person waits for: longer than a dead process can hold the lock. */
-const PATIENT_MS = STALE_LOCK_MS + 1_000;
-/** How long a command that turns off or starts over waits, in all its steps together, for requests that other processes are about to make: longer than any process may take to make one (TIME_LIMIT_MS). */
-const SENDER_MS = 2_000;
+/**
+ * All the time that `enable`, `disable`, `reset` and `delete` may take on this machine, by one clock for all
+ * steps (Files.begin): the lock, other processes that are about to send, and their own writes. What a person
+ * or a receiver takes to answer is not part of it. LOCAL_MS is promised and never exceeded by a command that
+ * says it is done. WAIT_MS is when the waiting ends, which leaves the rest for what follows. It is longer than
+ * any process may take to make a request (TIME_LIMIT_MS).
+ */
+export const LOCAL_MS = 2_000;
+const WAIT_MS = 1_900;
 /** How far the clock of a devbox may be ahead of this machine's. */
 const AHEAD_MS = 2 * 60_000;
 const MAX_STARTED = 256;
@@ -150,7 +157,7 @@ type Surface = Exclude<AnalyticsSurface, "both">;
 interface State {
   v: 1;
   consent: AnalyticsConsent;
-  /** Ties `consent` to this home, this user and this enable (Files.sealOf). */
+  /** Ties `consent` to this home, this user and this enable or reset (Files.sealOf). */
   seal: string;
   secret: string;
   start: AnalyticsStart;
@@ -226,6 +233,8 @@ const mine = (info: { uid: number | bigint }) => !process.getuid || Number(info.
 
 /** The file of a process that is about to make a request (Files.sending), with its process id. */
 const SENDER = /^sending-(\d+)-[0-9a-f]{16}$/;
+/** Says that the receiver has deleted this identifier (Files.refuse). */
+const REFUSED = /^deleted-[0-9a-f]{32}$/;
 /** Those of this process. It does not wait for itself: whatever it does next looks at the consent again first. */
 const own = new Set<string>();
 
@@ -254,8 +263,12 @@ class Files {
   readonly dir: string;
   /** What the last look at the senders could not rule out (settled). */
   lingering: Lingering[] = [];
-  /** What is left of SENDER_MS for this command. */
-  private patience = SENDER_MS;
+  /** How long this command took here, in ms, if that was longer than LOCAL_MS. */
+  late: number | undefined;
+  /** When this command stops waiting, by performance.now(). */
+  private until = 0;
+  /** Identifiers that this process was told are deleted. */
+  private readonly refused = new Set<string>();
 
   constructor(home: string) {
     try {
@@ -268,7 +281,10 @@ class Files {
   private get file() {
     return join(this.dir, "state.json");
   }
-  /** This enable's key. It is never written into the state file, so a copy of that file alone is worth nothing. */
+  /**
+   * The key of this enable or reset: random, so that no two of them are the same, whatever the clock says. It is never
+   * written into the state file, so a copy of that file alone is worth nothing. Without it there is no consent.
+   */
   private get key() {
     return join(this.dir, "enrollment.key");
   }
@@ -336,7 +352,7 @@ class Files {
   }
 
   /**
-   * The seal of a consent given here: a MAC under this enable's key over the
+   * The seal of a consent given here: a MAC under the key of this enable or reset over the
    * consent, the home directory, the user, and the key file itself (its inode
    * and creation time). A copy in another home, of another user, or of a whole
    * directory that was since removed has another seal and reads as off.
@@ -349,13 +365,57 @@ class Files {
       .digest("hex");
   }
 
-  /** The state, only if its consent was given here. The one place a consent is read. */
+  /** The state, only if its consent was given here and the receiver has not deleted its identifier. The one place a consent is read. */
   read(): State | undefined {
+    const s = this.sealed();
+    return s && this.isRefused(analyticsId(s.secret)) ? undefined : s;
+  }
+  /** The state, only if its consent was given here. */
+  private sealed(): State | undefined {
     if (!this.walk().there) return undefined;
     const s = this.json(this.file, true);
     if (!isState(s) || s.seal !== this.sealOf(s.consent)) return undefined;
     // A day in another format is dropped; the secret still has to be there for `delete`.
     return s.today === undefined || AnalyticsDaySchema.safeParse(s.today).success ? s : { ...s, today: undefined };
+  }
+
+  private refusal(id: string) {
+    return join(this.dir, `deleted-${id}`);
+  }
+  private isRefused(id: string): boolean {
+    if (this.refused.has(id)) return true;
+    try {
+      return lstatSync(this.refusal(id), { throwIfNoEntry: false }) !== undefined;
+    } catch {
+      return true;
+    }
+  }
+  /** Whether the identifier of the state that is still here was deleted by the receiver. */
+  get deleted(): boolean {
+    const s = this.sealed();
+    return s !== undefined && this.isRefused(analyticsId(s.secret));
+  }
+  /**
+   * The receiver says that `id` was deleted. From here on no process reads a consent for it (read), whoever has the lock
+   * and whatever becomes of the clean-up (revokeDeleted). This is an empty file with a name of its own beside the state,
+   * so it can neither damage the state nor turn another identifier off, and it goes with the directory. Never throws.
+   */
+  refuse(id: string): void {
+    this.refused.add(id); // This process, even if nothing can be written.
+    const inUse = () => {
+      const s = this.sealed();
+      return s !== undefined && analyticsId(s.secret) === id;
+    };
+    try {
+      if (!inUse()) return;
+      writeFileSync(this.refusal(id), "", { flag: "wx", mode: 0o600 });
+      if (!inUse()) rmSync(this.refusal(id), { force: true }); // Turned off or started over just now, which had nothing to remove yet.
+    } catch {
+      // Turned off meanwhile, or another process was told the same.
+    }
+  }
+  private forgetRefusals(): void {
+    for (const name of readdirSync(this.dir)) if (REFUSED.test(name)) rmSync(join(this.dir, name), { force: true });
   }
 
   private codesIn(dir: string): { current?: Code & { sentDay?: string; whole: boolean }; previous: Retired[]; undeleted: Code[] } {
@@ -373,14 +433,19 @@ class Files {
     return this.walk().there ? this.codesIn(this.dir) : { previous: [], undeleted: [] };
   }
 
-  /** Atomic, and only in a directory that is still there. */
-  private write(file: string, content: string): void {
+  /** Atomic, and only in a directory that is still there. False, and nothing is changed, if `still` says so at the last moment. */
+  private write(file: string, content: string, still: () => boolean = () => true): boolean {
     const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
     writeFileSync(tmp, content, { mode: 0o600, flag: "wx" });
-    renameSync(tmp, file);
+    if (still()) renameSync(tmp, file);
+    else {
+      rmSync(tmp, { force: true });
+      return false;
+    }
+    return true;
   }
-  private writeJson(file: string, content: unknown): void {
-    this.write(file, JSON.stringify(content) + "\n");
+  private writeJson(file: string, content: unknown, still?: () => boolean): boolean {
+    return this.write(file, JSON.stringify(content) + "\n", still);
   }
 
   /** Runs f while no other process changes anything here. Undefined when the directory is not there, or when the lock stays taken. */
@@ -402,7 +467,8 @@ class Files {
         if ((err as NodeJS.ErrnoException).code !== "EEXIST") return undefined; // Turned off meanwhile.
       }
       try {
-        if (Date.now() - lstatSync(this.lock).mtimeMs > STALE_LOCK_MS) {
+        // Also one from the future: the clock was set back since.
+        if (Math.abs(Date.now() - lstatSync(this.lock).mtimeMs) > STALE_LOCK_MS) {
           rmSync(this.lock, { force: true });
           continue;
         }
@@ -422,18 +488,22 @@ class Files {
 
   /**
    * Runs f on the state while no other process can, and stores what it
-   * returns. Undefined when no consent was given here, or when the lock is
-   * still taken after `waitMs`. With 0 it is tried once.
+   * returns. Undefined when no consent was given here, when the lock is
+   * still taken after `waitMs`, or when it was lost before the state was stored. With 0 it is tried once.
+   * `anew` is for another identifier: it gets another key, so a process that looked before, or still
+   * writes what it read before, has nothing that counts.
    */
-  update<T>(f: (s: State) => { state?: State; result: T }, waitMs: number): T | undefined {
+  update<T>(f: (s: State) => { state?: State; result: T }, waitMs: number, anew = false): T | undefined {
     if (!this.present()) return undefined;
     return this.locked((held) => {
       const s = this.read();
       if (!s) return undefined;
       const { state, result } = f(s);
+      if (!state) return result;
       // The directory may have been removed and made again by a new enable: that one is not ours to write.
-      if (state && held()) this.writeJson(this.file, state);
-      return result;
+      if (!held()) return undefined;
+      if (anew) this.write(this.key, newSecret());
+      return this.writeJson(this.file, anew ? { ...state, seal: this.sealOf(state.consent) } : state, held) ? result : undefined;
     }, waitMs);
   }
 
@@ -443,9 +513,9 @@ class Files {
    * changes the consent first changes it and then looks for these files
    * (settled), so either the change is seen here or this file is seen there.
    * `there` is false once someone took the file away: then nothing may be sent.
-   * Undefined when the directory is not there.
+   * Undefined when the directory is not there. `left` is what the process has left for all of it.
    */
-  sending(): { there(): boolean; done(): void } | undefined {
+  sending(left: Left): { there(): boolean; done(): void } | undefined {
     if (!this.walk().there) return undefined;
     const name = `sending-${process.pid}-${randomBytes(8).toString("hex")}`;
     const file = join(this.dir, name);
@@ -455,11 +525,11 @@ class Files {
       // What processes left that were killed meanwhile.
       const { found } = this.senders();
       try {
-        for (const m of found) if (this.fate(m, true) === "gone") this.drop(m.file);
+        for (const m of found) if (this.fate(m, left, true) === "gone") this.drop(m.file);
       } finally {
         for (const m of found) closeSync(m.fd);
       }
-      const text = mark();
+      const text = mark(left);
       fd = openSync(file, "wx", 0o600);
       writeSync(fd, text); // Empty is "not about to send", so this comes before the consent is read.
       made = fstatSync(fd, { bigint: true });
@@ -552,9 +622,9 @@ class Files {
     for (const dir of this.aside()) search(dir);
     return { found: [...seen.values()], hidden };
   }
-  private fate({ fd, pid }: Sender, quick = false): Fate {
+  private fate({ fd, pid }: Sender, left: Left, quick = false): Fate {
     const text = Buffer.alloc(1_024);
-    return fateOf(pid, text.toString("utf8", 0, readSync(fd, text, 0, text.length, 0)) || "1", quick);
+    return fateOf(pid, text.toString("utf8", 0, readSync(fd, text, 0, text.length, 0)) || "1", left, quick);
   }
 
   /**
@@ -563,38 +633,53 @@ class Files {
    * that it is done, and looks at the consent again before it goes on. So this
    * is over within a sender's time limit, unless one was suspended in between.
    * One that is not done and not known to be gone is then in `lingering`, and its
-   * file stays, so that the next command finds it as well. All the waiting of one
-   * command is one SENDER_MS: a later step looks again, and waits only for what is left of that.
+   * file stays, so that the next command finds it as well. A later step of the same command
+   * looks again, and waits only for what is left of its time (begin).
    */
   settled(): void {
-    this.lingering = this.look(true);
+    this.lingering = this.look(this.left, true);
   }
-  /** Another command begins, with its own SENDER_MS. */
+  /** A command that changes the choice begins. It and everything it calls here has until then, and each step gets what is left. */
   begin(): void {
-    this.patience = SENDER_MS;
+    this.until = performance.now() + WAIT_MS;
     this.lingering = [];
+    this.late = undefined;
+  }
+  /** What is left of that. */
+  private readonly left = (): number => Math.max(0, this.until - performance.now());
+  /** Waits for someone else, a person or a receiver, which is not part of that time. */
+  async apart<T>(f: () => Promise<T>): Promise<T> {
+    const left = this.until - performance.now();
+    try {
+      return await f();
+    } finally {
+      this.until = performance.now() + left;
+    }
+  }
+  /** That command is over. */
+  end(): void {
+    const took = WAIT_MS - (this.until - performance.now());
+    this.late = took > LOCAL_MS ? took : undefined;
   }
   /** The same as `settled` without waiting, or changing anything. */
   pending(): Lingering[] {
-    return this.look(false);
+    const until = performance.now() + WAIT_MS;
+    return this.look(() => until - performance.now(), false);
   }
-  private look(act: boolean): Lingering[] {
+  private look(time: Left, act: boolean): Lingering[] {
     const { problem } = this.walk();
     if (problem) return [{ file: problem, why: "hidden" }];
     const { found, hidden } = this.senders();
     try {
       const about = ({ fd }: Sender) => fstatSync(fd).size > 0;
-      const begun = performance.now();
-      const until = begun + (act ? this.patience : 0);
-      let left = found.filter((m) => about(m) && this.fate(m) !== "gone");
-      for (let more: number; left.length && (more = until - performance.now()) > 0; left = left.filter((m) => about(m) && this.fate(m, true) !== "gone")) pause(Math.min(5, more));
-      if (act) this.patience = Math.max(0, this.patience - (performance.now() - begun));
+      let left = found.filter((m) => about(m) && this.fate(m, time) !== "gone");
+      for (let more: number; act && left.length && (more = time() - LAST_LOOK_MS) > 0; left = left.filter((m) => about(m) && this.fate(m, time, true) !== "gone")) pause(Math.min(5, more));
       const stay = left.flatMap((m): (Lingering & Sender)[] => {
-        const why = this.fate(m);
+        const why = this.fate(m, time);
         return why === "gone" || !about(m) ? [] : [{ ...m, why }];
       });
       // One that is done takes its file away itself, unless it was killed just then or its directory was moved away.
-      if (act) for (const m of found) if (!stay.some(({ file }) => file === m.file) && (dirname(m.file) !== this.dir || this.fate(m, true) === "gone")) this.drop(m.file);
+      if (act) for (const m of found) if (!stay.some(({ file }) => file === m.file) && (dirname(m.file) !== this.dir || this.fate(m, time, true) === "gone")) this.drop(m.file);
       return [...stay.map(({ file, pid, why }) => ({ file, pid, why })), ...hidden];
     } finally {
       for (const { fd } of found) closeSync(fd);
@@ -608,17 +693,18 @@ class Files {
     chmodSync(this.dir, 0o700);
     const done = this.locked(() => {
       rmSync(this.file, { force: true });
+      this.forgetRefusals();
       this.write(this.key, newSecret());
       this.writeJson(this.file, { ...s, seal: this.sealOf(s.consent) });
-      return true;
-    }, PATIENT_MS);
+      return this.sealed() !== undefined; // A `delete` of this moment takes the key away.
+    }, this.left());
     if (!done) throw new UserError("another Pylot process is using the usage counts file, so they stay off; try again");
     this.settled();
   }
 
-  /** A change of the state, after which the senders of before are looked for. Undefined, as from `update`, if there was none. */
+  /** Another identifier under the same consent, after which the senders of before are looked for. Undefined, as from `update`, if there was none. */
   replace<T>(f: (s: State) => { state?: State; result: T }): T | undefined {
-    const result = this.update(f, PATIENT_MS);
+    const result = this.update(f, this.left(), true);
     if (result !== undefined) this.settled();
     return result;
   }
@@ -628,10 +714,11 @@ class Files {
     if (codes.length) this.writeJson(this.deleting, distinct(codes));
     else rmSync(this.deleting, { force: true });
     for (const file of [this.file, this.key]) rmSync(file, { force: true });
+    this.forgetRefusals();
   }
 
   /**
-   * Turns counting off before a deletion and keeps every code for it. `extra`
+   * Turns counting off before a deletion, without waiting for anything, and then keeps every code for it. `extra`
    * are codes a person gave: they are kept even where nothing else is, the one
    * thing written without a consent. Without any and with nothing here, nothing
    * is written. Where nothing can be kept they are only returned.
@@ -643,18 +730,22 @@ class Files {
         this.settled(); // An earlier command may have left one.
         return distinct(extra);
       }
+      rmSync(this.key, { force: true }); // Off. Whoever has the lock can write the state once more, but not this key.
       const all = this.locked(() => {
         const { current, previous, undeleted } = this.codes();
         const codes = distinct([...(current ? [current] : []), ...previous, ...undeleted, ...extra]);
         this.keepOnly(codes);
         return codes;
-      }, PATIENT_MS);
+      }, this.left());
       if (all) {
         this.settled();
         if (!all.length) this.removeEmpty();
         return all;
       }
-      if (this.walk().there) throw new UserError("another Pylot process is using the usage counts file; try again");
+      if (this.walk().there || !this.left()) {
+        this.settled();
+        throw new UserError(`usage counts are off, but another Pylot process is using their file, so the receiver was not asked to delete anything. Run pylot devbox analytics delete again${extra.length ? " with the same --code, which is not kept here yet" : ""}. The codes of this machine are still kept`);
+      }
       // Turned off meanwhile, which printed the codes that were here. What was given still has to be kept.
     }
   }
@@ -662,7 +753,7 @@ class Files {
   /** The receiver says `id` was deleted: off, if that still is the identifier in use. The codes of others stay. */
   revokeDeleted(id: string, waitMs: number): void {
     const empty = this.locked(() => {
-      const s = this.read();
+      const s = this.sealed();
       if (!s || analyticsId(s.secret) !== id) return false;
       const codes = [...s.previous, ...this.codes().undeleted];
       this.keepOnly(codes);
@@ -680,14 +771,16 @@ class Files {
     }
   }
 
-  /** The receiver confirmed this one deletion. */
-  confirmed(code: Code): void {
+  /** The receiver confirmed this one deletion. False if its code could not be forgotten here in time. */
+  confirmed(code: Code): boolean {
+    const same = (c: Code) => c.secret === code.secret && c.endpoint === code.endpoint;
     this.locked(() => {
-      const left = this.codes().undeleted.filter((c) => c.secret !== code.secret || c.endpoint !== code.endpoint);
+      const left = this.codes().undeleted.filter((c) => !same(c));
       if (left.length) this.writeJson(this.deleting, left);
       else if (existsSync(this.file)) rmSync(this.deleting, { force: true }); // Turned on again meanwhile.
       else this.remove();
-    }, PATIENT_MS);
+    }, this.left());
+    return !this.codes().undeleted.some(same);
   }
 
   /**
@@ -963,13 +1056,18 @@ export function endInstant(x: unknown): number | undefined {
   return written - (m[8] === "-" ? -offset : offset) * 60_000;
 }
 
-/** Names the last enable or reset, without showing the seal. */
+/**
+ * Names the last enable or reset, without showing the seal. Each has a random key of its own in the seal, so two are
+ * never the same, also within one millisecond or after the clock was set back. Times say nothing about that.
+ */
 const generation = (s: State) => digest(JSON.stringify([s.seal, s.resetAt ?? null]));
+
+/** The moment of the last enable or reset. What has this very time may be from before it, so only a later time is after it. */
+const inForceSince = (s: State) => Date.parse(s.resetAt ?? s.consent.consentedAt);
 
 /** When the turn or command in `e` ended, if that is certain to belong to this identifier's summary of today. */
 function endedToday(s: State, e: Reached, now: Date, by: Standing): number | undefined {
-  const since = Date.parse(s.resetAt ?? s.consent.consentedAt);
-  // What happened at the very instant of an enable or reset is not after it.
+  const since = inForceSince(s);
   if (e.createdAt !== undefined && !((endInstant(e.createdAt) ?? since) > since)) return undefined;
   const end = e.endedAt !== undefined ? endInstant(e.endedAt) : by.day === utcDay(now) ? e.watchedAt : undefined;
   if (end === undefined || end > now.getTime() + AHEAD_MS || end <= since) return undefined;
@@ -998,7 +1096,9 @@ function applyReached(before: State, e: Reached, now: Date, by: Standing): State
   if (e.began !== undefined) {
     const began = digest(e.began);
     const replay = !e.again && (s.started.some(([k]) => k === began) || countedOn(`end:${e.began}`) !== undefined);
-    if (!replay) s = { ...s, started: [...s.started.filter(([k]) => k !== began), [began, e.surface, new Date(sent).toISOString()] as [string, Surface, string]].slice(-MAX_STARTED) };
+    // A turn or command counts by times, and so only if it was asked for after the last enable or reset by its time as well.
+    const after = e.began.startsWith(BOOT) || (by.attempt ?? by.from) > inForceSince(s);
+    if (!replay && after) s = { ...s, started: [...s.started.filter(([k]) => k !== began), [began, e.surface, new Date(sent).toISOString()] as [string, Surface, string]].slice(-MAX_STARTED) };
   }
   let surface: AnalyticsSurface = e.surface;
   let opName = e.op;
@@ -1144,8 +1244,10 @@ export interface CountsStatus {
   problem?: string;
   /** What is in the way to the directory. */
   blocked?: string;
-  /** A state is there that reads as off: it was copied, changed, or others can read it. */
+  /** A state is there that reads as off: it was copied, changed, others can read it, or a delete could not finish. */
   foreign?: boolean;
+  /** One is there whose identifier the receiver has deleted. */
+  deleted?: boolean;
   enrolled?: { since: string; id: string; created: string; lastDay: string; sentDay?: string; earlier: number };
   /** Identifiers whose deletion was asked for and not confirmed. */
   undeleted: number;
@@ -1181,6 +1283,10 @@ export class Counts {
    */
   get lingering(): readonly Lingering[] {
     return this.files.lingering;
+  }
+  /** After the same: how many milliseconds it took here, if that was more than LOCAL_MS. */
+  get late(): number | undefined {
+    return this.files.late;
   }
 
   private get profileHome() {
@@ -1301,7 +1407,7 @@ export class Counts {
       return { state: { ...s, sentDay: day }, result: { body: analyticsBody(s.today), id: s.today.id, secret: s.secret, under: generation(s) } };
     }, wait);
     if (sent === undefined) return;
-    const marker = this.files.sending();
+    const marker = this.files.sending(() => until - performance.now());
     if (!marker) return;
     /** The same consent and identifier are still in force, no one took this sender's file away, and there is time. A change that comes after this finds that file. */
     const may = () => {
@@ -1311,10 +1417,12 @@ export class Counts {
     let answer: number | undefined;
     try {
       if (may()) answer = await post(this.disclosure.endpoint, sent.body, until - performance.now(), may, marker.done);
+      // A person had this identifier deleted, so stop: first for good, which needs nothing of anyone, and then clean up if there is time.
+      if (answer === 410) this.files.refuse(sent.id);
     } finally {
       marker.done();
     }
-    // Only 410 changes anything here: a person had this identifier deleted, so stop. Every other answer, 503 from a closed receiver included, loses this summary.
+    // Only 410 changes anything here. Every other answer, 503 from a closed receiver included, loses this summary.
     if (answer === 410) this.files.revokeDeleted(sent.id, Math.max(0, until - performance.now()));
   }
 
@@ -1329,7 +1437,7 @@ export class Counts {
       lingering: s || blocked ? [] : this.files.pending(),
       ...(this.problem ? { problem: this.problem } : {}),
       ...(blocked ? { blocked } : {}),
-      ...(!s && this.files.present() ? { foreign: true } : {}),
+      ...(!s && this.files.present() ? (this.files.deleted ? { deleted: true } : { foreign: true }) : {}),
       ...(s
         ? { enrolled: { since: s.consent.consentedAt, id: analyticsId(s.secret), created: s.created, lastDay: lastDay(s), ...(s.sentDay ? { sentDay: s.sentDay } : {}), earlier: s.previous.length } }
         : {}),
@@ -1360,15 +1468,22 @@ export class Counts {
     if (this.problem) throw new UsageError(`cannot turn on usage counts: the endpoint ${this.problem}. Nothing was recorded`);
     const blocked = this.files.problem;
     if (blocked) throw new UsageError(`cannot turn on usage counts: ${blocked}, and the choice is only kept in directories of your own account. Nothing was recorded`);
-    // Before the person reads and types all that for nothing. The old choice stays as it is.
     this.files.begin();
+    try {
+      await this.ask(io, describe);
+    } finally {
+      this.files.end();
+    }
+  }
+  private async ask(io: EnrollIo, describe: (d: AnalyticsDisclosure, sample: string) => string): Promise<void> {
+    // Before the person reads and types all that for nothing. The old choice stays as it is.
     this.files.settled();
     if (this.lingering.length) throw new UserError(`cannot turn on usage counts yet. ${mayStillSend(this.lingering)} Nothing was recorded`);
     io.write(describe(this.disclosure, this.preview().body));
     const letters = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     const code = Array.from({ length: 6 }, () => letters[randomInt(letters.length)]).join("");
     io.write(`\nTo turn this on, type ${code} and press Enter. Anything else leaves it off: `);
-    const typed = (await io.readLine())?.trim().toUpperCase();
+    const typed = (await this.files.apart(() => io.readLine()))?.trim().toUpperCase();
     if (typed !== code) throw new UserError("the code did not match, so usage counts stay off. Nothing was recorded");
     const now = this.now();
     const day = utcDay(now);
@@ -1388,19 +1503,27 @@ export class Counts {
   /** Off at once: removes everything kept here. Returns the deletion codes, which exist nowhere else afterwards. */
   disable(): { removed: boolean; codes: string[] } {
     this.files.begin();
-    const codes = this.files.remove(true);
-    return { removed: codes !== undefined, codes: codes ?? [] };
+    try {
+      const codes = this.files.remove(true);
+      return { removed: codes !== undefined, codes: codes ?? [] };
+    } finally {
+      this.files.end();
+    }
   }
 
-  /** A new identifier, unconnected to the last one, whose deletion code is returned. Undefined when counting is off. */
+  /** A new identifier, unconnected to the last one, whose deletion code is returned. Undefined, and then nothing changed, when counting is off or the lock stays taken. */
   reset(): string | undefined {
     this.files.begin();
-    return this.files.replace((s) => {
-      if (!this.allowed(s)) return { result: undefined };
-      const now = this.now();
-      // What began before belongs to the last identifier, whenever it ends.
-      return { state: { ...replaceSecret(s, "reset", utcDay(now)), started: [], resetAt: now.toISOString() }, result: s.secret };
-    });
+    try {
+      return this.files.replace((s) => {
+        if (!this.allowed(s)) return { result: undefined };
+        const now = this.now();
+        // What began before belongs to the last identifier, whenever it ends.
+        return { state: { ...replaceSecret(s, "reset", utcDay(now)), started: [], resetAt: now.toISOString() }, result: s.secret };
+      });
+    } finally {
+      this.files.end();
+    }
   }
 
   /**
@@ -1408,10 +1531,17 @@ export class Counts {
    * of what was sent under `code`. Works without a consent. Every code is kept
    * here and shown (`show`) before anything is asked, and forgotten only after
    * the receiver's own 204 for it, so this can be repeated. Undefined when there
-   * is nothing to delete by.
+   * is nothing to delete by. `left` deletions are not confirmed, and `uncleared` are, but their codes are still here.
    */
-  async delete(show: (codes: string[]) => void, code?: string): Promise<{ left: number; kept: boolean; status?: number } | undefined> {
+  async delete(show: (codes: string[]) => void, code?: string): Promise<{ left: number; kept: boolean; uncleared?: number; status?: number } | undefined> {
     this.files.begin();
+    try {
+      return await this.erase(show, code);
+    } finally {
+      this.files.end();
+    }
+  }
+  private async erase(show: (codes: string[]) => void, code?: string): ReturnType<Counts["delete"]> {
     const given = code !== undefined && isDeletionCode(code) && !this.problem;
     const codes = this.files.revoke(given ? [{ secret: code, endpoint: this.disclosure.endpoint }] : []);
     if (code !== undefined && !given) {
@@ -1422,13 +1552,16 @@ export class Counts {
     show([...new Set(codes.map((c) => c.secret))]);
     const unconfirmed: Code[] = [];
     let status: number | undefined;
+    let uncleared = 0;
     const silent = new Set<string>();
+    const until = performance.now() + DELETE_ALL_MS;
     for (const c of codes) {
+      const timeout = Math.min(DELETE_ONE_MS, until - performance.now());
       // A kept code only ever goes to the published receiver or to one on this machine.
-      const usable = (c.endpoint === ANALYTICS_DISCLOSURE.endpoint || !endpointProblem(c.endpoint)) && !silent.has(c.endpoint);
-      const answer = usable ? await post(deletionAddress(c.endpoint), JSON.stringify({ secret: c.secret }), DELETE_TIMEOUT_MS) : undefined;
+      const usable = (c.endpoint === ANALYTICS_DISCLOSURE.endpoint || !endpointProblem(c.endpoint)) && !silent.has(c.endpoint) && timeout > 0;
+      const answer = usable ? await this.files.apart(() => post(deletionAddress(c.endpoint), JSON.stringify({ secret: c.secret }), timeout)) : undefined;
       if (answer === 204) {
-        this.files.confirmed(c);
+        if (!this.files.confirmed(c)) uncleared += 1;
         continue;
       }
       if (answer === undefined) silent.add(c.endpoint); // Not worth another wait.
@@ -1438,7 +1571,7 @@ export class Counts {
     this.files.settled(); // As it is now: one that could still send before the requests may be done, or gone.
     const { undeleted } = this.files.codes();
     const kept = unconfirmed.length > 0 && unconfirmed.every((c) => undeleted.some((k) => k.secret === c.secret && k.endpoint === c.endpoint));
-    return { left: unconfirmed.length, kept, ...(status !== undefined ? { status } : {}) };
+    return { left: unconfirmed.length, kept, ...(uncleared ? { uncleared } : {}), ...(status !== undefined ? { status } : {}) };
   }
 }
 
@@ -1457,6 +1590,10 @@ export function mayStillSend(lingering: readonly Lingering[]): string {
     return `This command cannot see whether a Pylot process is still about to send a summary under an earlier choice or identifier, and one that is could still send it: ${pid === undefined ? file : `${file} cannot be read`}.`;
   }).join(" ");
 }
+
+/** What to say about a command that was done, but not within LOCAL_MS. */
+export const tookLonger = (ms: number): string =>
+  `What this command did is done, but it took ${(ms / 1_000).toFixed(1)} seconds on this machine and not at most ${LOCAL_MS / 1_000}. Until then a summary could still be sent under the earlier choice or identifier.`;
 
 export const isDeletionCode = (code: string): boolean => SECRET.test(code);
 
