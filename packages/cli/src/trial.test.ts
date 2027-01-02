@@ -50,4 +50,6 @@ it("offers the same version of doctor without needing a global install", async (
   expect(text.trim().split("\n").at(-1)).toBe("npx --yes pylot-cli@2.10.7 doctor");
   // The one place outside help that mentions usage counts: a fixed line, and not in the JSON.
   expect(text.split("\n").filter(line => line.includes("analytics"))).toEqual([ANALYTICS_INVITATION]);
+  // It is printed whatever the choice is, so it may state the default only.
+  expect(ANALYTICS_INVITATION).toMatch(/are off by default\. .*analytics status.*analytics enable/);
 });

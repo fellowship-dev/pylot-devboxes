@@ -58,15 +58,18 @@ describe("the disclosure", () => {
     expect(d).toMatchObject({ recipient: "Fellowship (the Pylot maintainers)", infrastructure: "Cloudflare", endpoint: "https://pylot-counts.fellowshipdev.workers.dev/v1/day", schemaVersion: ANALYTICS_SCHEMA_VERSION });
     expect(d.purposes.length).toBeGreaterThan(0);
     for (const period of ["35 days", "30 more days", "65 days in all", "40 days"]) expect(d.retention).toContain(period);
-    for (const kept of ["exact figures exist only in the receiver, where they expire with the rows", 'every count in them is a range of five (for example "10 to 14")', "when fewer than 20 installations are enrolled they hold nothing but the enrolled range", "never hold a breakdown that adds up to the total"]) expect(d.retention).toContain(kept);
-    expect(d.retention).not.toMatch(/fewer than 5|under 5/);
+    for (const kept of ["exact figures exist only in the receiver, where they expire with the rows", 'every count in them is a range of five (for example "10 to 14") or, from 10,000 up, "10,000 or more"', "keeps dated readings of the last 30 days indefinitely in its private project records", "hold no identifier, exact count or percentage", "With fewer than 20 installations enrolled, a reading holds only the range of how many are enrolled",
+      "attempted a start, had a devbox ready, got a useful result, copied files out, stopped a devbox, used MCP operations, had their first useful day at least 14 days ago, and came back for a second one within 14 days, and of how many identifiers began with a reset or a rotation",
+      "never holds a breakdown that adds up to the total", "only the name of the most common one", "names a stage or a time only when at least five installations share it"]) expect(d.retention).toContain(kept);
+    for (const stored of ["Operator labels on internal and test identifiers are held in the database and a separate store for 100 days", "Daily cap counters and cleanup markers carry no identifiers and are kept 35 days", "A pending restore marker", "maintenance-open status and change count indefinitely", "type, start time and progress until the receiver reopens", "copy of the in-force deletion markers, with their identifiers", "cannot be read any more once its own 40 days end, and is removed within about an hour", "the whole copy is removed when the receiver reopens", "write no identifier to their computer", "of that copy for up to 30 more days"]) expect(d.retention).toContain(stored);
+    expect(d.retention).not.toMatch(/fewer than 5|under 5|maintainers (temporarily )?(hold|remove)/);
     expect(d.fields).toHaveLength(ANALYTICS_FIELDS.length);
     ANALYTICS_FIELDS.forEach((f, i) => expect(d.fields[i]).toContain(`${f.key}: ${f.values}`));
   });
 
   it("is the text that was reviewed: another digest turns counts off for everyone who accepted this one", () => {
     // Change this only together with a reviewed change of the recipient, address, format, purposes, retention or fields.
-    expect(disclosureBinding(ANALYTICS_DISCLOSURE)).toBe("c35488a75d64fb24ff89a1deca46fdd8a4b7eae416a64a6e66be4aad597358eb");
+    expect(disclosureBinding(ANALYTICS_DISCLOSURE)).toBe("bc34e0a63c936a31a4046b0e274498ab0e3a80f075f1ab3f1e0ce49ebb4a769e");
   });
 });
 
@@ -77,6 +80,12 @@ describe("consent", () => {
   it("is off without a record and active for what was accepted", () => {
     expect(evaluateAnalyticsConsent(undefined, ANALYTICS_DISCLOSURE)).toEqual({ state: "off", send: false });
     expect(evaluateAnalyticsConsent(consent, ANALYTICS_DISCLOSURE)).toEqual({ state: "active", send: true });
+  });
+
+  it("no consent to an earlier text still counts", () => {
+    for (const binding of ["b1dc1fbd08e1659e12117ab8e5c6f8fd8e6e8b231a792b291b55b2d6e1be067f", "24bf6cec76b24f79d5485d5e67f78965f7e6c79151d1ef1db94354f8bffaf9a5"]) {
+      expect(evaluateAnalyticsConsent({ ...consent, binding }, ANALYTICS_DISCLOSURE)).toEqual({ state: "renewal_required", send: false, reason: "disclosure" });
+    }
   });
 
   it("covers nothing else: any difference in what is in force reads as off", () => {

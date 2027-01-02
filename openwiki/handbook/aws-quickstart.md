@@ -4,7 +4,7 @@ title: "Quickstart: zero to first devbox"
 ---
 # Quickstart: zero to first devbox
 
-> Published 2.26.0 enables AWS execution metadata by default. To decline, run `pylot devbox config set telemetry false` and check `pylot devbox capture` before booting. The new off-by-default behavior described here applies to the candidate only.
+> Published 2.26.0 enables AWS execution metadata by default. To decline, run `pylot devbox config set telemetry false` and check `pylot devbox capture` before booting. AWS execution metadata defaults to off in Pylot 2.27.0 and later. An explicit setting carries forward when upgrading.
 
 About 20 minutes, most of it waiting for AWS. Prefer to let your coding agent do it? Give it the [agent install guide](agent-install.md); it follows these same steps and stops when it needs you.
 

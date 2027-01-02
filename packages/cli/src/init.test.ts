@@ -121,7 +121,7 @@ describe("runInit", () => {
     expect(h.stdout).toContain("Run `pylot devbox capture` for effective settings");
     expect(h.stdout).toMatch(/execution metadata.*defaults to off.*your own CloudWatch logs.*telemetry true/);
     expect(h.stdout).toMatch(/private task context.*defaults to off.*requires metadata.*captureContext true/);
-    expect(h.stdout).toMatch(/usage counts for the Pylot maintainers are off, and nothing is sent to them.*Only a person at a terminal/);
+    expect(h.stdout).toMatch(/usage counts for the Pylot maintainers default to off, and then nothing is sent to them.*Only a person at a terminal/);
   });
 
   it("checks the deployed broker's version against this CLI (issue 9)", async () => {

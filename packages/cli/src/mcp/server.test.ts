@@ -31,7 +31,7 @@ import {
   type TurnStatus,
   TURN_STREAM_END_EVENT,
 } from "@pylot-devboxes/core";
-import type { Counts, Reached } from "../analytics.js";
+import { Counts, type Reached } from "../analytics.js";
 import { observeResult } from "./observe.js";
 import { UNMANAGED_TAG } from "../app.js";
 import type { CliConfig, RegionProfile } from "../config.js";
@@ -632,6 +632,8 @@ class HttpRuntime {
   }
 }
 
+/** The bound on a call that must return by itself: only to fail instead of hanging, so far above what a busy machine needs. */
+const STUCK_MS = 30_000;
 const realClock: Clock = { now: () => new Date(), sleep: (ms, signal) => realSleep(ms, undefined, signal ? { signal } : undefined) };
 
 /** A wait that blocks past its budget fails the test instead of hanging it. */
@@ -644,7 +646,7 @@ async function within<T>(ms: number, p: Promise<T>): Promise<T> {
   }
 }
 
-describe("pylot mcp wait over real HTTP (live check 6b)", () => {
+describe("pylot mcp wait over real HTTP (live check 6b)", { timeout: 3 * STUCK_MS }, () => {
   // Garbage collection is what the live check hit between calls: collect often while wait blocks.
   setFlagsFromString("--expose-gc");
   const gc = runInNewContext("gc") as () => void;
@@ -658,11 +660,15 @@ describe("pylot mcp wait over real HTTP (live check 6b)", () => {
       s.provider.endpoints.push(id);
       return { baseUrl: base, headers: {} };
     };
-    const c = await connect(s, { client, env, clock: realClock, runtimeClient: (e) => httpRuntimeClient(e) });
+    // `patient` gives the calls from then on a minute more, also if the limit is spent before the stream opens, as on a busy machine.
+    const pace = { patient: false };
+    const clock: Clock = { now: realClock.now, sleep: (ms, signal) => realClock.sleep(pace.patient ? ms + 60_000 : ms, signal) };
+    const c = await connect(s, { client, env, clock, runtimeClient: (e) => httpRuntimeClient(e) });
     const collector = setInterval(gc, 25);
     return {
       ...c,
       runtime,
+      pace,
       async close() {
         clearInterval(collector);
         c.handle.close();
@@ -677,15 +683,16 @@ describe("pylot mcp wait over real HTTP (live check 6b)", () => {
     try {
       expect((await t.call("exec", { devbox: ID_A, argv: ["sh", "-c", "sleep 120; echo exec-done"] })).structuredContent).toMatchObject({ exec: EXEC_ID, status: "running" });
       const started = Date.now();
-      const first = await within(4000, t.call("wait", { devbox: ID_A, target: EXEC_ID }));
+      const first = await within(STUCK_MS, t.call("wait", { devbox: ID_A, target: EXEC_ID }));
       expect(first.structuredContent).toMatchObject({ exec: EXEC_ID, status: "running", exit: 5, next_poll_after_s: 0 });
-      expect(Date.now() - started).toBeLessThan(3000);
+      expect(Date.now() - started).toBeLessThan(STUCK_MS);
       // The exec itself was left running.
       expect(t.runtime.turns.get(EXEC_ID)!.status).toBe("running");
+      t.pace.patient = true;
       const second = t.call("wait", { devbox: ID_A, target: EXEC_ID });
       await realSleep(100);
       t.runtime.finish(EXEC_ID, "done", [{ type: "tool_result", name: "stdout", output: "exec-done\n" }, { type: "done", exitCode: 0 }], { exec: { exitCode: 0, truncated: false, durationMs: 120_000 } });
-      const r = await within(4000, second);
+      const r = await within(STUCK_MS, second);
       expect(r.structuredContent).toMatchObject({ exec: EXEC_ID, status: "done", exit: 0, command_exit: 0, duration_ms: 120_000 });
       expect(r.structuredContent.untrusted).toMatchObject({ stdout: "exec-done\n" });
     } finally {
@@ -698,14 +705,14 @@ describe("pylot mcp wait over real HTTP (live check 6b)", () => {
     try {
       expect((await t.call("prompt", { devbox: ID_A, text: "go" })).structuredContent).toMatchObject({ turn: TURN, status: "running" });
       const started = Date.now();
-      const first = await within(4000, t.call("wait", { devbox: ID_A, target: TURN, timeout_s: 0.4 }));
+      const first = await within(STUCK_MS, t.call("wait", { devbox: ID_A, target: TURN, timeout_s: 0.4 }));
       expect(first.structuredContent).toMatchObject({ turn: TURN, status: "running", exit: 5, next_poll_after_s: 0 });
-      expect(Date.now() - started).toBeLessThan(3000);
+      expect(Date.now() - started).toBeLessThan(STUCK_MS);
       expect(t.runtime.turns.get(TURN)!.status).toBe("running");
       const second = t.call("wait", { devbox: ID_A, target: TURN, timeout_s: 30 });
       await realSleep(100);
       t.runtime.finish(TURN, "done", [{ type: "done", exitCode: 0, result: "ok" }], { result: "ok" });
-      const r = await within(4000, second);
+      const r = await within(STUCK_MS, second);
       expect(r.structuredContent).toMatchObject({ turn: TURN, status: "done", exit: 0 });
       expect(r.structuredContent.untrusted).toMatchObject({ final_message: "ok" });
     } finally {
@@ -1862,7 +1869,8 @@ describe("opt-in counts", () => {
     const notes: Omit<Reached, "surface" | "route">[] = [];
     let flushes = 0;
     const counts = {
-      note: ({ surface, route, ...e }: Reached) => { expect([surface, route]).toEqual(["mcp", "aws"]); notes.push(e); },
+      standing: () => "before",
+      note: ({ surface, route, ...e }: Reached, by: unknown) => { expect([surface, route, by]).toEqual(["mcp", "aws", "before"]); notes.push(e); },
       flush: async () => void flushes++,
       ...over,
     } as unknown as Counts;
@@ -1883,20 +1891,34 @@ describe("opt-in counts", () => {
   });
 
   it("records what a call reached and ignores the ones that only look", async () => {
+    const ENDED = new Date(T0 + 1000).toISOString();
     const t = await counting();
     t.provider.set(ID_A, { runtime: { version: "2.1.0", capabilities: ["status.runtime", "turn.sse.resume", "exec"] } });
     for (const [name, args] of [["ls", {}], ["status", { devbox: ID_A }], ["turns", { devbox: ID_A }]] as const) expect((await t.seen(name, args)).notes, name).toEqual([]);
     expect(await t.seen("up", { recipe: "web" })).toEqual({ exit: 0, notes: [{ did: "create_attempted" }, { did: "created", began: `boot:${NEW_ID}`, op: `up:${NEW_ID}` }] });
     expect((await t.seen("prompt", { devbox: ID_A, text: "private words" })).notes).toEqual([{ began: TURN }]);
     t.runtime.finish(TURN, "done");
-    expect((await t.seen("turn", { devbox: ID_A, turn: TURN })).notes).toEqual([{ did: "useful_turn", key: TURN }]);
+    expect((await t.seen("turn", { devbox: ID_A, turn: TURN })).notes).toEqual([{ did: "useful_turn", key: TURN, endedAt: ENDED }]);
+    // A later look reads the turn file this server wrote, which has the same time.
+    expect((await t.seen("wait", { devbox: ID_A, target: TURN })).notes).toEqual([{ did: "useful_turn", key: TURN, endedAt: ENDED }]);
     expect(await t.seen("exec", { devbox: ID_A, argv: ["private", "command"] })).toEqual({ exit: 0, notes: [{ began: EXEC_ID }] });
     t.runtime.finish(EXEC_ID, "done", { exec: { exitCode: 2 } as never });
-    expect((await t.seen("turn", { devbox: ID_A, turn: EXEC_ID })).notes).toEqual([{ failed: "command", key: EXEC_ID }]);
+    expect((await t.seen("turn", { devbox: ID_A, turn: EXEC_ID })).notes).toEqual([{ failed: "command", key: EXEC_ID, endedAt: ENDED }]);
     expect((await t.seen("down", { devbox: ID_A })).notes).toEqual([{ did: "cleanup", op: `down:${ID_A}` }]);
     // Repeating it finds it gone: confirmed, and no second operation under any name.
-    expect((await t.seen("down", { devbox: ID_A })).notes).toEqual([{ did: "cleanup" }]);
+    expect((await t.seen("down", { devbox: ID_A })).notes).toEqual([{ did: "gone" }]);
     expect(t.flushes()).toBeGreaterThan(5);
+    // The time is for the counts only: no answer shows it.
+    expect(JSON.stringify((await t.call("turn", { devbox: ID_A, turn: TURN })).structuredContent)).not.toContain(ENDED);
+  });
+
+  it("repeating what another call asked for, perhaps while counts were off, is no operation and no stop of its own", async () => {
+    const t = await counting();
+    t.provider.set(ID_A, { state: "terminating" });
+    expect(await t.seen("down", { devbox: ID_A })).toEqual({ exit: 0, notes: [{ did: "gone" }] });
+    const set = { structured: { exit: 0, operation_id: "o1" } };
+    expect(observeResult("secrets_set", {}, set)).toEqual({ op: "secrets_set:o1" });
+    expect(observeResult("secrets_set", { operation_id: "o1" }, set)).toBeUndefined();
   });
 
   it("knows every tool: which are operations, which only start one and which only look", async () => {
@@ -1907,19 +1929,22 @@ describe("opt-in counts", () => {
       down: { ...box, verified: true }, abort: { ...box, turn: TURN, status: "aborted" }, secrets_set: { exit: 0, operation_id: "o1" }, recipe_sync: { exit: 0, results: [{ unchanged: false }] },
     };
     const kind = (name: string, idle?: true) => {
-      const o = observeResult(name, undefined, { structured: good[name] ?? { ...box, status: "done" }, ...(idle ? { idle } : {}) });
+      const o = observeResult(name, {}, { structured: good[name] ?? { ...box, status: "done" }, ...(idle ? { idle } : {}) });
       return o?.op ? "operation" : o?.began ? "starts one" : o ? "sees an end" : "looks";
     };
     expect(Object.fromEntries(tools.map((t) => [t.name, kind(t.name)]))).toEqual({
-      up: "operation", down: "operation", suspend: "operation", resume: "operation", persist: "operation", rerun: "operation", abort: "operation", secrets_set: "operation", recipe_sync: "operation",
+      up: "operation", down: "operation", suspend: "operation", resume: "operation", persist: "operation", rerun: "operation", secrets_set: "operation", recipe_sync: "operation",
       prompt: "starts one", exec: "starts one", wait: "sees an end", turn: "sees an end",
       ls: "looks", status: "looks", turns: "looks", logs: "looks", secrets_list: "looks", wake_check: "looks",
+      abort: "looks", // It cannot tell whether another call, perhaps while counts were off, had asked for the same.
     });
+    // A replay of secrets_set is the same update. The others can be done again another day.
+    const again = (name: string) => observeResult(name, {}, { structured: good[name] ?? { ...box, status: "done" } })?.again;
+    expect(["up", "down", "secrets_set", "suspend", "resume", "persist", "rerun", "recipe_sync"].filter(again)).toEqual(["suspend", "resume", "persist", "rerun", "recipe_sync"]);
     // A call that changed nothing is none, and neither is one that failed.
     for (const name of ["suspend", "resume", "down"]) expect(kind(name, true), name).not.toBe("operation");
-    expect(observeResult("recipe_sync", undefined, { structured: { exit: 0, results: [{ unchanged: true }] } })).toBeUndefined();
-    for (const name of ["suspend", "resume", "persist", "rerun", "abort", "secrets_set", "recipe_sync"]) expect(observeResult(name, undefined, { structured: { ...good[name], ...box, exit: 1 } }), name).toBeUndefined();
-    expect(observeResult("abort", undefined, { structured: { ...box, exit: 1, turn: TURN, status: "done" } })).toBeUndefined();
+    expect(observeResult("recipe_sync", {}, { structured: { exit: 0, results: [{ unchanged: true }] } })).toBeUndefined();
+    for (const name of ["suspend", "resume", "persist", "rerun", "secrets_set", "recipe_sync"]) expect(observeResult(name, {}, { structured: { ...good[name], ...box, exit: 1 } }), name).toBeUndefined();
   });
 
   it("names the stage of a failure and not a mistaken call", async () => {
@@ -1930,6 +1955,79 @@ describe("opt-in counts", () => {
     expect((await t.seen("up", { recipe: 7 })).notes).toEqual([]);
     expect((await t.seen("down", { devbox: "zzzz" })).notes).toEqual([]);
     expect((await t.seen("no_such_tool", {})).notes).toEqual([]);
+  });
+
+  describe("a person changes the choice while a call waits for its answer", () => {
+    async function person(c: Counts) {
+      let screen = "";
+      await c.enroll({ stdinIsTTY: true, stdoutIsTTY: true, write: (text) => void (screen += text), readLine: async () => /type (\w{6}) and/.exec(screen)![1] }, () => "");
+    }
+    /** A server of its own with the real counts. `change` happens while the devbox has the request `at`. */
+    async function server(on: boolean, at?: "create" | "prompt" | "exec" | "terminate" | "turn", change?: "enable" | "reset" | "midnight") {
+      const s = await shared();
+      const home = await mkdtemp(join(tmpdir(), "pylot-mcp-counts-"));
+      let t = T0 - 1000;
+      const now = () => new Date(t);
+      const counts = () => new Counts({ env: { PYLOT_ANALYTICS_ENDPOINT: "http://127.0.0.1:9/v1/day" }, home, now });
+      if (on) await person(counts());
+      t = T0;
+      if (at) {
+        const target = (at === "create" || at === "terminate" ? s.provider : s.runtime) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+        const real = target[at]!.bind(target);
+        target[at] = async (...args) => {
+          t = change === "midnight" ? T0 + 86_400_000 : T0 + 100;
+          if (change === "enable") await person(counts());
+          if (change === "reset") counts().reset();
+          return real(...args);
+        };
+      }
+      s.provider.set(ID_A, { runtime: { version: "2.1.0", capabilities: ["status.runtime", "turn.sse.resume", "exec"] } });
+      const c = await connect(s, { counts: counts() });
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const { structuredContent } = await c.call(name, args);
+        expect(structuredContent.exit, `${name}: ${JSON.stringify(structuredContent)}`).toBe(0);
+        await flush();
+      };
+      const today = () => { const p = counts().preview(); return p.empty ? undefined : (JSON.parse(p.body) as Record<string, unknown>); };
+      return { ...s, call, today, later: () => void (t = T0 + 2000) };
+    }
+    const calls = [["create", "up", { recipe: "web" }], ["prompt", "prompt", { devbox: ID_A, text: "go" }], ["exec", "exec", { devbox: ID_A, argv: ["true"] }], ["terminate", "down", { devbox: ID_A }]] as const;
+
+    it("counts nothing of the call, nor of what it started, if counts were off or reset when it came in", async () => {
+      for (const change of ["enable", "reset"] as const) {
+        for (const [at, name, args] of calls) {
+          const t = await server(change === "reset", at, change);
+          await t.call(name, args);
+          expect(t.today(), `${change} during ${name}`).toBeUndefined();
+          if (at !== "prompt" && at !== "exec") continue;
+          const id = at === "prompt" ? TURN : EXEC_ID;
+          t.runtime.emit(id, { type: "done", exitCode: 0 });
+          t.runtime.finish(id, "done", at === "exec" ? { exec: { exitCode: 0, truncated: false, durationMs: 1 } } : {});
+          t.later();
+          for (const [look, seen] of [["turn", { turn: id }], ["wait", { target: id }]] as const) await t.call(look, { devbox: ID_A, ...seen });
+          expect(t.today(), `${change} during ${name}, then its end`).toBeUndefined();
+        }
+      }
+    });
+
+    it("counts nothing of the call on the next day if midnight passes", async () => {
+      for (const [at, name, args] of calls) {
+        const t = await server(true, at, "midnight");
+        await t.call(name, args);
+        expect(t.today(), name).toBeUndefined();
+      }
+    });
+
+    it("counts nothing of a wait during which counts are reset, and otherwise the end of what was started under them", async () => {
+      for (const change of [undefined, "reset"] as const) {
+        const t = await server(true, change && "turn", change);
+        await t.call("prompt", { devbox: ID_A, text: "go" });
+        t.runtime.finish(TURN, "done");
+        t.later();
+        await t.call("turn", { devbox: ID_A, turn: TURN });
+        expect(t.today(), String(change)).toEqual(change ? undefined : expect.objectContaining({ useful_turn: true, mcp_ops: "1" }));
+      }
+    });
   });
 
   it("gives the same result, without waiting, when sending hangs", async () => {

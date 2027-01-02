@@ -11,6 +11,7 @@ another address is seen too. Enabling goes through a real pseudo-terminal.
 The state is in the home directory of the operating system account, which no
 variable moves, so this runs only in a disposable Linux box or CI account.
 Without --tarball it packs this checkout first (run `npm run build` before).
+It takes about 6 minutes, and twice that on a machine that also runs the tests.
 """
 
 import argparse
@@ -23,6 +24,7 @@ import pwd
 import re
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -35,6 +37,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 STATE = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/pylot-devboxes/analytics"
 CAP = 1.5
+# What the recorder lets itself wait in all, in ms: for the lock and for an answer. The rest of CAP is for its own work.
+LIMIT = 1400
 STARTED = time.monotonic()
 failures = []
 
@@ -57,7 +61,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 const [, , prefix, what, date] = process.argv;
 const from = file => import(prefix + "/lib/node_modules/pylot-cli/dist/" + file);
 const { accountCounts, Counts } = await from("analytics.js");
-const id = "12345678-1234-4abc-8abc-123456789abc", turnId = "87654321-4321-4abc-8abc-987654321abc", at = new Date().toISOString();
+const id = "12345678-1234-4abc-8abc-123456789abc", turnId = "87654321-4321-4abc-8abc-987654321abc", at = process.env.CHECK_ENDED ?? new Date().toISOString();
 const box = { devboxId: id, providerId: id, state: "ready", recipe: "check", harness: "claude", tags: {}, runtime: { version: "2.26.0", capabilities: ["exec"] }, createdAt: at };
 const turn = { id: turnId, kind: "exec", status: "done", createdAt: at, startedAt: at, finishedAt: at, prompt: "check", exec: { exitCode: 0, truncated: false, durationMs: 1 }, events: [{ type: "done", exitCode: 0 }] };
 const client = { status: async () => ({ phase: "ready", busy: false, turns: 1 }), turns: async () => [turn], turn: async () => turn, exec: async () => ({ turnId, status: "running" }),
@@ -88,6 +92,138 @@ import { syncBuiltinESMExports } from "node:module";
 const account = os.userInfo();
 os.userInfo = () => ({ ...account, homedir: process.env.CHECK_HOME });
 syncBuiltinESMExports();
+"""
+
+# The clock of one process: PYLOT_CHECK_NOW instead of the real time.
+CLOCK_MJS = """
+const real = Date, shift = real.parse(process.env.PYLOT_CHECK_NOW) - real.now();
+globalThis.Date = class extends real {
+  constructor(...args) { super(...(args.length ? args : [real.now() + shift])); }
+  static now() { return real.now() + shift; }
+};
+"""
+# A Worker and a runtime for the packed Cloudflare client. Everything else, the recorder included, is the package's own.
+# As the real one, it makes one turn for each request id and says so only in its answer to the request that made it.
+WORKER_MJS = """
+import { existsSync, writeFileSync } from "node:fs";
+globalThis.fetch = async (input, init) => {
+  const { pathname } = new URL(input), route = pathname.split("/").at(-1);
+  if (route === "submit") {
+    const known = process.env.CHECK_REQUESTS + JSON.parse(init.body).requestId, created = !existsSync(known);
+    writeFileSync(known, "");
+    return Response.json({ turnId: process.env.CHECK_TURN, ...(created ? { created } : {}) });
+  }
+  const box = { id: process.env.CHECK_BOX, recipe: "web", profile: "claude", port: 8080, state: "ready", remainingSeconds: 600, expiresAt: new Date(Date.now() + 600000).toISOString() };
+  return Response.json({ devbox: box, devboxes: [box] });
+};
+"""
+RUNTIME_JS = """
+export const httpRuntimeClient = () => ({
+  turn: async () => ({ id: process.env.CHECK_TURN, status: "done", createdAt: process.env.CHECK_ENDED, finishedAt: process.env.CHECK_ENDED }),
+  turns: async () => [],
+  async *events() { yield { kind: "end", end: { status: "done" } }; } });
+"""
+# Writes down how long the recorder lets itself wait, and whether a wait ran out. How long
+# a whole command takes also depends on how busy this machine is, and says nothing about the recorder.
+WAITS_MJS = """
+import { appendFileSync } from "node:fs";
+const seen = { waits: 0, expired: 0 }, pause = Atomics.wait, timer = globalThis.setTimeout;
+const recorder = () => new Error().stack.includes("/dist/analytics.js");
+Atomics.wait = (a, i, v, ms) => { if (recorder()) seen.waits += ms; return pause(a, i, v, ms); };
+globalThis.setTimeout = Object.defineProperties(function (f, ms, ...rest) {
+  if (!recorder()) return timer(f, ms, ...rest);
+  seen.waits += ms;
+  return timer(() => { seen.expired++; f(...rest); }, ms);
+}, Object.getOwnPropertyDescriptors(timer));
+process.on("exit", () => appendFileSync(process.env.CHECK_WAITS, JSON.stringify(seen) + "\\n"));
+"""
+# Holds a command up when it is about to write its request, for as long as another one needs to turn counts off.
+HOLD_MJS = """
+import { appendFileSync } from "node:fs";
+import http from "node:http";
+const end = http.ClientRequest.prototype.end;
+http.ClientRequest.prototype.end = function (...args) {
+  if (this.path !== "/v1/day") return end.apply(this, args);
+  appendFileSync(process.env.CHECK_HOLD, "held\\n");
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 900);
+  const sent = end.apply(this, args);
+  appendFileSync(process.env.CHECK_HOLD, Date.now() + "\\n");
+  return sent;
+};
+"""
+# Suspends a command when it is about to send: before its last look at the choice, or after it.
+STOP_MJS = """
+import { writeFileSync } from "node:fs";
+import http from "node:http";
+import { syncBuiltinESMExports } from "node:module";
+const stop = () => { writeFileSync(process.env.CHECK_STOP, String(process.pid)); process.kill(process.pid, "SIGSTOP"); };
+const { request } = http, { end } = http.ClientRequest.prototype;
+if (process.env.CHECK_AT === "before") http.request = (...args) => { stop(); return request(...args); };
+else http.ClientRequest.prototype.end = function (...args) { if (this.path === "/v1/day") stop(); return end.apply(this, args); };
+syncBuiltinESMExports();
+"""
+# A paused process around another one that records, as `try --live` wraps the Cloudflare client.
+PAUSED_MJS = """
+import { execFileSync } from "node:child_process";
+const [, , prefix] = process.argv;
+await import(prefix + "/lib/node_modules/pylot-cli/dist/app.js");
+const { accountCounts } = await import(prefix + "/lib/node_modules/pylot-cli/dist/analytics.js");
+const counts = accountCounts({ ...process.env, PYLOT_ANALYTICS: "off" });
+await counts.around(async () => {
+  try { execFileSync("pylot", ["devbox", "up", "web"], { env: { ...process.env, PYLOT_ANALYTICS: "hold" }, stdio: "ignore" }); } catch {}
+});
+counts.note({ surface: "cli", did: "cleanup" }, counts.standing());
+await counts.flush();
+"""
+# How long the recorder holds up its caller while another process has the lock for 90 ms, in turn when it records and when it sends.
+# The lock is let go once the recorder has waited that long, so that a busy machine cannot hold it longer.
+TIMES_MJS = """
+import { rmSync, writeFileSync } from "node:fs";
+const [, , prefix, lock, runs] = process.argv;
+await import(prefix + "/lib/node_modules/pylot-cli/dist/app.js");
+const { accountCounts } = await import(prefix + "/lib/node_modules/pylot-cli/dist/analytics.js");
+const out = { recording: { took: [], waits: [], paused: [] }, sending: { took: [], waits: [], paused: [] } };
+let left = 0, paused = 0, waits = 0;
+const pause = Atomics.wait, timer = globalThis.setTimeout;
+Atomics.wait = (a, i, v, ms) => {
+  const answer = pause(a, i, v, ms);
+  waits += ms;
+  paused += ms;
+  if (left > 0 && (left -= ms) <= 0) rmSync(lock, { force: true });
+  return answer;
+};
+globalThis.setTimeout = (f, ms, ...rest) => { waits += ms; return timer(f, ms, ...rest); };
+for (let i = 0; i < runs; i++) {
+  accountCounts(process.env).reset();
+  const counts = accountCounts(process.env), by = counts.standing();
+  const hold = () => { writeFileSync(lock, "another process", { flag: "wx" }); left = 90; };
+  let took = 0;
+  const timed = async f => { const begun = performance.now(); await f(); took += performance.now() - begun; };
+  paused = waits = 0;
+  if (i % 2) hold();
+  await timed(() => counts.note({ surface: "cli", did: "create_attempted" }, by));
+  const recording = paused;
+  if (!(i % 2)) hold();
+  await timed(() => counts.flush());
+  const to = out[i % 2 ? "recording" : "sending"];
+  to.took.push(Math.round(took));
+  to.waits.push(Math.round(waits));
+  to.paused.push(recording);
+  left = 0;
+  rmSync(lock, { force: true });
+}
+console.log(JSON.stringify(out));
+"""
+# Another process that has the lock four fifths of the time.
+BUSY_MJS = """
+import { rmSync, writeFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
+for (;;) {
+  try { writeFileSync(process.argv[2], "another process", { flag: "wx" }); } catch { await sleep(1); continue; }
+  await sleep(40);
+  rmSync(process.argv[2], { force: true });
+  await sleep(10);
+}
 """
 
 
@@ -293,6 +429,17 @@ def main():
     fastest = min(user.run(act, endpoint).seconds for _ in range(3))
     state = lambda: json.loads((STATE / "state.json").read_text())
 
+    (work / "waits.mjs").write_text(WAITS_MJS)
+
+    def watched(command):
+        """A whole command, with what its recorder let itself wait."""
+        log = work / "waits.log"
+        log.unlink(missing_ok=True)
+        r = user.run(command, {**endpoint, "NODE_OPTIONS": f"--import={work / 'waits.mjs'}", "CHECK_WAITS": str(log)})
+        seen = [json.loads(line) for line in log.read_text().splitlines()]
+        r.waits, r.expired = sum(s["waits"] for s in seen), sum(s["expired"] for s in seen)
+        return r
+
     def turn_on():
         got, screen = user.terminal(enable, code_on, endpoint)
         check(got == 0 and STATE.exists() and not receiver.take(), "a person who types the code turns it on, and that sends nothing", screen[-300:])
@@ -304,9 +451,11 @@ def main():
     check(sorted(f.name for f in STATE.iterdir()) == ["enrollment.key", "state.json"] and all(f.stat().st_mode & 0o777 == 0o600 for f in STATE.iterdir()), "the two files are private")
     helped = user.run(["devbox", "analytics", "--help"], endpoint).stdout.decode()
     shown = [line.strip() for line in screen.replace("\r", "").split("For example:")[0].splitlines() if line.startswith("  ")]
-    check(len(shown) > 18 and all(line in helped for line in shown) and "35 days" in helped, "help shows every purpose and field that the screen shows", shown)
+    check(len(shown) > 18 and all(line in helped for line in shown) and "35 days" in helped and "100 days after labelling" in helped and "copy of the in-force deletion markers, with their identifiers" in helped and "indefinitely in its private project records" in helped and "at least five installations share it" in helped, "help shows every purpose and field that the screen shows", shown)
     for command in (["--version"], ["devbox", "capture"], ["devbox", "analytics", "status"], ["devbox", "analytics", "preview"]):
         user.run(command, endpoint)
+    tried = user.run(["try"], endpoint).stdout.decode()
+    check("are off by default" in tried and "analytics status" in tried and "are off. " not in tried, "`try` states the default, which is true while counts are on as well", tried[-400:])
     check(receiver.take() == [], "commands that reach no step send nothing")
     r = user.run(act, endpoint)
     sent = receiver.take()
@@ -330,12 +479,12 @@ def main():
 
     section("One MCP command, its end seen from both surfaces")
 
-    def act_as(what, *extra, stdin=b""):
-        return subprocess.run(["node", str(work / "act.mjs"), str(new), what, *extra], input=stdin, cwd=user.dir / "project", env={**user.env, **endpoint}, capture_output=True, timeout=30)
+    def act_as(what, *extra, stdin=b"", env=None):
+        return subprocess.run(["node", str(work / "act.mjs"), str(new), what, *extra], input=stdin, cwd=user.dir / "project", env={**user.env, **endpoint, **(env or {})}, capture_output=True, timeout=30)
 
-    def mcp(name, arguments):
+    def mcp(name, arguments, env=None):
         """One tool call, answered before standard input closes."""
-        p = subprocess.Popen(["node", str(work / "act.mjs"), str(new), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=user.dir / "project", env={**user.env, **endpoint})
+        p = subprocess.Popen(["node", str(work / "act.mjs"), str(new), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=user.dir / "project", env={**user.env, **endpoint, **(env or {})})
         for m in (*requests[:2], {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": name, "arguments": arguments}}):
             p.stdin.write(json.dumps(m).encode() + b"\n")
             p.stdin.flush()
@@ -363,6 +512,79 @@ def main():
         results[order] = {k: today.get(k) for k in ("mcp_ops", "surface", "useful_command")}
         check(started["exit"] == 0 and not before and results[order] == {"mcp_ops": "1", "surface": "both", "useful_command": True} and json.loads(sent[-1]["body"]) == today,
               f"started through MCP, seen by {', '.join(order)}: {results[order]}", f"{started} {today} {sent}")
+    off()
+
+    section("The same turn again after midnight")
+    fake = work / "cloudflare"
+    (fake / "dist").mkdir(parents=True)
+    for name, text in {"clock.mjs": CLOCK_MJS, "worker.mjs": WORKER_MJS, "dist/runtime-client.js": RUNTIME_JS, "package.json": '{"type":"module"}',
+                       "dist/analytics.js": f'export * from "{new}/lib/node_modules/pylot-cli/dist/analytics.js";',
+                       "profile.json": json.dumps({"origin": "https://fixture.invalid", "bindingsFile": str(fake / "operator.json"), "pylotCliDir": str(fake)})}.items():
+        (fake / name).write_text(text)
+    (fake / "operator.json").touch(mode=0o600)
+    (fake / "operator.json").write_text(json.dumps({"DEVBOX_ACCESS": "a" * 64}))
+
+    def cloudflare(now, *words, ended=None, env=None):
+        return subprocess.run(["node", f"--import={fake / 'clock.mjs'}", f"--import={fake / 'worker.mjs'}", str(new / "lib/node_modules/pylot-cli/cloudflare/cli.mjs"), "devbox", *words],
+                              env={**user.env, **endpoint, "PYLOT_CHECK_NOW": now, "PYLOT_CLOUDFLARE_CONFIG": str(fake / "profile.json"), "CHECK_BOX": BOX, "CHECK_TURN": TURN, "CHECK_ENDED": ended or late, "CHECK_REQUESTS": str(fake / "request-"), **(env or {})}, capture_output=True, timeout=60)
+
+    def forget_counted():
+        """As if 2,048 newer results had been counted since."""
+        (STATE / "state.json").write_text(json.dumps({**state(), "counted": [[f"newer-{n}", str(made)] for n in range(2048)]}))
+
+    turn_on()
+    made = date.fromisoformat(state()["created"])
+    late, early = f"{made}T23:59:00Z", f"{made + timedelta(days=1)}T00:00:05Z"
+    days = []
+    for now in (late, early, early):
+        for words in (("submit-once", BOX, "12345678-1234-4123-8123-123456789def", "check"), ("wait", BOX, TURN)):
+            r = cloudflare(now, *words)
+            check(r.returncode == 0, f"Cloudflare {words[0]} at {now}", r.stderr)
+        days += [b["day"] for b in (json.loads(s["body"]) for s in receiver.take()) if b["useful_turn"]]
+    check(days == [str(made)], f"submit-once and wait, repeated after midnight with the same request, are one useful day: {days}")
+    days = []
+    for what in ("a full list of newer results", "a reset as well"):
+        for _ in range(2):
+            for words in (("submit-once", BOX, "12345678-1234-4123-8123-123456789def", "check"), ("turns", BOX), ("wait", BOX, TURN)):
+                forget_counted()
+                r = cloudflare(early, *words)
+                check(r.returncode == 0, f"Cloudflare {words[0]} after {what}", r.stderr)
+        user.run(["devbox", "analytics", "reset"], endpoint)
+    days += [b["day"] for b in (json.loads(s["body"]) for s in receiver.take()) if b["useful_turn"]]
+    check(days == [], f"the same turn is no second useful day after 2,048 newer results and a reset: {days}")
+    off()
+    turn_on()
+    for words in (("submit-once", BOX, "12345678-1234-4123-8123-123456789abc", "check"), ("wait", BOX, TURN)):
+        cloudflare(early, *words, ended=early)
+    days = [b["day"] for b in (json.loads(s["body"]) for s in receiver.take()) if b["useful_turn"]]
+    check(days == [str(made + timedelta(days=1))], f"a turn that ends after midnight counts on that day: {days}")
+    off()
+    turn_on()
+    for n, (what, paused, change) in enumerate((("while paused", {"PYLOT_ANALYTICS": "off"}, None), ("before a reset", {}, "reset"), ("before counts were turned off and on", {}, "enable"))):
+        again = ("submit-once", BOX, f"12345678-1234-4123-8123-12345678900{n}", "check")
+        cloudflare(early, *again, ended=early, env=paused)
+        if change == "reset":
+            user.run(["devbox", "analytics", "reset"], endpoint)
+        elif change:
+            off()
+            turn_on()
+        for _ in range(2):
+            for words in (again, ("wait", BOX, TURN)):
+                r = cloudflare(early, *words, ended=early)
+                check(r.returncode == 0, f"Cloudflare {words[0]} again", r.stderr)
+        sent = receiver.take()
+        check(not sent and not state()["started"], f"a submit-once first sent {what} and repeated since, whose turn ends after that, counts nothing", sent)
+    off()
+    turn_on()
+    days = []
+    for now in (late, early):
+        clock = {"NODE_OPTIONS": f"--import={fake / 'clock.mjs'}", "PYLOT_CHECK_NOW": now, "CHECK_ENDED": late}
+        mcp("exec", {"devbox": BOX, "argv": ["true"]}, clock)
+        for _ in range(2):
+            mcp("turn", {"devbox": BOX, "turn": TURN}, clock)
+            act_as("cli", env=clock)
+        days += [b["day"] for b in (json.loads(s["body"]) for s in receiver.take()) if b["useful_command"]]
+    check(set(days) == {str(made)}, f"a command polled through MCP and the command line on both sides of midnight is one useful day: {sorted(set(days))}")
     off()
 
     section("The days of an identifier")
@@ -437,6 +659,142 @@ def main():
     r = user.run(act, published, strace=args.strace)
     check("pylot-counts" not in r.trace and not STATE.exists(), "and a command does not look it up")
 
+    section("Another spelling of a test receiver's address")
+    spelled = {"PYLOT_ANALYTICS_ENDPOINT": f"http://127.0.0.1:{receiver.port}/v1/./day"}
+    got, screen = user.terminal(enable, code_on, spelled)
+    check(got == 2 and not STATE.exists() and "followed by /v1/day" in screen and not receiver.take(), "/v1/./day: enable refuses it and writes nothing", screen[-300:])
+    r = user.run(["devbox", "analytics", "delete", "--code", "b" * 64], spelled)
+    check(r.returncode == 2 and not STATE.exists() and not receiver.take(), "/v1/./day: a deletion is refused, not sent to the address for summaries", r.stdout + r.stderr)
+
+    section("Deleting by code with nothing else on this machine")
+    alone = "c" * 64
+    receiver.delete_mode = 503
+    r = user.run(["devbox", "analytics", "delete", "--code", alone], endpoint)
+    sent = receiver.take()
+    check(r.returncode == 1 and [(s["path"], json.loads(s["body"])) for s in sent] == [("/v1/delete", {"secret": alone})] and b"kept on this machine" in r.stderr, "after a 503 it says that the code is kept", r.stdout + r.stderr)
+    left = {f.name: json.loads(f.read_text()) for f in STATE.iterdir()} if STATE.exists() else {}
+    check(left == {"deleting.json": [{"secret": alone, "endpoint": endpoint["PYLOT_ANALYTICS_ENDPOINT"]}]} and (STATE / "deleting.json").stat().st_mode & 0o777 == 0o600,
+          "the one file there holds that code and its receiver, and no choice, identifier or count", left)
+    for command in (act, ["devbox", "analytics", "status"], ["devbox", "analytics", "preview"], ["devbox", "analytics", "reset"]):
+        r = user.run(command, endpoint, strace=args.strace)
+        check(not receiver.take() and f"htons({receiver.port})" not in r.trace and [f.name for f in STATE.iterdir()] == ["deleting.json"], f"it counts and sends nothing: pylot {' '.join(command)}", r.stdout)
+    receiver.delete_mode = None
+    r = user.run(["devbox", "analytics", "delete"], endpoint)
+    sent = receiver.take()
+    check(r.returncode == 0 and [(s["path"], json.loads(s["body"])) for s in sent] == [("/v1/delete", {"secret": alone})] and not STATE.exists(), "a plain delete repeats it, and its 204 removes the file", r.stderr)
+    receiver.delete_mode = 503
+    user.run(["devbox", "analytics", "delete", "--code", alone], endpoint)
+    r = off()
+    check(alone.encode() in r.stdout and not STATE.exists() and len(receiver.take()) == 1, "disable removes it as well, and prints it", r.stdout)
+    receiver.delete_mode = None
+
+    section("Turned off while another command is about to send")
+    (work / "hold.mjs").write_text(HOLD_MJS)
+    for what in ("disable", "delete", "reset"):
+        turn_on()
+        log = work / f"hold-{what}"
+        sending = subprocess.Popen(["pylot", *act], cwd=user.dir / "project", env={**user.env, **endpoint, "NODE_OPTIONS": f"--import={work / 'hold.mjs'}", "CHECK_HOLD": str(log)},
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        until = time.monotonic() + 20
+        while not log.exists() and time.monotonic() < until:
+            time.sleep(0.005)
+        r = user.run(["devbox", "analytics", what], endpoint)
+        returned = time.time() * 1000
+        sent = [s["path"] for s in receiver.take()]
+        sending.wait(20)
+        went = int(log.read_text().split()[1])
+        check(r.returncode == 0 and returned >= went and sent == ["/v1/day", *(["/v1/delete"] if what == "delete" else [])] and not receiver.take(),
+              f"{what} returned {returned - went:.0f} ms after the other command had written its request, and nothing was sent after that", f"{sent} {r.stderr}")
+        off()
+        receiver.take()
+
+    section("Suspended while it is about to send")
+    (work / "stop.mjs").write_text(STOP_MJS)
+    left = lambda: sorted(str(f.relative_to(STATE.parent)) for d in STATE.parent.glob("analytics*") for f in [d, *d.rglob("*")]) if STATE.parent.exists() else []
+
+    def suspended(args, name, at):
+        log = work / f"stop-{name}"
+        p = subprocess.Popen(["pylot", *args], cwd=user.dir / "project", env={**user.env, **endpoint, "NODE_OPTIONS": f"--import={work / 'stop.mjs'}", "CHECK_STOP": str(log), "CHECK_AT": at},
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if args == ["mcp"]:
+            p.stdin.write(mcp_in)
+            p.stdin.flush()
+        until = time.monotonic() + 30
+        while time.monotonic() < until and "State:\tT" not in Path(f"/proc/{p.pid}/status").read_text():
+            time.sleep(0.005)
+        return p
+
+    turn_on()
+    command, server = suspended(act, "cli", "after"), suspended(["mcp"], "mcp", "after")
+    names = lambda text: all(f"process {p.pid} was about to send".encode() in text for p in (command, server))
+    for what in (["disable"], ["disable"], ["delete", "--code", "b" * 64], ["disable"]):
+        r = user.run(["devbox", "analytics", *what], endpoint)
+        check(r.returncode == 1 and names(r.stderr), f"{what[0]} exits 1 and names the command and the MCP server", r.stdout + r.stderr)
+    code, seen = user.terminal(["devbox", "analytics", "enable"], code_on, endpoint)
+    check(code == 1 and names(seen.encode()) and "press Enter" not in seen and "Nothing was recorded" in seen, "enable is refused before it asks, and names both", seen)
+    check([s["path"] for s in receiver.take()] == ["/v1/delete"] and len([f for f in left() if "sending-" in f]) == 2 and len(left()) == len({f.split("/")[0] for f in left()}) + 2, "nothing was sent, and only what names them is left", left())
+    command.send_signal(signal.SIGCONT)
+    server.kill()
+    command.wait(20)
+    server.wait(20)
+    check(len(receiver.take()) == 1, "the command had looked for the last time and sends when it goes on: that is what no command called done")
+    r = user.run(["devbox", "analytics", "disable"], endpoint)
+    check(r.returncode == 0 and not r.stderr and not left() and not receiver.take(), "once one is done and the other was killed, disable exits 0 and nothing is left", f"{r.stderr} {left()}")
+    turn_on()
+    command = suspended(act, "early", "before")
+    r = user.run(["devbox", "analytics", "disable"], endpoint)
+    command.send_signal(signal.SIGCONT)
+    command.wait(20)
+    check(r.returncode == 1 and not receiver.take() and not left(), "one that looks at the choice once more sends nothing when it goes on, and clears what it left", f"{r.stderr} {left()}")
+
+    section("Paused while another command records")
+    turn_on()
+    (work / "paused.mjs").write_text(PAUSED_MJS)
+    r = subprocess.run(["node", str(work / "paused.mjs"), str(new)], env={**user.env, **endpoint}, cwd=user.dir / "project", capture_output=True, text=True, timeout=60)
+    check(r.returncode == 0 and state().get("today", {}).get("create_attempted") and not state()["today"]["cleanup"] and not receiver.take(), "PYLOT_ANALYTICS=off: a wrapper neither records nor sends, though the summary changed meanwhile", f"{r.stderr} {state()}")
+    for _ in range(5):
+        user.run(["devbox", "analytics", "reset"], endpoint)
+        both = [subprocess.Popen(["pylot", *act], cwd=user.dir / "project", env={**user.env, **endpoint, **extra}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for extra in ({"PYLOT_ANALYTICS": "off"}, {})]
+        [p.wait(30) for p in both]
+    check(len(receiver.take()) == 5, "five times side by side with a paused one: only the other command sends, once each")
+    off()
+
+    section("Time behind a held lock, with a receiver that hangs")
+    turn_on()
+    receiver.take()
+    receiver.mode = "hang"
+    (work / "times.mjs").write_text(TIMES_MJS)
+    (work / "busy.mjs").write_text(BUSY_MJS)
+    r = subprocess.run(["node", str(work / "times.mjs"), str(new), str(STATE / "lock"), "40"], env={**user.env, **endpoint}, capture_output=True, text=True, timeout=120)
+    times = json.loads(r.stdout)
+    asked = len(receiver.take())
+    for when, seen in times.items():
+        check(len(seen["waits"]) == 20 and max(seen["waits"]) <= LIMIT, f"lock held while {when}: recording and sending let themselves wait at most {max(seen['waits'])} ms in {len(seen['waits'])} runs", seen)
+        # A busy machine only adds to this, and each run is the same: a longer limit would show in all of them.
+        check(min(seen["took"]) <= CAP * 1000, f"and took {min(seen['took'])} to {max(seen['took'])} ms in all", seen)
+    check(asked == 20 and not any(times["recording"]["paused"] + times["sending"]["paused"]) and not any(times["recording"]["waits"]), f"recording does not wait: {asked} requests, and no pause where the observation was given up", times)
+    busy = subprocess.Popen(["node", str(work / "busy.mjs"), str(STATE / "lock")])
+    slow, held = [], []
+    for _ in range(20):
+        r = watched(act)
+        slow.append(r.seconds - fastest)
+        held.append(r.waits)
+        if not same(r):
+            check(False, "a busy lock changes neither output nor exit code", r.stderr)
+        s = state()
+        s.pop("today", None)
+        (STATE / "new").write_text(json.dumps(s))
+        (STATE / "new").chmod(0o600)
+        (STATE / "new").rename(STATE / "state.json")
+    busy.kill()
+    busy.wait()
+    (STATE / "lock").unlink(missing_ok=True)
+    print(f"      {len(receiver.take())} of 20 commands got to send; the slowest took {max(slow):.2f} s more than the fastest without counts, and let itself wait {max(held):.0f} ms")
+    check(0 < max(held) <= LIMIT, "20 whole commands with another process on the lock: none lets itself wait beyond the limit", held)
+    receiver.mode = 204
+    off()
+
     section("Deleting by code while counts are on")
     turn_on()
     user.run(act, endpoint)
@@ -494,16 +852,16 @@ console.log(JSON.stringify(r));""", str(new / "lib/node_modules/pylot-cli/dist/a
     for what, mode in (("hangs", "hang"), ("fails", 500), ("redirects", 307), ("is closed", 503)):
         receiver.mode = mode
         forget_today()
-        r = user.run(act, endpoint)
+        r = watched(act)
         check(len(receiver.take()) == 1 and same(r), f"a receiver that {what} changes neither output nor exit code", r.stderr)
         if mode == "hang":
-            check(CAP - 0.3 < r.seconds - fastest < CAP + 0.7, "and adds at most the 1.5 s limit", f"{r.seconds:.2f} s against {fastest:.2f} s")
-            print(f"      {r.seconds:.2f} s against {fastest:.2f} s without")
+            check(r.expired == 1 and 0 < r.waits <= LIMIT, "and the command gives up on it itself, within the 1.5 s limit", f"{r.waits:.0f} ms, {r.expired} ran out")
+            print(f"      it let itself wait {r.waits:.0f} ms; {r.seconds:.2f} s against {fastest:.2f} s without")
     receiver.mode = 204
     receiver.stop()
     forget_today()
-    r = user.run(act, endpoint)
-    check(same(r) and r.seconds < fastest + 1, "an unreachable receiver changes nothing either", f"{r.seconds:.2f} s: {r.stderr}")
+    r = watched(act)
+    check(same(r) and r.expired == 0, "an unreachable receiver changes nothing either, and is not waited for", f"{r.seconds:.2f} s: {r.stderr}")
     receiver.start(receiver.port)
     user.run(act, endpoint)
     check(receiver.take() == [], "what could not be sent is not sent again later")

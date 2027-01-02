@@ -11,7 +11,7 @@ sources:
 ---
 # Installing pylot-devboxes (for coding agents)
 
-> Published 2.26.0 enables AWS execution metadata by default. To decline, run `pylot devbox config set telemetry false` and check `pylot devbox capture` before booting. The new off-by-default behavior described here applies to the candidate only.
+> Published 2.26.0 enables AWS execution metadata by default. To decline, run `pylot devbox config set telemetry false` and check `pylot devbox capture` before booting. AWS execution metadata defaults to off in Pylot 2.27.0 and later. An explicit setting carries forward when upgrading.
 
 This page is for an AI coding agent (Claude Code, Codex or similar) that a
 person asked to install Pylot, starting with nothing: no cloud account set

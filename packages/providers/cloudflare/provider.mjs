@@ -352,7 +352,8 @@ export class CloudflareProvider {
     const result = await this.#control("submit", { id, requestId, prompt }, { allowMissing: true });
     if (!result) throw new Error("Check devbox availability and upgrade the Worker for keyed submissions");
     if (!validTurnId(result.turnId)) throw new Error("Invalid turn receipt");
-    return result.turnId;
+    // A Worker that does not say so, such as an older one, leaves it open whose request the turn is from.
+    return { turnId: result.turnId, created: result.created === true };
   }
 
   async stoppedTurns(id) {

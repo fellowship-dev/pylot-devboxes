@@ -19,6 +19,7 @@ import {
   RUNTIME_PORT,
   TAGS,
   isLiveDevbox,
+  isTerminalTurn,
   newDevboxId,
   parseDiskUsage,
   repoPath,
@@ -62,7 +63,7 @@ import { BUILD_FLAGS, coneArchive, parseSourceDirs, splitBuildFlags, type Source
 import { describeTier, diskCell, diskWarning, PRICE_LABEL, recipeTier, tierCell, tierJson, gib, usd, type Tier } from "./pricing.js";
 import { applyLogRetention, buildRetentionTarget } from "./retention.js";
 import { captureFlags, describeCapture, renderCapture } from "./capture.js";
-import { bootOf, turnReached, type Counts, type EnrollIo, type Reached } from "./analytics.js";
+import { bootOf, turnReached, type Counts, type EnrollIo, type Reached, type Standing } from "./analytics.js";
 import { registerAnalytics } from "./analytics-command.js";
 import { failStage, readyReached, routeOf, setupFailure } from "./analytics-stage.js";
 import { exportAll, exportPage, ExportRequestError, EXPORT_MAX_LIMIT, isHealthy, type ExportPage, type ExportSource } from "./export.js";
@@ -212,8 +213,10 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
   let code: number = EXIT.DONE;
 
   // ---- opt-in counts: what this command reached (analytics.ts; a no-op unless a person turned them on) ----
+  /** What was in force when this command began (preAction, below): before its first request. */
+  let standing: Standing | undefined;
   const reached = (e: Omit<Reached, "surface" | "route"> | undefined) => {
-    if (e) deps.analytics?.counts.note({ surface: "cli", route: routeOf(deps.config.config), ...e });
+    if (e) deps.analytics?.counts.note({ surface: "cli", route: routeOf(deps.config.config), ...e }, standing);
   };
   /** What the command is doing, for a failure it throws. */
   let during: AnalyticsFailStage | undefined;
@@ -509,8 +512,12 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     return readyCode(id, await ops.waitReady(id, render));
   }
 
-  /** Stream a turn to its end and return its KTD2 exit code; exit 3 (DevboxUnavailable) if the box goes away. */
-  async function streamTurn(id: string, info: DevboxInfo, turnId: string, kind: TurnSummary["kind"], timeoutSeconds?: number, quiet = false): Promise<number> {
+  /**
+   * Stream a turn to its end and return its KTD2 exit code; exit 3 (DevboxUnavailable) if the box goes away.
+   * The caller of a `quiet` one reads the turn's record afterwards and counts it by that.
+   */
+  async function streamTurn(id: string, info: DevboxInfo, turn: WatchedTurn, timeoutSeconds?: number, quiet = false): Promise<number> {
+    const { id: turnId, kind } = turn;
     let exitCode: number | undefined;
     const show: EventSink = quiet ? (e) => void (e.type !== "turn.event" && render(e)) : render;
     const sink: EventSink = (e) => {
@@ -521,7 +528,9 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     if (r.result === "timeout") out.error(`turn ${turnId} is still running after ${timeoutSeconds}s; it was left running. Keep waiting: pylot devbox wait ${shortId(id)} ${turnId}\n`);
     else if (r.result === "unreachable") out.error(st.red(`error: runtime unreachable; the outcome of turn ${turnId} is unknown: ${r.error}`) + "\n");
     else if (r.error) out.error(st.red(`error: ${r.error}`) + "\n");
-    reached(turnReached({ id: turnId, kind, status: r.result, exitCode }));
+    // The stream does not say when a turn ended. The moment it ended here is an answer only for the turn that this process submitted itself: any other may have ended long before.
+    const end = turnReached({ id: turnId, kind, status: r.result, exitCode, finishedAt: isTerminalTurn(turn.status) ? turn.finishedAt : undefined });
+    if (end && (!quiet || r.result === "unreachable")) reached({ ...end, ...(turn.submitted && r.endedAt !== undefined ? { watchedAt: r.endedAt } : {}) });
     return r.exitCode;
   }
 
@@ -529,14 +538,18 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
    * Wait for a turn; with --out, print no events, write the stored turn to
    * the file (also when still running at --timeout) and print its summary line.
    */
-  async function waitTurn(id: string, info: DevboxInfo, turnId: string, kind: TurnSummary["kind"], opts: TurnOutOptions & { timeout?: number }): Promise<number> {
-    const code = await streamTurn(id, info, turnId, kind, opts.timeout, opts.out !== undefined);
+  async function waitTurn(id: string, info: DevboxInfo, turn: WatchedTurn, opts: TurnOutOptions & { timeout?: number }): Promise<number> {
+    const turnId = turn.id;
+    const code = await streamTurn(id, info, turn, opts.timeout, opts.out !== undefined);
     if (opts.out === undefined) return code;
     if (code === EXIT.UNREACHABLE) {
       out.error(`no turn file written: ${opts.out}\n`);
       return code;
     }
-    out.write(summaryLine(await ops.saveTurn(id, turnId, opts.out, { force: opts.force })) + "\n");
+    const saved = await ops.saveTurn(id, turnId, opts.out, { force: opts.force });
+    // The record decides, and one without a time counts nothing: when it was saved or read says nothing about the turn.
+    reached(turnReached({ id: turnId, kind: saved.turn.kind, status: saved.turn.status, exitCode: saved.turn.exec?.exitCode, finishedAt: saved.turn.finishedAt }));
+    out.write(summaryLine(saved) + "\n");
     return code;
   }
 
@@ -625,7 +638,8 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
     .showHelpAfterError(false)
     // Subcommand help lists the global --region too.
     .configureHelp({ showGlobalOptions: true })
-    .option("--region <name|auto>", "region profile to act in (default: the devbox's own region, else defaultRegion); up --region auto picks one with the harness, a build and headroom");
+    .option("--region <name|auto>", "region profile to act in (default: the devbox's own region, else defaultRegion); up --region auto picks one with the harness, a build and headroom")
+    .hook("preAction", () => void (standing = deps.analytics?.counts.standing()));
 
   const report = (text: string, status: number) => { out.write(text); code = status; };
   fitCommand(program, report);
@@ -1124,6 +1138,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         const { id, info } = await resolveDevbox(prefix);
         during = "turn";
         const { rc, info: awakeInfo } = await awake(id, info, { resume: opts.resume, resumable: true });
+        const waits = opts.wait || opts.out !== undefined;
         const res = await rc.prompt({
           prompt: text.join(" "),
           ...(opts.model ? { model: opts.model } : {}),
@@ -1131,7 +1146,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         });
         reached({ began: res.turnId });
         out.write(res.turnId + "\n");
-        return opts.wait || opts.out !== undefined ? waitTurn(id, awakeInfo, res.turnId, undefined, opts) : EXIT.DONE;
+        return waits ? waitTurn(id, awakeInfo, { id: res.turnId, status: res.status, submitted: true }, opts) : EXIT.DONE;
       }),
     );
 
@@ -1151,7 +1166,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         const { rc, info: awakeInfo } = await awake(id, info);
         const res = await rc.renewAuth();
         out.write(res.turnId + "\n");
-        return opts.wait ? streamTurn(id, awakeInfo, res.turnId, "auth-renew") : EXIT.DONE;
+        return opts.wait ? streamTurn(id, awakeInfo, { id: res.turnId, kind: "auth-renew", status: res.status }) : EXIT.DONE;
       }),
     );
 
@@ -1187,7 +1202,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
           else if (ev.type === "warning") out.error(st.dim(`warning: ${ev.message}`) + "\n");
         };
         const r = await ops.awaitExec(id, execId, opts.json ? (e) => void (e.type !== "turn.event" && render(e)) : live);
-        reached(turnReached({ id: execId, kind: "exec", status: r.result, exitCode: r.command_exit }));
+        reached(turnReached({ id: execId, kind: "exec", status: r.result, exitCode: r.command_exit, finishedAt: r.finishedAt }));
         if (opts.json) writeJson({ exit: r.exit, command_exit: r.command_exit, stdout: r.stdout, stderr: r.stderr, truncated: r.truncated, durationMs: r.durationMs, execId, devbox: id, region: regionNow() });
         if (r.result === "unreachable") out.error(st.red(`error: runtime unreachable; the outcome of exec ${execId} is unknown: ${r.error}`) + "\n" + `see it later: pylot devbox turn ${shortId(id)} ${execId}\n`);
         else if (r.result !== "done" && r.error) out.error(st.red(`error: ${r.error}`) + "\n");
@@ -1231,7 +1246,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
       action(async (prefix: string, stage: RerunStage, opts: { wait?: boolean }) => {
         const { id, info } = await resolveDevbox(prefix);
         await ops.rerun(id, stage, info ? { info } : {});
-        reached({ began: bootOf(id) });
+        reached({ began: bootOf(id), again: true });
         out.error(`rerun of ${stage} started on devbox ${shortId(id)}${opts.wait ? "" : `; follow it: pylot devbox status ${shortId(id)}`}\n`);
         if (!opts.wait) return EXIT.DONE;
         return readyCode(id, await ops.waitReady(id, render, { wake: false }));
@@ -1277,7 +1292,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         const { rc, info: awakeInfo } = await awake(id, info, { resume: opts.resume, resumable: true, observe: true });
         const turn = await resolveTurn(rc, turnPrefix);
         if (turn.kind !== "auth-renew") during = turn.kind === "exec" ? "command" : "turn";
-        return waitTurn(id, awakeInfo, turn.id, turn.kind, opts);
+        return waitTurn(id, awakeInfo, turn, opts);
       }),
     );
 
@@ -1451,7 +1466,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         const { id, info } = await resolveDevbox(prefix);
         const { rc } = await awake(id, info);
         const turnId = (await resolveTurn(rc, turnPrefix)).id;
-        const ended = (t: Pick<TurnSummary, "kind" | "status" | "exec">) => reached(turnReached({ id: turnId, kind: t.kind, status: t.status, exitCode: t.exec?.exitCode }));
+        const ended = (t: Pick<TurnSummary, "kind" | "status" | "exec" | "finishedAt">) => reached(turnReached({ id: turnId, kind: t.kind, status: t.status, exitCode: t.exec?.exitCode, finishedAt: t.finishedAt }));
         if (opts.out !== undefined) {
           const s = await ops.saveTurn(id, turnId, opts.out, { force: opts.force });
           ended(s.turn);
@@ -1708,7 +1723,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         }
         if (strategy === "native") {
           await provider.resume!(id);
-          reached({ began: bootOf(id) });
+          reached({ began: bootOf(id), again: true });
           out.write(id + "\n");
           out.error(`resumed ${shortId(id)}\n`);
           return opts.wait ? waitReady(id) : EXIT.DONE;
@@ -1797,7 +1812,7 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         const { id, info } = resolved;
         during = "cleanup";
         if (!info || info.state === "terminated") {
-          if (info) reached({ did: "cleanup" });
+          if (info) reached({ did: "gone" });
           await ops.observeTerminated(info);
           out.error(`devbox ${shortId(id)} is already gone\n`);
           return;
@@ -1805,7 +1820,8 @@ export function createProgram(deps: Deps): { program: Command; exitCode(): numbe
         // KTD5: confirm within the deadline, counted from the start of the command.
         const r = await ops.down(id, { timeoutMs: Math.max(0, started + timeoutMs - clock.now().getTime()) });
         const reason = displayStateReason(r.stateReason);
-        reached(r.verified ? { did: "cleanup" } : { failed: "cleanup" });
+        // One that was already stopping was asked to by another command, perhaps while counts were off.
+        reached(r.verified ? { did: info.state === "terminating" ? "gone" : "cleanup" } : { failed: "cleanup" });
         if (!r.verified) {
           out.error(
             st.red(`termination requested, not verified within ${timeoutMs / 1000}s (last ${r.state ?? "unknown"}${reason ? `: ${reason}` : ""}); rerun pylot devbox down ${id}`) + "\n",
@@ -2173,6 +2189,9 @@ function describeHarnesses(recipe: Recipe): string {
   const missing = HarnessIdSchema.options.filter((h) => !recipe.harness.install.includes(h));
   return `harnesses: ${recipe.harness.install.join(", ")}${missing.length ? ` (${missing.join(", ")} not installed; up --harness ${missing.join("|")} will refuse this build)` : ""}`;
 }
+
+/** A turn about to be streamed, as it was last read, and for the opt-in counts whether this same process submitted it. */
+type WatchedTurn = Pick<TurnSummary, "id" | "kind" | "status" | "finishedAt"> & { submitted?: true };
 
 /** --out <path> and --force on the verbs that read a turn (R2). */
 interface TurnOutOptions {

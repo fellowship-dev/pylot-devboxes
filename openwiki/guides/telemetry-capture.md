@@ -4,7 +4,7 @@ title: "Telemetry, private context and export"
 ---
 # Telemetry, private context and export
 
-> Published 2.26.0 enables AWS execution metadata by default. To decline, run `pylot devbox config set telemetry false` and check `pylot devbox capture` before booting. The new off-by-default behavior described here applies to the candidate only.
+> Published 2.26.0 enables AWS execution metadata by default. To decline, run `pylot devbox config set telemetry false` and check `pylot devbox capture` before booting. AWS execution metadata defaults to off in Pylot 2.27.0 and later. An explicit setting carries forward when upgrading.
 
 What a devbox records about its own work, where it goes, who can read it, how long it stays, and how to get it out. Design decisions and history: [ADR 0008](../decisions/0008-telemetry.md) (Amendment 2026-10-24). Release and live acceptance: [acceptance procedure](../maintainers/validation/telemetry-capture-acceptance.md).
 
